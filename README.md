@@ -1,0 +1,372 @@
+# ChatGPT Tools App
+
+MCP/ChatGPT app server for utility tools. The first tool family retrieves YouTube subtitles via DownSub and Bilibili subtitles via Bilibili's subtitle APIs.
+
+The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextprotocol/ext-apps/server`:
+
+- Tools are registered with `registerAppTool`.
+- Tool descriptors include `_meta.securitySchemes` for action-level OAuth scopes.
+- Tool descriptors deliberately omit `_meta.ui.resourceUri`, so ChatGPT does not create an iframe for tool results.
+
+## Module Layout
+
+- `server.mjs` - Express, OAuth routes, CORS, MCP HTTP transport, startup and shutdown.
+- `tools-server.mjs` - MCP server assembly, shared tool scope checks, app resource registration.
+- `subtitle-tools.mjs` - YouTube and Bilibili subtitle tool descriptors and handlers.
+- `wsl-tools.mjs` - WSL shell and PTY session management plus WSL tool descriptors and handlers.
+- `page-bridge.mjs` - localhost-only HTTP bridge for browser page scripts to write into existing WSL shell/PTY sessions.
+- `oauth-provider.mjs` - local OAuth provider, passcode gate, persistent client/token store.
+- `config.mjs` - environment-backed constants, scopes, tool metadata helpers.
+- `cdp-repl.mjs` - standalone Chrome DevTools Protocol REPL prototype, installed in WSL as `~/agent/bin/cdp-repl.mjs`.
+- `cdp-windows-proxy.mjs` - Windows-side TCP relay source, installed in WSL as `~/agent/bin/cdp-windows-proxy.mjs`.
+
+## Tools
+
+- `list_youtube_subtitle_tracks` - lists source and auto-translate subtitle tracks for a YouTube URL.
+- `get_youtube_subtitles` - downloads subtitles. If no language is supplied, it defaults to the video's source subtitle track.
+  - Default MCP output is `format: "text"`: subtitle cue text concatenated without SRT timestamps.
+  - `startTime` and `endTime` select a subtitle time range. Values can be seconds, `MM:SS`, `HH:MM:SS`, or SRT timestamps.
+  - `format: "srt"` returns SRT text. `includeTimestamps: true` also returns structured timestamped segments.
+- `list_bilibili_subtitle_tracks` - lists subtitle tracks for a Bilibili URL/BVID, or `aid` plus optional `cid`/`page`.
+- `get_bilibili_subtitles` - downloads Bilibili subtitles. If no language is supplied, it prefers Chinese, then English, then the first available track.
+  - Default MCP output is `format: "text"`: subtitle cue text concatenated without SRT timestamps.
+  - `startTime` and `endTime` select a subtitle time range. Values can be seconds, `MM:SS`, `HH:MM:SS`, or SRT timestamps.
+  - `format: "srt"` returns SRT text. `includeTimestamps: true` also returns structured timestamped segments.
+- `start_wsl_shell` - starts a persistent bash shell in WSL `debian` as user `psi-cmd` and returns a short `id`, normally `101`-`110`.
+- `run_wsl_shell_command` - runs a bash command in an existing WSL shell. Shell state such as `cwd`, exported variables, aliases, and functions is preserved for the same `id`.
+- `read_wsl_shell_output` - reads shell output buffered by the local page bridge for a shell `id`.
+- `list_wsl_shells` - lists WSL shell sessions known by the current server process.
+- `close_wsl_shell` - closes a WSL shell session.
+- `start_wsl_pty` - starts a persistent WSL pseudo-terminal and returns a short `id`, normally `201`-`210`. Defaults to `bash -l`, or can start a REPL/program such as `python3 -q`.
+- `write_wsl_pty` - writes raw terminal input to a PTY and can wait for idle output in the same call.
+- `read_wsl_pty` - reads buffered PTY output for a PTY `id`.
+- `resize_wsl_pty` - resizes a PTY.
+- `interrupt_wsl_pty` - sends Ctrl-C to a PTY.
+- `list_wsl_ptys` - lists WSL PTY sessions known by the current server process.
+- `close_wsl_pty` - closes a WSL PTY session.
+- `read` - read file of provided ID. This is exposed under the separate `read` scope only. The ID may be an active shell or PTY id; if there is no such running shell or PTY, it returns `No Such File`. For one-shot page-bridge ids `100` and `200`, pass the matching `requestId`.
+
+WSL shell and PTY sessions are persistent across MCP calls while this Node server is running. They are not restored after a server restart; OAuth clients and access tokens are persisted separately. Use `run_wsl_shell_command` for marker-delimited bash commands with exit codes. Use the PTY tools for interactive programs and REPLs where the model judges the output boundary from terminal bytes.
+
+## Local Page Bridge
+
+The server also starts a localhost-only HTTP bridge for browser page scripts such as Tampermonkey integrations:
+
+```text
+http://127.0.0.1:8788
+```
+
+This bridge is not the public MCP endpoint. It shares the same in-memory WSL shell and PTY session maps as MCP, so an `id` created by ChatGPT tools can be written to by a page script. It also accepts special one-shot ids: `100` for a temporary shell command and `200` for a temporary PTY run.
+
+The bridge is intended to bind only to loopback, so it does not require a token. Keep `MCP_PAGE_BRIDGE_HOST` at `127.0.0.1` unless you intentionally want to expose local shell access to another network namespace.
+
+Bridge requests, one-shot execution results, and `read` lookups are logged as JSONL at `data/page-bridge.log.jsonl` by default. Command/input/output fields are stored as fixed-length previews. Set `MCP_PAGE_BRIDGE_LOG_ENABLED=false` to disable, `MCP_PAGE_BRIDGE_LOG_FILE` to move the file, or `MCP_PAGE_BRIDGE_LOG_PREVIEW_CHARS` to change the per-field preview length.
+
+Useful environment variables:
+
+```powershell
+$env:MCP_PAGE_BRIDGE_ENABLED = "true"
+$env:MCP_PAGE_BRIDGE_HOST = "127.0.0.1"
+$env:MCP_PAGE_BRIDGE_PORT = "8788"
+$env:MCP_PAGE_BRIDGE_ALLOWED_ORIGINS = "https://chatgpt.com,https://chat.openai.com"
+$env:MCP_PAGE_BRIDGE_JSON_LIMIT = "5mb"
+```
+
+Interface contract:
+
+```http
+GET /v1/sessions
+```
+
+Returns current MCP-created sessions:
+
+```json
+{
+  "ok": true,
+  "shells": [],
+  "ptys": []
+}
+```
+
+```http
+POST /v1/send
+Content-Type: application/json
+
+{
+  "id": "101",
+  "text": "echo hello",
+  "requestId": "optional-userscript-id",
+  "source": "optional-label",
+  "timeoutMs": 30000,
+  "maxOutputChars": 20000
+}
+```
+
+This is fire-and-forget from the page's perspective. It returns `202` accepted metadata only. The command is queued into the persistent shell, and the completed stdout/stderr/exit metadata is appended to that shell's bridge buffer. ChatGPT reads it with the MCP tool `read_wsl_shell_output`, or with the unified `read` tool if the `read` scope is exposed.
+
+For a one-shot shell, use `id: "100"` and supply a caller-chosen `requestId`. The bridge creates a temporary WSL shell, runs the command once, closes it, and stores the result under that request id:
+
+```json
+{
+  "id": "100",
+  "requestId": "agent-random-id",
+  "text": "pwd && git status --short"
+}
+```
+
+Read the result with:
+
+```json
+{ "id": "100", "requestId": "agent-random-id" }
+```
+
+The buffered shell output is wrapped like this:
+
+```text
+__PAGE_BRIDGE_SHELL_RUN_BEGIN <requestId>
+source: <source>
+id: <id>
+command:
+<command>
+exitCode: 0
+timedOut: false
+closed: false
+durationMs: 12
+stdout:
+...
+stderr:
+...
+__PAGE_BRIDGE_SHELL_RUN_END <requestId>
+```
+
+```http
+POST /v1/send
+Content-Type: application/json
+
+{
+  "id": "201",
+  "text": "print('hello')\n",
+  "source": "optional-label"
+}
+```
+
+This writes raw bytes to the PTY and returns `202` accepted metadata only. PTY output remains in the normal PTY buffer, read by ChatGPT with `read_wsl_pty`, or with the unified `read` tool if the `read` scope is exposed.
+
+For a one-shot PTY, use `id: "200"`, supply a caller-chosen `requestId`, and set `program` to the WSL program name. The Tampermonkey `// EXEC:` header uses the last space-separated token as this program name:
+
+```json
+{
+  "id": "200",
+  "requestId": "agent-random-id",
+  "program": "python3",
+  "text": "print(1 + 2)\n"
+}
+```
+
+Read the result with:
+
+```json
+{ "id": "200", "requestId": "agent-random-id" }
+```
+
+The bridge decides whether a persistent target is a shell or PTY by matching `id` against the current session maps. If the `id` does not exist but is inside the configured shell range (`101`-`110` by default) or PTY range (`201`-`210` by default), the bridge creates that session on demand and then applies the same request. It also accepts `uuid` instead of `id`. For shell input, either `command` or `text` is accepted. For PTY input, either `input` or `text` is accepted.
+
+## OAuth Scopes
+
+The server advertises four OAuth scopes:
+
+- `subtitle` - required by YouTube and Bilibili subtitle tools.
+- `wsl.shell` - required by WSL shell/PTY session discovery, creation, reading, close, resize, and interrupt tools.
+- `wsl.shell.control` - required only by the two WSL write tools: `run_wsl_shell_command` and `write_wsl_pty`.
+- `read` - required only by the unified `read` tool, which reads output by shell or PTY `id`.
+
+Existing tokens with the older `youtube.subtitles` scope are still accepted for subtitle tools, but new ChatGPT discovery shows the provider-neutral `subtitle` scope.
+
+`tools/list` only requires a valid bearer token, but tool exposure is controlled by the MCP endpoint query string. If no `scope` query is supplied, no tools are exposed. Pass one or more scopes with repeated or comma-separated `scope` values:
+
+```text
+/mcp?scope=read
+/mcp?scope=wsl.shell,wsl.shell.control
+/mcp?scope=subtitle&scope=read
+```
+
+This exposure filter only controls what appears in `tools/list`. Each tool is still tagged with its own `_meta.securitySchemes`, and actual `tools/call` requests are checked against the corresponding OAuth scope.
+
+OAuth discovery is also scoped. The authorization server metadata does not advertise all internal scopes by default; `/.well-known/oauth-authorization-server?scope=read` advertises only `read`, while the same endpoint without `scope` advertises no scopes. The `/mcp?scope=...` bearer challenge points clients at the matching protected resource metadata URL.
+
+## Run Locally
+
+```powershell
+npm install
+npm start
+```
+
+The MCP endpoint is:
+
+```text
+http://localhost:8787/mcp
+```
+
+The server listens on all interfaces by default (`HOST=0.0.0.0`). Set `HOST` if you want to bind a narrower address.
+
+OAuth is enabled by default. The app exposes these local OAuth endpoints:
+
+```text
+/.well-known/oauth-protected-resource/mcp
+/.well-known/oauth-authorization-server
+/register
+/authorize
+/oauth-passcode
+/token
+/revoke
+```
+
+`/authorize` is protected by a passcode form. OAuth discovery still advertises a normal authorization endpoint such as `https://home.example.com/authorize`; do not put the passcode in that URL. ChatGPT should discover the OAuth config first, then the browser authorization page asks you for the passcode.
+
+The included provider persists OAuth clients and access tokens to `data/oauth-store.json`. Access tokens do not expire by default, so an already connected ChatGPT app can keep calling `/mcp` after a service restart. Authorization codes remain short-lived in memory.
+
+Set your own passcode before exposing the service:
+
+```powershell
+$env:MCP_AUTH_PASSCODE = "replace-with-a-long-random-private-string"
+```
+
+If you do not set one, the server uses a built-in development passcode. Treat that as temporary only.
+
+Bilibili subtitles require a valid Bilibili `SESSDATA` cookie. Set it as either `BILIBILI_SESSDATA` or `SESSDATA` before starting the server:
+
+```powershell
+$env:BILIBILI_SESSDATA = "your-bilibili-sessdata"
+```
+
+For deployment from a shell, `run.sh` is provided as a private startup wrapper where that long-lived token can live:
+
+```bash
+export BILIBILI_SESSDATA="your-bilibili-sessdata"
+./run.sh
+```
+
+For local unauthenticated debugging only:
+
+```powershell
+$env:MCP_REQUIRE_AUTH = "false"
+npm start
+```
+
+ChatGPT needs a reachable HTTPS endpoint for connector/app testing. For local development expose it with a tunnel and set the public URL so OAuth metadata advertises the tunnel URL:
+
+```powershell
+ngrok http 8787
+$env:MCP_SERVER_URL = "https://<your-ngrok-subdomain>.ngrok.app/mcp"
+$env:MCP_OAUTH_ISSUER_URL = "https://<your-ngrok-subdomain>.ngrok.app/"
+npm start
+```
+
+Then create a ChatGPT connector in developer mode using:
+
+```text
+https://<your-ngrok-subdomain>.ngrok.app/mcp
+```
+
+For a real domain such as `home.example.com`, use:
+
+```powershell
+$env:PORT = "8787"
+$env:HOST = "0.0.0.0"
+$env:MCP_SERVER_URL = "https://home.example.com/mcp"
+$env:MCP_OAUTH_ISSUER_URL = "https://home.example.com/"
+$env:MCP_AUTH_PASSCODE = "replace-with-a-long-random-private-string"
+npm start
+```
+
+The OAuth discovery and MCP routes all return CORS headers for browser-based ChatGPT setup.
+
+Optional WSL shell and PTY settings:
+
+```powershell
+$env:MCP_WSL_DISTRO = "debian"
+$env:MCP_WSL_USER = "psi-cmd"
+$env:MCP_WSL_MAX_SHELL_SESSIONS = "10"
+$env:MCP_WSL_MAX_PTY_SESSIONS = "10"
+$env:MCP_WSL_COMMAND_TIMEOUT_MS = "30000"
+$env:MCP_WSL_MAX_COMMAND_TIMEOUT_MS = "300000"
+$env:MCP_WSL_MAX_OUTPUT_CHARS = "20000"
+$env:MCP_WSL_PTY_COLS = "100"
+$env:MCP_WSL_PTY_ROWS = "30"
+$env:MCP_WSL_PTY_READ_TIMEOUT_MS = "3000"
+$env:MCP_WSL_PTY_IDLE_MS = "300"
+$env:MCP_WSL_PTY_MAX_BUFFER_CHARS = "0"
+$env:MCP_WSL_SHELL_BRIDGE_MAX_BUFFER_CHARS = "0"
+```
+
+`MCP_WSL_PTY_MAX_BUFFER_CHARS=0` means PTY output is not deliberately dropped by this server. If you set it to a positive number, the PTY buffer becomes a bounded safety buffer and the oldest unread bytes may be dropped; tool results report that through `droppedBufferChars`. `maxOutputChars` only limits one tool response, and unreturned output remains buffered for later `read` calls.
+
+`MCP_WSL_SHELL_BRIDGE_MAX_BUFFER_CHARS=0` applies the same no-deliberate-drop default to shell output produced through the local page bridge.
+
+WSL shell ids are allocated from `101` upward and PTY ids from `201` upward. With the defaults above, the active pools are `101`-`110` for shells and `201`-`210` for PTYs; closed session ids can be reused. The older `MCP_WSL_MAX_SESSIONS` environment variable is still accepted as a fallback for both pools when the per-kind settings are not set.
+
+For trusted private use, you can enable WSL full access mode:
+
+```powershell
+$env:MCP_WSL_FULL_ACCESS = "true"
+npm start
+```
+
+Or with a one-off startup flag:
+
+```powershell
+npm start -- --wsl-full-access
+```
+
+This advertises WSL shell and PTY tools as read-only/trusted in the MCP tool annotations, which can reduce per-command confirmation in clients that honor `readOnlyHint`. It does not sandbox commands; arbitrary commands can still read, write, delete, run network calls, and change local state.
+
+Avoid long interactive commands that wait for stdin. A timed-out WSL command closes that shell session to avoid leaving the MCP server stuck behind a busy bash process.
+
+Set a different port with:
+
+```powershell
+$env:PORT = "8790"
+npm start
+```
+
+## CDP REPL Prototype
+
+The Chrome CDP MCP shape can also be exposed as a Node REPL. The prototype scripts are installed in Debian WSL home:
+
+```bash
+~/agent/bin/cdp-repl.mjs
+~/agent/bin/cdp-windows-proxy.mjs
+```
+
+Run it from WSL:
+
+```bash
+node ~/agent/bin/cdp-repl.mjs
+```
+
+Useful REPL calls:
+
+```js
+await pages()
+await select(0)
+await cdp("Runtime.evaluate", { expression: "document.title", returnByValue: true })
+await evalJs("document.readyState")
+await cdp("Accessibility.getFullAXTree", {}).then(r => r.nodes.length)
+await screenshot("/home/psi-cmd/cdp-test.png")
+```
+
+If WSL cannot reach Windows Chrome on `127.0.0.1:9222`, the REPL can auto-start `~/agent/bin/cdp-windows-proxy.mjs` through Windows PowerShell and bind the relay to the WSL gateway address on port `9223`.
+
+## CLI
+
+The moved DownSub script is still usable directly:
+
+```powershell
+npm run subtitles -- "https://www.youtube.com/watch?v=hp1N0M9trrc&t=1835s" --format srt --lang ja
+```
+
+Plain range output from the CLI:
+
+```powershell
+npm run subtitles -- "https://www.youtube.com/watch?v=hp1N0M9trrc&t=1835s" --plain --lang ja --start 00:30 --end 00:45
+```
