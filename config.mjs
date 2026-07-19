@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
-import { ARTICLE_PDF_SCOPE } from "zotero-pdf-downloader";
+import { ARTICLE_CONTENT_SCOPE, ARTICLE_PDF_SCOPE } from "zotero-pdf-downloader";
 
-export { ARTICLE_PDF_SCOPE };
+export { ARTICLE_CONTENT_SCOPE, ARTICLE_PDF_SCOPE };
 
 export const APP_NAME = "chatgpt-tools-app";
 export const APP_VERSION = "0.1.0";
@@ -24,6 +24,7 @@ export const OAUTH_SCOPES = [
   READ_SCOPE,
   GOOGLE_SCHOLAR_LAB_SCOPE,
   ARTICLE_PDF_SCOPE,
+  ARTICLE_CONTENT_SCOPE,
 ];
 export const ACCEPTED_SCOPE_ALIASES = {
   [SUBTITLES_SCOPE]: [SUBTITLES_SCOPE, LEGACY_SUBTITLES_SCOPE],
@@ -32,6 +33,7 @@ export const ACCEPTED_SCOPE_ALIASES = {
   [READ_SCOPE]: [READ_SCOPE],
   [GOOGLE_SCHOLAR_LAB_SCOPE]: [GOOGLE_SCHOLAR_LAB_SCOPE],
   [ARTICLE_PDF_SCOPE]: [ARTICLE_PDF_SCOPE],
+  [ARTICLE_CONTENT_SCOPE]: [ARTICLE_CONTENT_SCOPE],
 };
 
 export function splitScopeValues(values) {

@@ -22,6 +22,7 @@ The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextpro
 - `scholar-labs-flow.mjs` - Google Scholar Labs CDP workflow and session state.
 - `scholar-tools.mjs` - Google Scholar Labs MCP tool descriptors and handlers.
 - `article-pdf-tools.mjs` - Zotero translator-backed article PDF job tool descriptors and handlers.
+- `article-content-tools.mjs` - Zotero translator-routed structured full-text extraction and paged content tool handlers.
 
 ## Tools
 
@@ -54,8 +55,14 @@ The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextpro
 - `article_pdf_start` - starts a browser-backed article PDF download by DOI or publisher URL and returns a job snapshot.
 - `article_pdf_wait` - waits up to 55 seconds for an article PDF job to change or finish.
 - `article_pdf_cancel` - cancels an article PDF job by id.
+- `article_content_start` - starts structured full-text extraction by DOI or publisher URL and returns a job snapshot.
+- `article_content_wait` - waits up to 55 seconds for an article content job to change or finish.
+- `article_content_get` - returns up to 50,000 characters from a completed article, optionally by section and continuation cursor.
+- `article_content_cancel` - idempotently cancels an article content job by id.
 
 The article PDF tools use one `zotero-pdf-downloader` runtime for the lifetime of this process. Call `article_pdf_start` with exactly one `doi` or `url`, then pass its `job.jobId` to `article_pdf_wait` until `job.state` is terminal. A `waiting_for_user` state means the caller should allow the user to finish login or CAPTCHA in the opened Chrome tab and then call `article_pdf_wait` again. The shared runtime is closed on `SIGINT` or `SIGTERM`.
+
+The article content tools reuse that same runtime and Chrome session. Call `article_content_start`, poll with `article_content_wait`, and use `article_content_get` after completion. `article_content_get` supports `sectionId`, an opaque continuation `cursor`, and a bounded `maxChars`; repeat it with the returned cursor rather than requesting an entire long paper in one MCP response. Figure captions and references may be represented in the structured result, but the content path does not return image binaries. Existing `article_pdf_*` behavior is unchanged.
 
 WSL shell and PTY sessions are persistent across MCP calls while this Node server is running. They are not restored after a server restart; OAuth clients and access tokens are persisted separately. Use `run_wsl_shell_command` for marker-delimited bash commands with exit codes. Use the PTY tools for interactive programs and REPLs where the model judges the output boundary from terminal bytes.
 
@@ -184,7 +191,7 @@ The bridge decides whether a persistent target is a shell or PTY by matching `id
 
 ## OAuth Scopes
 
-The server advertises six OAuth scopes:
+The server advertises seven OAuth scopes:
 
 - `subtitle` - required by YouTube and Bilibili subtitle tools.
 - `wsl.shell` - required by WSL shell/PTY session discovery, creation, reading, close, resize, and interrupt tools.
@@ -192,6 +199,7 @@ The server advertises six OAuth scopes:
 - `read` - required only by the unified `read` tool, which reads output by shell or PTY `id`.
 - `google_scholar_lab` - required by Google Scholar Labs CDP tools: `scholar_start_session`, `scholar_next_results`, and `scholar_ask_followup`.
 - `article_pdf` - required by browser-backed article PDF job tools: `article_pdf_start`, `article_pdf_wait`, and `article_pdf_cancel`.
+- `article_content` - required by structured article tools: `article_content_start`, `article_content_wait`, `article_content_get`, and `article_content_cancel`.
 
 Existing tokens with the older `youtube.subtitles` scope are still accepted for subtitle tools, but new ChatGPT discovery shows the provider-neutral `subtitle` scope.
 
@@ -203,6 +211,7 @@ Existing tokens with the older `youtube.subtitles` scope are still accepted for 
 /mcp?scope=subtitle&scope=read
 /mcp?scope=google_scholar_lab
 /mcp?scope=article_pdf
+/mcp?scope=article_content
 ```
 
 This exposure filter only controls what appears in `tools/list`. Each tool is still tagged with its own `_meta.securitySchemes`, and actual `tools/call` requests are checked against the corresponding OAuth scope.

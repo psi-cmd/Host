@@ -6,6 +6,7 @@ import {
   authEnabled,
   normalizeScopeList,
 } from "./config.mjs";
+import { registerArticleContentTools, ARTICLE_CONTENT_TOOL_REQUIRED_SCOPES } from "./article-content-tools.mjs";
 import { registerArticlePdfTools, ARTICLE_PDF_TOOL_REQUIRED_SCOPES } from "./article-pdf-tools.mjs";
 import { registerScholarTools, SCHOLAR_TOOL_REQUIRED_SCOPES } from "./scholar-tools.mjs";
 import { registerSubtitleTools, SUBTITLE_TOOL_REQUIRED_SCOPES } from "./subtitle-tools.mjs";
@@ -16,6 +17,7 @@ export const TOOL_REQUIRED_SCOPES = {
   ...WSL_TOOL_REQUIRED_SCOPES,
   ...SCHOLAR_TOOL_REQUIRED_SCOPES,
   ...ARTICLE_PDF_TOOL_REQUIRED_SCOPES,
+  ...ARTICLE_CONTENT_TOOL_REQUIRED_SCOPES,
 };
 
 export function normalizeExposedScopes(scopes) {
@@ -86,6 +88,10 @@ export function createToolsServer({
   registerScholarTools(toolRegistration, { requireToolScope: scopedRequireToolScope });
   if (articlePdfRuntime) {
     registerArticlePdfTools(toolRegistration, {
+      requireToolScope: scopedRequireToolScope,
+      runtime: articlePdfRuntime,
+    });
+    registerArticleContentTools(toolRegistration, {
       requireToolScope: scopedRequireToolScope,
       runtime: articlePdfRuntime,
     });
