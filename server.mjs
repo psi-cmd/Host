@@ -8,6 +8,7 @@ import {
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express from "express";
+import { createArticlePdfRuntime } from "zotero-pdf-downloader";
 import {
   APP_NAME,
   APP_VERSION,
@@ -35,6 +36,8 @@ import {
 import { startPageBridgeServer } from "./page-bridge.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./tools-server.mjs";
 import { closeAllWslSessions } from "./wsl-tools.mjs";
+
+const articlePdfRuntime = await createArticlePdfRuntime();
 
 function publicMcpUrl() {
   const configured = process.env.MCP_SERVER_URL ?? process.env.MCP_PUBLIC_URL;
@@ -222,7 +225,11 @@ async function authMiddleware(req, res, next) {
 }
 
 async function handleMcpRequest(req, res) {
-  const server = createToolsServer({ enabledAuth: authEnabled, exposedScopes: exposedScopesFromRequest(req) });
+  const server = createToolsServer({
+    articlePdfRuntime,
+    enabledAuth: authEnabled,
+    exposedScopes: exposedScopesFromRequest(req),
+  });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
@@ -348,7 +355,10 @@ function closeServer(server) {
 
 async function shutdown(signal) {
   console.log(`Received ${signal}; shutting down ${APP_NAME}.`);
-  await closeAllWslSessions(`server shutdown: ${signal}`);
+  await Promise.all([
+    closeAllWslSessions(`server shutdown: ${signal}`),
+    articlePdfRuntime.close(),
+  ]);
   await Promise.all([closeServer(httpServer), closeServer(pageBridgeServer)]);
   process.exit(0);
 }

@@ -19,6 +19,9 @@ The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextpro
 - `config.mjs` - environment-backed constants, scopes, tool metadata helpers.
 - `cdp-repl.mjs` - standalone Chrome DevTools Protocol REPL prototype, installed in WSL as `~/agent/bin/cdp-repl.mjs`.
 - `cdp-windows-proxy.mjs` - Windows-side TCP relay source, installed in WSL as `~/agent/bin/cdp-windows-proxy.mjs`.
+- `scholar-labs-flow.mjs` - Google Scholar Labs CDP workflow and session state.
+- `scholar-tools.mjs` - Google Scholar Labs MCP tool descriptors and handlers.
+- `article-pdf-tools.mjs` - Zotero translator-backed article PDF job tool descriptors and handlers.
 
 ## Tools
 
@@ -45,6 +48,14 @@ The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextpro
 - `list_wsl_ptys` - lists WSL PTY sessions known by the current server process.
 - `close_wsl_pty` - closes a WSL PTY session.
 - `read` - read file of provided ID. This is exposed under the separate `read` scope only. The ID may be an active shell or PTY id; if there is no such running shell or PTY, it returns `No Such File`. For one-shot page-bridge ids `100` and `200`, pass the matching `requestId`.
+- `scholar_start_session` - starts a Google Scholar Labs search in the selected Chrome CDP target, binds it to a caller-owned `id`, and returns the first result batch.
+- `scholar_next_results` - loads the next Scholar Labs result batch for an existing `id`.
+- `scholar_ask_followup` - asks a follow-up query inside an existing Scholar Labs session and returns a fresh result batch.
+- `article_pdf_start` - starts a browser-backed article PDF download by DOI or publisher URL and returns a job snapshot.
+- `article_pdf_wait` - waits up to 55 seconds for an article PDF job to change or finish.
+- `article_pdf_cancel` - cancels an article PDF job by id.
+
+The article PDF tools use one `zotero-pdf-downloader` runtime for the lifetime of this process. Call `article_pdf_start` with exactly one `doi` or `url`, then pass its `job.jobId` to `article_pdf_wait` until `job.state` is terminal. A `waiting_for_user` state means the caller should allow the user to finish login or CAPTCHA in the opened Chrome tab and then call `article_pdf_wait` again. The shared runtime is closed on `SIGINT` or `SIGTERM`.
 
 WSL shell and PTY sessions are persistent across MCP calls while this Node server is running. They are not restored after a server restart; OAuth clients and access tokens are persisted separately. Use `run_wsl_shell_command` for marker-delimited bash commands with exit codes. Use the PTY tools for interactive programs and REPLs where the model judges the output boundary from terminal bytes.
 
@@ -173,12 +184,14 @@ The bridge decides whether a persistent target is a shell or PTY by matching `id
 
 ## OAuth Scopes
 
-The server advertises four OAuth scopes:
+The server advertises six OAuth scopes:
 
 - `subtitle` - required by YouTube and Bilibili subtitle tools.
 - `wsl.shell` - required by WSL shell/PTY session discovery, creation, reading, close, resize, and interrupt tools.
 - `wsl.shell.control` - required only by the two WSL write tools: `run_wsl_shell_command` and `write_wsl_pty`.
 - `read` - required only by the unified `read` tool, which reads output by shell or PTY `id`.
+- `google_scholar_lab` - required by Google Scholar Labs CDP tools: `scholar_start_session`, `scholar_next_results`, and `scholar_ask_followup`.
+- `article_pdf` - required by browser-backed article PDF job tools: `article_pdf_start`, `article_pdf_wait`, and `article_pdf_cancel`.
 
 Existing tokens with the older `youtube.subtitles` scope are still accepted for subtitle tools, but new ChatGPT discovery shows the provider-neutral `subtitle` scope.
 
@@ -188,6 +201,8 @@ Existing tokens with the older `youtube.subtitles` scope are still accepted for 
 /mcp?scope=read
 /mcp?scope=wsl.shell,wsl.shell.control
 /mcp?scope=subtitle&scope=read
+/mcp?scope=google_scholar_lab
+/mcp?scope=article_pdf
 ```
 
 This exposure filter only controls what appears in `tools/list`. Each tool is still tagged with its own `_meta.securitySchemes`, and actual `tools/call` requests are checked against the corresponding OAuth scope.
