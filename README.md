@@ -305,11 +305,18 @@ npm start
 
 The OAuth discovery and MCP routes all return CORS headers for browser-based ChatGPT setup.
 
-Optional WSL shell and PTY settings:
+Optional WSL / Windows shell and PTY settings:
 
 ```powershell
+# WSL backend (default): any distro name except Windows/PowerShell aliases
 $env:MCP_WSL_DISTRO = "debian"
 $env:MCP_WSL_USER = "psi-cmd"
+
+# Native Windows PowerShell backend (tool names stay start_wsl_shell / start_wsl_pty)
+# $env:MCP_WSL_DISTRO = "Windows"
+# $env:MCP_POWERSHELL_EXE = "powershell.exe"  # or pwsh.exe
+# $env:MCP_WSL_USER = $env:USERNAME
+
 $env:MCP_WSL_MAX_SHELL_SESSIONS = "10"
 $env:MCP_WSL_MAX_PTY_SESSIONS = "10"
 $env:MCP_WSL_COMMAND_TIMEOUT_MS = "30000"
@@ -322,6 +329,8 @@ $env:MCP_WSL_PTY_IDLE_MS = "300"
 $env:MCP_WSL_PTY_MAX_BUFFER_CHARS = "0"
 $env:MCP_WSL_SHELL_BRIDGE_MAX_BUFFER_CHARS = "0"
 ```
+
+Set `MCP_WSL_DISTRO=Windows` (also accepts `win32`, `powershell`, or `pwsh`) to run shell/PTY tools against native Windows PowerShell instead of `wsl.exe`. Shell commands must then be PowerShell. Windows PTY uses ConPTY via `node-pty` (Windows 10 1809+); if ConPTY spawn fails, `start_wsl_pty` returns a clear error. Shell sessions (`start_wsl_shell`) do not need a PTY and work over plain stdin/stdout pipes.
 
 `MCP_WSL_PTY_MAX_BUFFER_CHARS=0` means PTY output is not deliberately dropped by this server. If you set it to a positive number, the PTY buffer becomes a bounded safety buffer and the oldest unread bytes may be dropped; tool results report that through `droppedBufferChars`. `maxOutputChars` only limits one tool response, and unreturned output remains buffered for later `read` calls.
 

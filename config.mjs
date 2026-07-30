@@ -68,7 +68,14 @@ export const OAUTH_STORE_FILE =
   process.env.MCP_OAUTH_STORE_FILE ?? fileURLToPath(new URL("./data/oauth-store.json", import.meta.url));
 
 export const WSL_DISTRO = process.env.MCP_WSL_DISTRO ?? "debian";
-export const WSL_USER = process.env.MCP_WSL_USER ?? "psi-cmd";
+/** True when MCP_WSL_DISTRO selects the native Windows PowerShell backend instead of WSL. */
+export const IS_WINDOWS_SHELL_BACKEND = /^(windows|win32|powershell|pwsh)$/i.test(
+  String(WSL_DISTRO).trim(),
+);
+export const POWERSHELL_EXE = process.env.MCP_POWERSHELL_EXE ?? "powershell.exe";
+export const WSL_USER =
+  process.env.MCP_WSL_USER ??
+  (IS_WINDOWS_SHELL_BACKEND ? process.env.USERNAME || process.env.USER || "Windows" : "psi-cmd");
 export const WSL_COMMAND_TIMEOUT_MS = Number(process.env.MCP_WSL_COMMAND_TIMEOUT_MS ?? 30000);
 export const WSL_MAX_COMMAND_TIMEOUT_MS = Number(process.env.MCP_WSL_MAX_COMMAND_TIMEOUT_MS ?? 300000);
 export const WSL_MAX_OUTPUT_CHARS = Number(process.env.MCP_WSL_MAX_OUTPUT_CHARS ?? 20000);
