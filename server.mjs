@@ -24,6 +24,7 @@ import {
   PAGE_BRIDGE_HOST,
   PAGE_BRIDGE_PORT,
   port,
+  registerMountScopes,
   WSL_FULL_ACCESS,
 } from "./config.mjs";
 import {
@@ -36,8 +37,23 @@ import {
 import { startPageBridgeServer } from "./page-bridge.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./tools-server.mjs";
 import { closeAllWslSessions } from "./wsl-tools.mjs";
+import { loadLocalMcpConfigFile } from "./local-mcp-config.mjs";
+import { closeAllGatewaySessions, getSourceByScope, setLocalMcpSources } from "./mcp-gateway.mjs";
 
 const articlePdfRuntime = await createArticlePdfRuntime();
+
+const localMcpConfig = loadLocalMcpConfigFile();
+registerMountScopes(localMcpConfig.sources.map((source) => source.scope));
+setLocalMcpSources(localMcpConfig.sources);
+if (localMcpConfig.missing) {
+  console.log(`local MCP config not found at ${localMcpConfig.filePath}; continuing without mounts.`);
+} else if (localMcpConfig.sources.length === 0) {
+  console.log(`local MCP config loaded from ${localMcpConfig.filePath} with 0 sources.`);
+} else {
+  console.log(
+    `local MCP mounts: ${localMcpConfig.sources.map((source) => `${source.scope}→${source.upstream.url}`).join(", ")}`,
+  );
+}
 
 function publicMcpUrl() {
   const configured = process.env.MCP_SERVER_URL ?? process.env.MCP_PUBLIC_URL;
@@ -127,8 +143,39 @@ function requireMcpToolScope(req, res, next) {
   next();
 }
 
-function exposedScopesFromRequest(req) {
+const MCP_DISCOVERY_METHODS = new Set([
+  "initialize",
+  "notifications/initialized",
+  "tools/list",
+  "ping",
+]);
+
+function mcpMethodsFromBody(body) {
+  const messages = Array.isArray(body) ? body : body ? [body] : [];
+  return messages.map((message) => message?.method).filter(Boolean);
+}
+
+/** True when the POST body only performs MCP discovery / handshake methods. */
+function isMcpDiscoveryOnlyRequest(req) {
+  if (req.method !== "POST") return false;
+  const methods = mcpMethodsFromBody(req.body);
+  return methods.length > 0 && methods.every((method) => MCP_DISCOVERY_METHODS.has(method));
+}
+
+/** Scopes from the MCP URL query string only (used by OAuth metadata). */
+function scopesFromQuery(req) {
   return normalizeScopeList(req.query?.scope ?? []);
+}
+
+/**
+ * Scopes that control which tools appear in tools/list.
+ * Prefer ?scope=… when present; otherwise fall back to scopes on the bearer token.
+ * ChatGPT often OAuth-binds resource=/mcp?scope=X then calls plain /mcp with that token.
+ */
+function exposedScopesFromRequest(req) {
+  const fromQuery = scopesFromQuery(req);
+  if (fromQuery.length > 0) return fromQuery;
+  return normalizeScopeList(req.auth?.scopes ?? []);
 }
 
 function appendScopeQuery(url, scopes) {
@@ -147,11 +194,19 @@ function resourceMetadataUrlForScopes(scopes) {
 }
 
 function resourceMetadataUrlForRequest(req) {
-  return resourceMetadataUrlForScopes(exposedScopesFromRequest(req));
+  return resourceMetadataUrlForScopes(scopesFromQuery(req));
+}
+
+function resourceNameForScopes(scopes) {
+  if (scopes.length === 1) {
+    const source = getSourceByScope(scopes[0]);
+    if (source?.title) return source.title;
+  }
+  return "ChatGPT Tools App";
 }
 
 function sendAuthorizationServerMetadata(req, res) {
-  const scopes = exposedScopesFromRequest(req);
+  const scopes = scopesFromQuery(req);
   res.status(200).json(
     createOAuthMetadata({
       provider: oauthProvider,
@@ -162,12 +217,12 @@ function sendAuthorizationServerMetadata(req, res) {
 }
 
 function sendProtectedResourceMetadata(req, res) {
-  const scopes = exposedScopesFromRequest(req);
+  const scopes = scopesFromQuery(req);
   res.status(200).json({
     resource: scopedMcpResourceUrlForScopes(scopes).href,
     authorization_servers: [issuerUrl.href],
     scopes_supported: scopes,
-    resource_name: "ChatGPT Tools App",
+    resource_name: resourceNameForScopes(scopes),
   });
 }
 
@@ -194,7 +249,13 @@ async function authMiddleware(req, res, next) {
 
   try {
     const authHeader = req.headers.authorization;
+    // OpenAI Mixed Authentication: initialize / tools/list may run without a bearer.
+    // tools/call and other methods still require a token when auth is enabled.
     if (!authHeader) {
+      if (isMcpDiscoveryOnlyRequest(req)) {
+        next();
+        return;
+      }
       sendAuthError(req, res, 401, "invalid_token", "Missing Authorization header");
       return;
     }
@@ -225,7 +286,7 @@ async function authMiddleware(req, res, next) {
 }
 
 async function handleMcpRequest(req, res) {
-  const server = createToolsServer({
+  const server = await createToolsServer({
     articlePdfRuntime,
     enabledAuth: authEnabled,
     exposedScopes: exposedScopesFromRequest(req),
@@ -357,6 +418,7 @@ async function shutdown(signal) {
   console.log(`Received ${signal}; shutting down ${APP_NAME}.`);
   await Promise.all([
     closeAllWslSessions(`server shutdown: ${signal}`),
+    closeAllGatewaySessions(),
     articlePdfRuntime.close(),
   ]);
   await Promise.all([closeServer(httpServer), closeServer(pageBridgeServer)]);

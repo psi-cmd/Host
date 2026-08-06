@@ -17,6 +17,8 @@ The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextpro
 - `page-bridge.mjs` - localhost-only HTTP bridge for browser page scripts to write into existing WSL shell/PTY sessions.
 - `oauth-provider.mjs` - local OAuth provider, passcode gate, persistent client/token store.
 - `config.mjs` - environment-backed constants, scopes, tool metadata helpers.
+- `local_mcp.json` / `local-mcp-config.mjs` - declare and validate loopback MCP mounts by OAuth scope.
+- `mcp-gateway.mjs` - southbound MCP client, tool proxying, and ChatGPT-facing schema rewrite.
 - `cdp-repl.mjs` - standalone Chrome DevTools Protocol REPL prototype, installed in WSL as `~/agent/bin/cdp-repl.mjs`.
 - `cdp-windows-proxy.mjs` - Windows-side TCP relay source, installed in WSL as `~/agent/bin/cdp-windows-proxy.mjs`.
 - `scholar-labs-flow.mjs` - Google Scholar Labs CDP workflow and session state.
@@ -217,6 +219,54 @@ Existing tokens with the older `youtube.subtitles` scope are still accepted for 
 This exposure filter only controls what appears in `tools/list`. Each tool is still tagged with its own `_meta.securitySchemes`, and actual `tools/call` requests are checked against the corresponding OAuth scope.
 
 OAuth discovery is also scoped. The authorization server metadata does not advertise all internal scopes by default; `/.well-known/oauth-authorization-server?scope=read` advertises only `read`, while the same endpoint without `scope` advertises no scopes. The `/mcp?scope=...` bearer challenge points clients at the matching protected resource metadata URL.
+
+### Local MCP mounts (`local_mcp.json`)
+
+In addition to builtin scopes, you can mount loopback MCP servers and expose them through the same `/mcp?scope=...` mechanism. Declare sources in `local_mcp.json` (or `MCP_LOCAL_MCP_FILE`):
+
+```json
+{
+  "sources": [
+    {
+      "id": "files",
+      "title": "Local Files",
+      "scope": "local.files",
+      "upstream": { "type": "http", "url": "http://127.0.0.1:7101/mcp" },
+      "upstreamAuth": { "type": "none" },
+      "export": {
+        "allowTools": ["*"],
+        "serverInstructions": "Use for local file tools only.",
+        "toolOverrides": {
+          "search": { "title": "Search local files", "description": "Search the local corpus." }
+        }
+      }
+    }
+  ]
+}
+```
+
+Rules:
+
+- Each source must set an explicit mount `scope` (any name you choose).
+- That scope must not collide with builtin scopes/aliases (`subtitle`, `read`, `wsl.shell`, …) or with another source.
+- `upstream.url` must be loopback (`127.0.0.1`, `localhost`, or `::1`).
+- ChatGPT Developer Mode connects to e.g. `https://<host>/mcp?scope=local.files`.
+- ChatGPT OAuth tokens stop at this server; upstream credentials come from `upstreamAuth` (`none` / `bearer` / `header`), never from the ChatGPT bearer.
+
+Optional frontend-write bridge fields:
+
+- `README_FIRST`: path (relative to `local_mcp.json`) to a skill markdown file. Exposed as a read-only MCP tool that returns the file contents plus a compact write-tool index (**name + description**). Also exposes `GET_FUNCTION_SCHEMA` (`{ "names": ["tool_a", ...] }`) to fetch required args / JSON Schema on demand.
+- `export.exposedInReadme`: write tool names whose full required args + JSON Schema are inlined in `README_FIRST` under “The following may be used frequently”.
+- `export.writeViaPageBridge`: write tool names (or `["*"]`) that are **hidden** from ChatGPT `tools/list` and only callable via page-bridge (`GET /v1/mcp-write-tools`, `POST /v1/mcp-call`) / userscript `// MCP <name>` blocks.
+- `export.mcpDirectTools`: when `writeViaPageBridge` is `["*"]`, list the read tools that stay on ChatGPT MCP. Writes are everything else allowed by `allowTools`.
+
+The userscript matches:
+
+```text
+// MCP memory_create_card
+{ ...arguments JSON... }
+// <EOF>
+```
 
 ## Run Locally
 

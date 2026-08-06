@@ -11,6 +11,11 @@ import { registerArticlePdfTools, ARTICLE_PDF_TOOL_REQUIRED_SCOPES } from "./art
 import { registerScholarTools, SCHOLAR_TOOL_REQUIRED_SCOPES } from "./scholar-tools.mjs";
 import { registerSubtitleTools, SUBTITLE_TOOL_REQUIRED_SCOPES } from "./subtitle-tools.mjs";
 import { registerWslTools, WSL_TOOL_REQUIRED_SCOPES } from "./wsl-tools.mjs";
+import {
+  gatewayToolRequiresScope,
+  getInstructionsForExposedScopes,
+  registerGatewayTools,
+} from "./mcp-gateway.mjs";
 
 export const TOOL_REQUIRED_SCOPES = {
   ...SUBTITLE_TOOL_REQUIRED_SCOPES,
@@ -65,22 +70,34 @@ export function missingToolScopeForMcpBody(body, grantedScopes = []) {
     if (!message || message.method !== "tools/call") continue;
     const toolName = message.params?.name;
     const requiredScope = TOOL_REQUIRED_SCOPES[toolName];
-    const acceptedScopes = ACCEPTED_SCOPE_ALIASES[requiredScope] ?? [requiredScope];
-    if (requiredScope && !acceptedScopes.some((acceptedScope) => grantedScopes.includes(acceptedScope))) {
-      return requiredScope;
+    if (requiredScope) {
+      const acceptedScopes = ACCEPTED_SCOPE_ALIASES[requiredScope] ?? [requiredScope];
+      if (!acceptedScopes.some((acceptedScope) => grantedScopes.includes(acceptedScope))) {
+        return requiredScope;
+      }
+      continue;
     }
+
+    const gatewayMissing = gatewayToolRequiresScope(toolName, grantedScopes);
+    if (gatewayMissing) return gatewayMissing;
   }
 
   return "";
 }
 
-export function createToolsServer({
+export async function createToolsServer({
   articlePdfRuntime,
   enabledAuth = authEnabled,
   exposedScopes = [],
 } = {}) {
-  const server = new McpServer({ name: APP_NAME, version: APP_VERSION });
-  const toolRegistration = createScopedToolRegistration(server, exposedScopes);
+  const exposedList = normalizeScopeList(exposedScopes);
+  const allowedScopes = normalizeExposedScopes(exposedList);
+  const instructions = getInstructionsForExposedScopes(exposedList);
+  const server = new McpServer(
+    { name: APP_NAME, version: APP_VERSION },
+    instructions ? { instructions } : undefined,
+  );
+  const toolRegistration = createScopedToolRegistration(server, exposedList);
   const scopedRequireToolScope = (extra, scope) => requireToolScope(extra, scope, { enabled: enabledAuth });
 
   registerSubtitleTools(toolRegistration, { requireToolScope: scopedRequireToolScope });
@@ -96,6 +113,20 @@ export function createToolsServer({
       runtime: articlePdfRuntime,
     });
   }
+
+  const registeredToolNames = new Set(
+    Object.entries(TOOL_REQUIRED_SCOPES)
+      .filter(([, scope]) => allowedScopes.has(scope))
+      .map(([name]) => name),
+  );
+
+  await registerGatewayTools(server, {
+    exposedScopes: exposedList,
+    enabledAuth,
+    registeredToolNames,
+    requireToolScope: scopedRequireToolScope,
+  });
+
   server.setToolRequestHandlers?.();
 
   return server;

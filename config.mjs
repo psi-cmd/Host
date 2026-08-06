@@ -17,7 +17,8 @@ export const WSL_SHELL_SCOPE = "wsl.shell";
 export const WSL_SHELL_CONTROL_SCOPE = "wsl.shell.control";
 export const READ_SCOPE = "read";
 export const GOOGLE_SCHOLAR_LAB_SCOPE = "google_scholar_lab";
-export const OAUTH_SCOPES = [
+/** Builtin scopes only; local_mcp mount scopes are registered separately at runtime. */
+export const BUILTIN_OAUTH_SCOPES = [
   SUBTITLES_SCOPE,
   WSL_SHELL_SCOPE,
   WSL_SHELL_CONTROL_SCOPE,
@@ -26,6 +27,8 @@ export const OAUTH_SCOPES = [
   ARTICLE_PDF_SCOPE,
   ARTICLE_CONTENT_SCOPE,
 ];
+/** @deprecated Prefer BUILTIN_OAUTH_SCOPES or getKnownScopes(); kept as builtin list for compatibility. */
+export const OAUTH_SCOPES = BUILTIN_OAUTH_SCOPES;
 export const ACCEPTED_SCOPE_ALIASES = {
   [SUBTITLES_SCOPE]: [SUBTITLES_SCOPE, LEGACY_SUBTITLES_SCOPE],
   [WSL_SHELL_SCOPE]: [WSL_SHELL_SCOPE],
@@ -35,6 +38,36 @@ export const ACCEPTED_SCOPE_ALIASES = {
   [ARTICLE_PDF_SCOPE]: [ARTICLE_PDF_SCOPE],
   [ARTICLE_CONTENT_SCOPE]: [ARTICLE_CONTENT_SCOPE],
 };
+
+const extraKnownScopes = new Set();
+
+export function registerMountScopes(scopes = []) {
+  extraKnownScopes.clear();
+  for (const scope of scopes) {
+    const name = String(scope ?? "").trim();
+    if (name) extraKnownScopes.add(name);
+  }
+}
+
+export function getMountScopes() {
+  return [...extraKnownScopes];
+}
+
+export function getKnownScopes() {
+  return [...BUILTIN_OAUTH_SCOPES, ...extraKnownScopes];
+}
+
+export function isBuiltinScopeName(scope) {
+  const raw = String(scope ?? "").trim();
+  if (!raw) return false;
+  if (BUILTIN_OAUTH_SCOPES.includes(raw)) return true;
+  const canonical = canonicalScopeName(raw);
+  if (BUILTIN_OAUTH_SCOPES.includes(canonical)) return true;
+  for (const aliases of Object.values(ACCEPTED_SCOPE_ALIASES)) {
+    if (aliases.includes(raw)) return true;
+  }
+  return false;
+}
 
 export function splitScopeValues(values) {
   const rawValues = Array.isArray(values) ? values : [values];
@@ -53,9 +86,8 @@ export function canonicalScopeName(scope) {
 
 export function normalizeScopeList(scopes, { knownOnly = true } = {}) {
   const normalizedScopes = splitScopeValues(scopes).map(canonicalScopeName);
-  const filteredScopes = knownOnly
-    ? normalizedScopes.filter((scope) => OAUTH_SCOPES.includes(scope))
-    : normalizedScopes;
+  const known = new Set(getKnownScopes());
+  const filteredScopes = knownOnly ? normalizedScopes.filter((scope) => known.has(scope)) : normalizedScopes;
   return [...new Set(filteredScopes)];
 }
 
