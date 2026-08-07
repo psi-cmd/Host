@@ -313,12 +313,13 @@ Bilibili subtitles require a valid Bilibili `SESSDATA` cookie. Set it as either 
 $env:BILIBILI_SESSDATA = "your-bilibili-sessdata"
 ```
 
-For deployment from a shell, `run.sh` is provided as a private startup wrapper where that long-lived token can live:
+For deployment from a shell, `run_server.sh` (git-bash / WSL bash) or `run_server.ps1` (Windows PowerShell) is the startup wrapper with the long-lived token and public URL config baked in:
 
 ```bash
-export BILIBILI_SESSDATA="your-bilibili-sessdata"
-./run.sh
+./run_server.sh
 ```
+
+Both scripts carry the same configuration (PORT=10820, MCP_SERVER_URL/MCP_OAUTH_ISSUER_URL=https://home.example.com/, MCP_AUTH_PASSCODE, MCP_WSL_DISTRO=Ubuntu, BILIBILI_SESSDATA); every variable can be overridden by the environment.
 
 For local unauthenticated debugging only:
 
