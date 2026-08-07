@@ -25,21 +25,6 @@ const PASSTHROUGH_ARGS = z.object({}).passthrough();
 export const README_FIRST_TOOL_NAME = "README_FIRST";
 export const GET_FUNCTION_SCHEMA_TOOL_NAME = "GET_FUNCTION_SCHEMA";
 
-/** ChatGPT 侧工具名 = 可选命名空间前缀 + 上游工具名 (export.toolNamePrefix, 如 "portal.") */
-export function chatGptToolName(source, toolName) {
-  const prefix = source?.export?.toolNamePrefix || "";
-  return prefix ? prefix + toolName : toolName;
-}
-
-/** 反向: 去掉 ChatGPT 侧前缀, 还原上游工具名 */
-export function upstreamToolName(source, chatGptName) {
-  const prefix = source?.export?.toolNamePrefix || "";
-  if (prefix && typeof chatGptName === "string" && chatGptName.startsWith(prefix)) {
-    return chatGptName.slice(prefix.length);
-  }
-  return chatGptName;
-}
-
 const GET_FUNCTION_SCHEMA_INPUT = {
   type: "object",
   properties: {
@@ -72,10 +57,9 @@ function rebuildToolScopeIndex() {
     const source = session.source;
     for (const tool of session.tools) {
       if (toolExposedOnMcp(source.export, tool.name)) {
-        const exposed = chatGptToolName(source, tool.name);
-        const scopes = toolScopeIndex.get(exposed) ?? new Set();
+        const scopes = toolScopeIndex.get(tool.name) ?? new Set();
         scopes.add(source.scope);
-        toolScopeIndex.set(exposed, scopes);
+        toolScopeIndex.set(tool.name, scopes);
       }
       if (toolIsPageBridgeWrite(source.export, tool.name)) {
         writeToolScopeIndex.set(tool.name, source.scope);
@@ -83,10 +67,9 @@ function rebuildToolScopeIndex() {
     }
     if (source.README_FIRST) {
       for (const synthetic of [README_FIRST_TOOL_NAME, GET_FUNCTION_SCHEMA_TOOL_NAME]) {
-        const exposed = chatGptToolName(source, synthetic);
-        const scopes = toolScopeIndex.get(exposed) ?? new Set();
+        const scopes = toolScopeIndex.get(synthetic) ?? new Set();
         scopes.add(source.scope);
-        toolScopeIndex.set(exposed, scopes);
+        toolScopeIndex.set(synthetic, scopes);
       }
     }
   }
@@ -436,12 +419,11 @@ export async function listGatewayToolsForScope(scope, { forceRefresh = false } =
 
   const tools = session.tools
     .filter((tool) => toolExposedOnMcp(source.export, tool.name))
-    .map((tool) => applyToolOverrides(tool, source))
-    .map((tool) => ({ ...tool, name: chatGptToolName(source, tool.name) }));
+    .map((tool) => applyToolOverrides(tool, source));
 
   if (source.README_FIRST) {
-    tools.unshift({ ...getFunctionSchemaToolDescriptor(source), name: chatGptToolName(source, GET_FUNCTION_SCHEMA_TOOL_NAME) });
-    tools.unshift({ ...readmeFirstToolDescriptor(source), name: chatGptToolName(source, README_FIRST_TOOL_NAME) });
+    tools.unshift(getFunctionSchemaToolDescriptor(source));
+    tools.unshift(readmeFirstToolDescriptor(source));
   }
   return tools;
 }
@@ -488,8 +470,6 @@ export async function listPageBridgeWriteTools({ forceRefresh = false } = {}) {
 export async function callGatewayTool(scope, name, args = {}) {
   const source = getSourceByScope(scope);
   if (!source) throw new Error(`Unknown local MCP mount scope: ${scope}`);
-  // ChatGPT 侧名带命名空间前缀 (toolNamePrefix) 时, 先还原为上游工具名
-  name = upstreamToolName(source, name);
 
   if (name === README_FIRST_TOOL_NAME) {
     if (!source.README_FIRST) {

@@ -130,14 +130,6 @@ function validateExport(exportConfig, sourceLabel) {
     `${sourceLabel}.export.exposedInReadme`,
   );
 
-  // 可选命名空间前缀: ChatGPT 侧工具名 = toolNamePrefix + 上游名 (如 "portal.")
-  const toolNamePrefix = exportConfig.toolNamePrefix == null ? "" : String(exportConfig.toolNamePrefix);
-  if (toolNamePrefix && !/^[A-Za-z0-9._-]+$/.test(toolNamePrefix)) {
-    throw new Error(
-      `${sourceLabel}: export.toolNamePrefix "${toolNamePrefix}" contains invalid characters (allowed: A-Za-z0-9._-).`,
-    );
-  }
-
   return {
     allowTools,
     serverInstructions,
@@ -145,7 +137,6 @@ function validateExport(exportConfig, sourceLabel) {
     mcpDirectTools,
     writeViaPageBridge,
     exposedInReadme,
-    toolNamePrefix,
   };
 }
 
