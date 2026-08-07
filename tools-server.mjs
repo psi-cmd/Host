@@ -14,8 +14,10 @@ import { registerWslTools, WSL_TOOL_REQUIRED_SCOPES } from "./wsl-tools.mjs";
 import {
   gatewayToolRequiresScope,
   getInstructionsForExposedScopes,
+  getLocalMcpSources,
   registerGatewayTools,
 } from "./mcp-gateway.mjs";
+import { toolExposedOnMcp } from "./local-mcp-config.mjs";
 
 export const TOOL_REQUIRED_SCOPES = {
   ...SUBTITLE_TOOL_REQUIRED_SCOPES,
@@ -63,12 +65,36 @@ export function requireToolScope(extra, scope, { enabled = authEnabled } = {}) {
   );
 }
 
-export function missingToolScopeForMcpBody(body, grantedScopes = []) {
+/**
+ * 挂载工具 (local_mcp source 暴露为 ChatGPT MCP 的) 按挂载 scope 校验, 不落入内置工具名表。
+ * 限定在当前 connector 上下文 (exposedScopes) 内, 避免同名冲突:
+ *   如 bridge 的 read (scope=portal) vs 内置 read 工具 (scope=read)。
+ * @returns 缺失的挂载 scope; 非挂载工具或当前上下文不含该挂载时返回 ""
+ */
+function mountedToolMissingScope(toolName, grantedScopes = [], exposedScopes = []) {
+  const exposingScopes = [];
+  for (const source of getLocalMcpSources()) {
+    if (toolExposedOnMcp(source.export, toolName)) exposingScopes.push(source.scope);
+  }
+  if (exposingScopes.length === 0) return ""; // 不是挂载工具
+  const inContext =
+    exposedScopes.length > 0 ? exposingScopes.filter((s) => exposedScopes.includes(s)) : exposingScopes;
+  if (inContext.length === 0) return ""; // 当前 connector 上下文没有该挂载工具 → 走内置表
+  const accepted = [...new Set(inContext)];
+  return accepted.some((s) => grantedScopes.includes(s)) ? "" : accepted[0];
+}
+
+export function missingToolScopeForMcpBody(body, grantedScopes = [], exposedScopes = []) {
   const messages = Array.isArray(body) ? body : [body];
 
   for (const message of messages) {
     if (!message || message.method !== "tools/call") continue;
     const toolName = message.params?.name;
+
+    // 挂载工具优先 (按当前 connector 上下文的挂载 scope)
+    const mountedMissing = mountedToolMissingScope(toolName, grantedScopes, exposedScopes);
+    if (mountedMissing) return mountedMissing;
+
     const requiredScope = TOOL_REQUIRED_SCOPES[toolName];
     if (requiredScope) {
       const acceptedScopes = ACCEPTED_SCOPE_ALIASES[requiredScope] ?? [requiredScope];

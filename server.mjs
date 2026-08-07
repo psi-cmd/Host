@@ -134,7 +134,7 @@ function requireMcpToolScope(req, res, next) {
   }
 
   const grantedScopes = Array.isArray(req.auth?.scopes) ? req.auth.scopes : [];
-  const missingScope = missingToolScopeForMcpBody(req.body, grantedScopes);
+  const missingScope = missingToolScopeForMcpBody(req.body, grantedScopes, scopesFromQuery(req));
   if (missingScope) {
     sendInsufficientScope(req, res, missingScope);
     return;
