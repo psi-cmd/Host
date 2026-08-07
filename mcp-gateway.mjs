@@ -471,20 +471,16 @@ export async function callGatewayTool(scope, name, args = {}) {
   const source = getSourceByScope(scope);
   if (!source) throw new Error(`Unknown local MCP mount scope: ${scope}`);
 
-  if (name === README_FIRST_TOOL_NAME) {
-    if (!source.README_FIRST) {
-      throw new Error(`Source "${source.id}" has no README_FIRST skill file.`);
-    }
+  // 合成 README_FIRST/GET_FUNCTION_SCHEMA 仅在 source 声明了 README_FIRST 时拦截;
+  // 否则该名字是普通上游工具 (如 bridge 的 README_FIRST), 走透传
+  if (name === README_FIRST_TOOL_NAME && source.README_FIRST) {
     const text = await buildReadmeFirstText(scope);
     return {
       content: [{ type: "text", text }],
     };
   }
 
-  if (name === GET_FUNCTION_SCHEMA_TOOL_NAME) {
-    if (!source.README_FIRST) {
-      throw new Error(`Source "${source.id}" does not expose GET_FUNCTION_SCHEMA (no README_FIRST mount).`);
-    }
+  if (name === GET_FUNCTION_SCHEMA_TOOL_NAME && source.README_FIRST) {
     const names = args?.names;
     const text = await buildFunctionSchemaText(scope, names);
     return {
