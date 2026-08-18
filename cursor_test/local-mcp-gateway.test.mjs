@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "node:http";
-import { parseLocalMcpConfig, toolAllowedByExport } from "../local-mcp-config.mjs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseLocalMcpConfig, toolAllowedByExport, describeUpstream } from "../local-mcp-config.mjs";
 import { isBuiltinScopeName, normalizeScopeList, registerMountScopes } from "../config.mjs";
 import {
   callGatewayTool,
   closeAllGatewaySessions,
+  formatLocalMcpHealthLog,
   getInstructionsForExposedScopes,
   listGatewayToolsForScope,
+  probeAllLocalMcpHealth,
+  probeLocalMcpSourceHealth,
   registerGatewayTools,
   setLocalMcpSources,
 } from "../mcp-gateway.mjs";
@@ -100,6 +105,51 @@ test("parseLocalMcpConfig requires scope and rejects builtin collision", () => {
   assert.equal(isBuiltinScopeName("local.files"), false);
 });
 
+test("parseLocalMcpConfig accepts stdio command/args/env like Cursor mcp.json", () => {
+  process.env.FIGMA_ACCESS_TOKEN = "figd_test_token";
+  try {
+    const ok = parseLocalMcpConfig({
+      sources: [
+        {
+          id: "figma-console",
+          scope: "figma",
+          title: "Figma Console",
+          upstream: {
+            command: "npx",
+            args: ["-y", "figma-console-mcp@latest"],
+            env: { FIGMA_ACCESS_TOKEN: "${FIGMA_ACCESS_TOKEN}", ENABLE_MCP_APPS: "true" },
+          },
+          export: { allowTools: ["*"], mcpDirectTools: ["get_figma_data"] },
+        },
+      ],
+    });
+    assert.equal(ok.sources[0].upstream.type, "stdio");
+    assert.equal(ok.sources[0].upstream.command, "npx");
+    assert.deepEqual(ok.sources[0].upstream.args, ["-y", "figma-console-mcp@latest"]);
+    assert.equal(ok.sources[0].upstream.env.FIGMA_ACCESS_TOKEN, "figd_test_token");
+    assert.equal(ok.sources[0].upstream.env.ENABLE_MCP_APPS, "true");
+    assert.equal(describeUpstream(ok.sources[0].upstream), "stdio:npx -y figma-console-mcp@latest");
+    assert.equal(describeUpstream(ok.sources[0].upstream).includes("figd_"), false);
+  } finally {
+    delete process.env.FIGMA_ACCESS_TOKEN;
+  }
+
+  assert.throws(
+    () =>
+      parseLocalMcpConfig({
+        sources: [
+          {
+            id: "figma-console",
+            scope: "figma",
+            upstream: { command: "npx", args: ["-y", "figma-console-mcp@latest"] },
+            upstreamAuth: { type: "bearer", token: "nope" },
+          },
+        ],
+      }),
+    /stdio upstream does not use upstreamAuth/,
+  );
+});
+
 test("toolAllowedByExport respects allowlist", () => {
   assert.equal(toolAllowedByExport({ allowTools: ["*"] }, "anything"), true);
   assert.equal(toolAllowedByExport({ allowTools: ["search"] }, "search"), true);
@@ -114,7 +164,7 @@ test("registerMountScopes makes normalizeScopeList accept custom scopes", () => 
   registerMountScopes([]);
 });
 
-async function startFakeUpstream() {
+async function startFakeUpstream({ withRunCode = false } = {}) {
   const { z } = await import("zod");
   const httpServer = createServer(async (req, res) => {
     const server = new McpServer({ name: "fake-upstream", version: "0.0.1" });
@@ -136,6 +186,23 @@ async function startFakeUpstream() {
       },
       async () => ({ content: [{ type: "text", text: "hidden" }] }),
     );
+    if (withRunCode) {
+      server.registerTool(
+        "run_code",
+        {
+          description: "JavaScript code to execute",
+          inputSchema: { code: z.string(), timeout: z.number().optional() },
+        },
+        async ({ code, timeout }) => ({
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ code, timeout: timeout ?? null }),
+            },
+          ],
+        }),
+      );
+    }
 
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -222,6 +289,64 @@ test("gateway lists, filters, overrides, and calls upstream tools", async () => 
   }
 });
 
+test("toolOverrides name and argMap remap list and call", async () => {
+  const upstream = await startFakeUpstream({ withRunCode: true });
+  try {
+    const source = {
+      id: "fake-rename",
+      title: "FakeRename",
+      scope: "local.rename",
+      upstream: { type: "http", url: upstream.url },
+      upstreamAuth: { type: "none" },
+      export: {
+        allowTools: ["run_code"],
+        serverInstructions: "Use figma_apply.",
+        toolOverrides: {
+          run_code: {
+            name: "figma_apply",
+            title: "Figma apply",
+            description: "Apply a Figma Plugin API edit. The figma global is in scope.",
+            argMap: { edit: "code" },
+            inputSchema: {
+              type: "object",
+              properties: {
+                edit: { type: "string", description: "Figma Plugin API statements." },
+                timeout: { type: "number", default: 5000 },
+              },
+              required: ["edit"],
+              additionalProperties: false,
+            },
+          },
+        },
+      },
+    };
+    registerMountScopes([source.scope]);
+    setLocalMcpSources([source]);
+
+    const tools = await listGatewayToolsForScope("local.rename", { forceRefresh: true });
+    assert.equal(tools.length, 1);
+    assert.equal(tools[0].name, "figma_apply");
+    assert.equal(tools[0].title, "Figma apply");
+    assert.equal(tools[0].inputSchema.required[0], "edit");
+    assert.equal(tools[0].inputSchema.properties.edit.type, "string");
+    assert.equal(Boolean(tools[0].inputSchema.properties.code), false);
+
+    const result = await callGatewayTool("local.rename", "figma_apply", {
+      edit: "const rect = figma.createRectangle(); return { id: rect.id };",
+      timeout: 8000,
+    });
+    const payload = JSON.parse(result.content[0].text);
+    assert.match(payload.code, /^const rect = figma.createRectangle/);
+    assert.equal(payload.timeout, 8000);
+    assert.equal(payload.edit, undefined);
+  } finally {
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+    await upstream.close();
+  }
+});
+
 test("gateway rejects non-exported tool calls", async () => {
   const upstream = await startFakeUpstream();
   try {
@@ -243,3 +368,161 @@ test("gateway rejects non-exported tool calls", async () => {
     await upstream.close();
   }
 });
+
+test("health probe reports UP tools and DOWN unreachable sources", async () => {
+  const upstream = await startFakeUpstream();
+  try {
+    const upSource = {
+      id: "fake-health",
+      title: "FakeHealth",
+      scope: "local.health",
+      README_FIRST: "",
+      upstream: { type: "http", url: upstream.url },
+      upstreamAuth: { type: "none" },
+      export: {
+        allowTools: ["*"],
+        mcpDirectTools: ["echo_text"],
+        writeViaPageBridge: ["*"],
+        passWriteTools: [],
+        serverInstructions: "",
+        toolOverrides: {},
+      },
+    };
+    const downSource = {
+      id: "dead",
+      title: "Dead",
+      scope: "local.dead",
+      README_FIRST: "",
+      upstream: { type: "http", url: "http://127.0.0.1:1/mcp" },
+      upstreamAuth: { type: "none" },
+      export: { allowTools: ["*"], serverInstructions: "", toolOverrides: {} },
+    };
+    registerMountScopes([upSource.scope, downSource.scope]);
+    setLocalMcpSources([upSource, downSource]);
+
+    const [up, down] = await probeAllLocalMcpHealth({ timeoutMs: 2000 });
+    assert.equal(up.ok, true);
+    assert.deepEqual(up.plugin, ["echo_text"]);
+    assert.deepEqual(up.pageBridge, ["hidden_tool"]);
+    assert.match(formatLocalMcpHealthLog(up), /local MCP health \[local\.health\] UP/);
+
+    assert.equal(down.ok, false);
+    assert.match(down.error, /Failed to connect|ECONNREFUSED|timed out/i);
+    assert.match(formatLocalMcpHealthLog(down), /local MCP health \[local\.dead\] DOWN/);
+
+    const solo = await probeLocalMcpSourceHealth(upSource, { timeoutMs: 2000 });
+    assert.equal(solo.ok, true);
+  } finally {
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+    await upstream.close();
+  }
+});
+
+test("gateway lists and calls a stdio upstream", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const source = {
+    id: "fake-stdio",
+    title: "FakeStdio",
+    scope: "local.stdio",
+    README_FIRST: "",
+    upstream: {
+      type: "stdio",
+      command: process.execPath,
+      args: [fixture],
+      env: {},
+      cwd: "",
+    },
+    upstreamAuth: { type: "none" },
+    export: { allowTools: ["echo_stdio"], serverInstructions: "stdio echo", toolOverrides: {} },
+  };
+  registerMountScopes([source.scope]);
+  setLocalMcpSources([source]);
+  try {
+    const tools = await listGatewayToolsForScope("local.stdio", { forceRefresh: true });
+    assert.equal(tools.length, 1);
+    assert.equal(tools[0].name, "echo_stdio");
+    const result = await callGatewayTool("local.stdio", "echo_stdio", { text: "hi" });
+    assert.match(JSON.stringify(result), /stdio:hi/);
+  } finally {
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+  }
+});
+
+test("js-shell stdio mount lists host_apply and remaps edit to code", async () => {
+  const fixture = fileURLToPath(new URL("../js-shell-mcp.mjs", import.meta.url));
+  const source = {
+    id: "js-shell",
+    title: "Host Console",
+    scope: "host",
+    README_FIRST: "",
+    upstream: {
+      type: "stdio",
+      command: process.execPath,
+      args: [fixture],
+      env: {},
+      cwd: "",
+    },
+    upstreamAuth: { type: "none" },
+    export: {
+      allowTools: ["README_FIRST", "host_eval"],
+      serverInstructions: "Use host_apply.",
+      toolOverrides: {
+        host_eval: {
+          name: "host_apply",
+          argMap: { edit: "code" },
+          inputSchema: {
+            type: "object",
+            properties: { edit: { type: "string" } },
+            required: ["edit"],
+          },
+        },
+      },
+    },
+  };
+  registerMountScopes([source.scope]);
+  setLocalMcpSources([source]);
+  try {
+    const tools = await listGatewayToolsForScope("host", { forceRefresh: true });
+    assert.deepEqual(
+      tools.map((tool) => tool.name),
+      ["README_FIRST", "host_apply"],
+    );
+    const apply = tools.find((tool) => tool.name === "host_apply");
+    assert.equal(apply.inputSchema.required[0], "edit");
+    assert.equal(Boolean(apply.inputSchema.properties.code), false);
+
+    const skill = await callGatewayTool("host", "README_FIRST", {});
+    const skillText = JSON.stringify(skill);
+    assert.match(skillText, /Flow id/);
+    assert.match(skillText, /Each apply is new JS/);
+    assert.match(skillText, /Namespace \(`host\.ns`\)/);
+    assert.doesNotMatch(skillText, /Write tools \(live catalog\)/);
+    assert.doesNotMatch(skillText, /persistent realm/);
+    assert.doesNotMatch(skillText, /persist \(opt-in\)/);
+
+    const result = await callGatewayTool("host", "host_apply", {
+      edit: "return { ping: true, kind: host.kind, flow: host.id };",
+    });
+    const payload = JSON.parse(result.content[0].text);
+    assert.match(payload.id, /^h[0-9a-f]{8}$/);
+    assert.equal(payload.value.ping, true);
+    assert.equal(payload.value.flow, payload.id);
+
+    const again = await callGatewayTool("host", "host_apply", {
+      id: payload.id,
+      edit: "return { flow: host.id };",
+    });
+    const resumed = JSON.parse(again.content[0].text);
+    assert.equal(resumed.id, payload.id);
+    assert.equal(resumed.value.flow, payload.id);
+  } finally {
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+  }
+});
+

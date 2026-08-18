@@ -1,0 +1,705 @@
+import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+import vm from "node:vm";
+import {
+  IS_WINDOWS_SHELL_BACKEND,
+  POWERSHELL_EXE,
+  WSL_COMMAND_TIMEOUT_MS,
+  WSL_DISTRO,
+  WSL_MAX_COMMAND_TIMEOUT_MS,
+  WSL_MAX_OUTPUT_CHARS,
+  WSL_USER,
+} from "./config.mjs";
+
+export const HOST_KIND = IS_WINDOWS_SHELL_BACKEND ? "windows" : "wsl";
+export const HOST_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "Windows" : WSL_DISTRO;
+export const DEFAULT_EDIT_TIMEOUT_MS = 25_000;
+export const MAX_EDIT_TIMEOUT_MS = 30_000;
+export const MAX_EDIT_CHARS = 100_000;
+
+const FLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const sessions = new Map();
+const namespaces = new Map();
+const consoleHandles = new WeakSet();
+
+export class HostEditError extends Error {
+  constructor(message, sessionId = "") {
+    super(message);
+    this.name = "HostEditError";
+    this.sessionId = sessionId || "";
+  }
+}
+
+export function normalizeFlowId(id) {
+  if (id == null) return "";
+  const text = String(id).trim();
+  if (!text) return "";
+  if (!FLOW_ID_RE.test(text)) {
+    throw new HostEditError(
+      `host id must be 1-64 letters, digits, dot, underscore, or hyphen; got ${JSON.stringify(text)}`,
+    );
+  }
+  return text;
+}
+
+function allocateFlowId() {
+  return `h${crypto.randomBytes(4).toString("hex")}`;
+}
+
+function allocateInternalSessionId() {
+  return `s${crypto.randomBytes(4).toString("hex")}`;
+}
+
+function bashSingleQuote(value) {
+  return `'${String(value).replaceAll("'", "'\"'\"'")}'`;
+}
+
+function powershellSingleQuote(value) {
+  return `'${String(value).replaceAll("'", "''")}'`;
+}
+
+function buildInitCwdCommand(cwd = "") {
+  const cwdText = String(cwd ?? "").trim();
+  if (IS_WINDOWS_SHELL_BACKEND) {
+    if (cwdText) {
+      return `Set-Location -LiteralPath ${powershellSingleQuote(cwdText)}; (Get-Location).Path`;
+    }
+    return "Set-Location $HOME; (Get-Location).Path";
+  }
+  return cwdText ? `cd ${bashSingleQuote(cwdText)} && pwd` : "cd ~ && pwd";
+}
+
+function encodePowerShellCommand(script) {
+  return Buffer.from(String(script), "utf16le").toString("base64");
+}
+
+function buildWindowsPowerShellHostCommand() {
+  return [
+    "$ErrorActionPreference = 'Continue'",
+    "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)",
+    "while ($true) {",
+    "  $line = [Console]::In.ReadLine()",
+    "  if ($null -eq $line) { break }",
+    "  if (-not $line.StartsWith('MCPB64:')) { continue }",
+    "  $payload = $line.Substring(7)",
+    "  $sep = $payload.IndexOf([char]0x1e)",
+    "  if ($sep -lt 1) { continue }",
+    "  $marker = $payload.Substring(0, $sep)",
+    "  $command = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload.Substring($sep + 1)))",
+    "  $status = 0",
+    "  try {",
+    "    Remove-Variable LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue",
+    "    Invoke-Expression -Command $command | ForEach-Object { [Console]::Out.WriteLine([string]$_) }",
+    "    if (Test-Path variable:global:LASTEXITCODE) { $status = [int]$global:LASTEXITCODE }",
+    "    elseif (-not $?) { $status = 1 }",
+    "  } catch {",
+    "    [Console]::Error.WriteLine($_)",
+    "    $status = 1",
+    "  }",
+    "  [Console]::Out.Write([string]::Format([char]10 + '{0}:{1}' + [char]10, $marker, $status))",
+    "}",
+  ].join("\n");
+}
+
+function spawnWindowsPowerShellHost() {
+  return spawn(
+    POWERSHELL_EXE,
+    [
+      "-NoLogo",
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-EncodedCommand",
+      encodePowerShellCommand(buildWindowsPowerShellHostCommand()),
+    ],
+    {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows",
+      },
+    },
+  );
+}
+
+function buildShellRunScript(command, marker) {
+  if (IS_WINDOWS_SHELL_BACKEND) {
+    const b64 = Buffer.from(String(command), "utf8").toString("base64");
+    return `MCPB64:${marker}\u001e${b64}`;
+  }
+  return [
+    `__mcp_command=${bashSingleQuote(command)}`,
+    'eval "$__mcp_command"',
+    "__mcp_status=$?",
+    `printf '\\n${marker}:%s\\n' "$__mcp_status"`,
+    "unset __mcp_command __mcp_status",
+  ].join("\n");
+}
+
+function truncateText(value, maxChars = WSL_MAX_OUTPUT_CHARS) {
+  const text = String(value);
+  if (text.length <= maxChars) return { text, truncated: false };
+  return { text: text.slice(Math.max(0, text.length - maxChars)), truncated: true };
+}
+
+function normalizeTimeoutMs(timeoutMs) {
+  const value = Number(timeoutMs ?? WSL_COMMAND_TIMEOUT_MS);
+  if (!Number.isFinite(value) || value <= 0) return WSL_COMMAND_TIMEOUT_MS;
+  return Math.min(Math.floor(value), WSL_MAX_COMMAND_TIMEOUT_MS);
+}
+
+function publicRunResult(result) {
+  return {
+    id: result.id,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+    status: result.exitCode,
+    timedOut: Boolean(result.timedOut),
+    durationMs: result.durationMs,
+    stdoutTruncated: Boolean(result.stdoutTruncated),
+    stderrTruncated: Boolean(result.stderrTruncated),
+  };
+}
+
+class HostShellSession {
+  constructor({ id, cwd = "" }) {
+    this.id = String(id);
+    this.kind = HOST_KIND;
+    this.distro = HOST_DISTRO;
+    this.user = WSL_USER;
+    this.startedAt = new Date();
+    this.lastUsedAt = this.startedAt;
+    this.closed = false;
+    this.closeReason = "";
+    this.queue = Promise.resolve();
+    this.proc = IS_WINDOWS_SHELL_BACKEND
+      ? spawnWindowsPowerShellHost()
+      : spawn("wsl.exe", ["-d", this.distro, "-u", this.user, "--", "bash", "--noprofile", "--norc"], {
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        });
+    this.currentRun = null;
+    this.outputLog = "";
+    this.outputTruncated = false;
+
+    this.proc.stdout.setEncoding("utf8");
+    this.proc.stderr.setEncoding("utf8");
+    this.proc.stdout.on("data", (chunk) => this.handleStdout(chunk));
+    this.proc.stderr.on("data", (chunk) => this.handleStderr(chunk));
+    this.proc.on("error", (error) => this.handleExit(`spawn error: ${error.message}`));
+    this.proc.on("exit", (code, signal) =>
+      this.handleExit(`exit code=${code ?? ""} signal=${signal ?? ""}`.trim()),
+    );
+
+    this.ready = this.run(buildInitCwdCommand(cwd), { timeoutMs: 10_000, maxOutputChars: 2000 });
+  }
+
+  appendOutput(text) {
+    const chunk = String(text ?? "");
+    if (!chunk) return;
+    this.outputLog += chunk;
+    if (this.outputLog.length > WSL_MAX_OUTPUT_CHARS) {
+      this.outputLog = this.outputLog.slice(this.outputLog.length - WSL_MAX_OUTPUT_CHARS);
+      this.outputTruncated = true;
+    }
+  }
+
+  handleStdout(chunk) {
+    if (!this.currentRun) {
+      this.appendOutput(chunk);
+      return;
+    }
+    this.currentRun.stdout += chunk;
+    this.tryCompleteCurrentRun();
+  }
+
+  handleStderr(chunk) {
+    if (!this.currentRun) {
+      this.appendOutput(chunk);
+      return;
+    }
+    this.currentRun.stderr += chunk;
+  }
+
+  handleExit(reason) {
+    this.closed = true;
+    this.closeReason ||= reason;
+    if (this.currentRun) {
+      const run = this.currentRun;
+      this.currentRun = null;
+      clearTimeout(run.timer);
+      run.resolve({
+        id: this.id,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        exitCode: null,
+        timedOut: false,
+        durationMs: Date.now() - run.startedAt,
+      });
+    }
+  }
+
+  tryCompleteCurrentRun() {
+    const run = this.currentRun;
+    if (!run) return;
+    const match = run.stdout.match(run.endRegex);
+    if (!match) return;
+
+    this.currentRun = null;
+    clearTimeout(run.timer);
+    const stdout = run.stdout.slice(0, match.index).replace(/\r\n/g, "\n");
+    const stderr = run.stderr.replace(/\r\n/g, "\n");
+    const exitCode = Number(match[1]);
+    this.lastUsedAt = new Date();
+    this.appendOutput(stdout);
+    this.appendOutput(stderr);
+    run.resolve({
+      id: this.id,
+      stdout,
+      stderr,
+      exitCode: Number.isFinite(exitCode) ? exitCode : null,
+      timedOut: false,
+      durationMs: Date.now() - run.startedAt,
+    });
+  }
+
+  async run(line, { timeoutMs, maxOutputChars } = {}) {
+    await this.ready?.catch(() => {});
+    const next = this.queue.then(() => this.runNow(line, { timeoutMs, maxOutputChars }));
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  runNow(line, { timeoutMs, maxOutputChars } = {}) {
+    if (this.closed || !this.proc || this.proc.killed) {
+      throw new Error(`host session ${this.id} is closed${this.closeReason ? `: ${this.closeReason}` : ""}.`);
+    }
+    if (this.currentRun) throw new Error(`host session ${this.id} is busy.`);
+
+    const command = String(line ?? "");
+    if (!command) throw new Error("host.run requires a non-empty line.");
+
+    const marker = `__MCP_HOST_END_${crypto.randomUUID().replaceAll("-", "")}__`;
+    const startedAt = Date.now();
+    const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
+    const script = buildShellRunScript(command, marker);
+
+    return new Promise((resolve) => {
+      const finish = (result) => {
+        const stdout = truncateText(result.stdout, maxOutputChars);
+        const stderr = truncateText(result.stderr, maxOutputChars);
+        resolve({
+          ...result,
+          stdout: stdout.text,
+          stderr: stderr.text,
+          stdoutTruncated: stdout.truncated,
+          stderrTruncated: stderr.truncated,
+        });
+      };
+
+      const run = {
+        stdout: "",
+        stderr: "",
+        endRegex: new RegExp(`\\n?${marker}:(\\d+)\\r?\\n?`),
+        startedAt,
+        resolve: finish,
+        timer: setTimeout(() => {
+          if (this.currentRun !== run) return;
+          this.currentRun = null;
+          void this.close(`line timed out after ${effectiveTimeoutMs}ms`);
+          finish({
+            id: this.id,
+            stdout: run.stdout,
+            stderr: run.stderr,
+            exitCode: null,
+            timedOut: true,
+            durationMs: Date.now() - startedAt,
+          });
+        }, effectiveTimeoutMs),
+      };
+
+      this.currentRun = run;
+      this.proc.stdin.write(`${script}\n`);
+    });
+  }
+
+  async close(reason = "closed by request") {
+    if (this.closed) return;
+    this.closed = true;
+    this.closeReason = reason;
+    try {
+      this.proc.stdin.end();
+    } catch {
+      // ignore
+    }
+    this.proc.kill();
+  }
+
+  info() {
+    return {
+      id: this.id,
+      kind: this.kind,
+      distro: this.distro,
+      user: this.user,
+      running: !this.closed,
+      closeReason: this.closeReason,
+    };
+  }
+}
+
+function sessionHandle(session) {
+  const handle = {
+    id: session.id,
+    get output() {
+      return session.outputLog;
+    },
+    get outputTruncated() {
+      return Boolean(session.outputTruncated);
+    },
+    read() {
+      const text = session.outputLog;
+      const truncated = Boolean(session.outputTruncated);
+      session.outputLog = "";
+      session.outputTruncated = false;
+      return { text, truncated };
+    },
+    run: async (line, opts = {}) => publicRunResult(await session.run(line, opts)),
+    close: async () => closeSessionById(session.id),
+  };
+  consoleHandles.add(handle);
+  return handle;
+}
+
+function collectRetainedSessionIds(bag) {
+  const ids = new Set();
+  if (!bag || typeof bag !== "object") return ids;
+  for (const key of Object.keys(bag)) {
+    const value = bag[key];
+    if (consoleHandles.has(value) && typeof value.id === "string") ids.add(value.id);
+  }
+  return ids;
+}
+
+function namespaceConsoleId(flowId) {
+  return `c${flowId}`;
+}
+
+function ensureNamespace(flowId) {
+  const key = String(flowId);
+  let slot = namespaces.get(key);
+  if (!slot) {
+    slot = { bag: Object.create(null), consoleSession: null };
+    namespaces.set(key, slot);
+  }
+  return slot;
+}
+
+function detachConsoleFromNamespaces(session) {
+  for (const slot of namespaces.values()) {
+    if (slot.consoleSession === session) slot.consoleSession = null;
+  }
+}
+
+async function ensureSession(id, { cwd = "" } = {}) {
+  const key = String(id);
+  const existing = sessions.get(key);
+  if (existing && !existing.closed) return existing;
+  if (existing?.closed) sessions.delete(key);
+  const session = new HostShellSession({ id: key, cwd });
+  sessions.set(key, session);
+  await session.ready;
+  return session;
+}
+
+async function closeSessionById(id) {
+  const session = sessions.get(String(id));
+  if (!session) return { id: String(id), closed: true };
+  await session.close();
+  sessions.delete(session.id);
+  detachConsoleFromNamespaces(session);
+  return { id: session.id, closed: true };
+}
+
+async function closeUnretainedExtras(extraIds, bag) {
+  const retained = collectRetainedSessionIds(bag);
+  await Promise.all(
+    [...extraIds].filter((id) => !retained.has(id)).map((id) => closeSessionById(id).catch(() => {})),
+  );
+}
+
+async function clearNamespace(flowId) {
+  const slot = namespaces.get(String(flowId));
+  if (!slot) return { id: String(flowId), closed: true };
+  const ids = collectRetainedSessionIds(slot.bag);
+  if (slot.consoleSession?.id) ids.add(slot.consoleSession.id);
+  else ids.add(namespaceConsoleId(flowId));
+  namespaces.delete(String(flowId));
+  await Promise.all([...ids].map((id) => closeSessionById(id).catch(() => {})));
+  return { id: String(flowId), closed: true };
+}
+
+async function ensureNamespaceConsole(flowId) {
+  const slot = ensureNamespace(flowId);
+  if (slot.consoleSession && !slot.consoleSession.closed) return slot.consoleSession;
+  const session = await ensureSession(namespaceConsoleId(flowId));
+  slot.consoleSession = session;
+  return session;
+}
+
+function namespaceConsoleHandle(flowId) {
+  const consoleId = namespaceConsoleId(flowId);
+  return {
+    get id() {
+      return ensureNamespace(flowId).consoleSession?.id || consoleId;
+    },
+    get output() {
+      return ensureNamespace(flowId).consoleSession?.outputLog || "";
+    },
+    get outputTruncated() {
+      return Boolean(ensureNamespace(flowId).consoleSession?.outputTruncated);
+    },
+    read() {
+      const session = ensureNamespace(flowId).consoleSession;
+      if (!session) return { text: "", truncated: false };
+      const text = session.outputLog;
+      const truncated = Boolean(session.outputTruncated);
+      session.outputLog = "";
+      session.outputTruncated = false;
+      return { text, truncated };
+    },
+    async run(line, opts = {}) {
+      const session = await ensureNamespaceConsole(flowId);
+      return publicRunResult(await session.run(line, opts));
+    },
+    async close() {
+      return closeSessionById(consoleId);
+    },
+  };
+}
+
+function createNamespaceApi(flowId) {
+  const slot = ensureNamespace(flowId);
+  return new Proxy(slot.bag, {
+    get(target, prop, receiver) {
+      if (prop === "console") return namespaceConsoleHandle(flowId);
+      return Reflect.get(target, prop, receiver);
+    },
+    set(target, prop, value) {
+      if (prop === "console") return false;
+      target[prop] = value;
+      return true;
+    },
+    has(target, prop) {
+      if (prop === "console") return true;
+      return Reflect.has(target, prop);
+    },
+    ownKeys(target) {
+      return [...Reflect.ownKeys(target), "console"];
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      if (prop === "console") return { configurable: true, enumerable: true, value: namespaceConsoleHandle(flowId) };
+      return Reflect.getOwnPropertyDescriptor(target, prop);
+    },
+  });
+}
+
+function spawnOneShotProc(command) {
+  if (IS_WINDOWS_SHELL_BACKEND) {
+    return spawn(
+      POWERSHELL_EXE,
+      ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        env: {
+          ...process.env,
+          SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows",
+        },
+      },
+    );
+  }
+  return spawn(
+    "wsl.exe",
+    ["-d", HOST_DISTRO, "-u", WSL_USER, "--", "bash", "--noprofile", "--norc", "-c", command],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+  );
+}
+
+function runOneShot(line, { timeoutMs, maxOutputChars } = {}) {
+  const command = String(line ?? "");
+  if (!command) throw new Error("host.run requires a non-empty line.");
+  const startedAt = Date.now();
+  const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
+  const proc = spawnOneShotProc(command);
+  proc.stdout.setEncoding("utf8");
+  proc.stderr.setEncoding("utf8");
+  let stdout = "";
+  let stderr = "";
+  proc.stdout.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  proc.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (exitCode, timedOut) => {
+      if (settled) return;
+      settled = true;
+      const out = truncateText(stdout, maxOutputChars);
+      const err = truncateText(stderr, maxOutputChars);
+      resolve(
+        publicRunResult({
+          id: "run",
+          stdout: out.text,
+          stderr: err.text,
+          exitCode,
+          timedOut,
+          durationMs: Date.now() - startedAt,
+          stdoutTruncated: out.truncated,
+          stderrTruncated: err.truncated,
+        }),
+      );
+    };
+    const timer = setTimeout(() => {
+      proc.kill();
+      finish(null, true);
+    }, effectiveTimeoutMs);
+    proc.on("error", (error) => {
+      clearTimeout(timer);
+      stderr += error.message;
+      finish(null, false);
+    });
+    proc.on("close", (code) => {
+      clearTimeout(timer);
+      finish(Number.isInteger(code) ? code : null, false);
+    });
+  });
+}
+
+export function createHostApi(flowId, applyGate = { active: true, extraIds: new Set() }) {
+  if (!flowId) throw new HostEditError("flow id is required");
+  return {
+    id: flowId,
+    kind: HOST_KIND,
+    distro: HOST_DISTRO,
+    user: WSL_USER,
+    ns: createNamespaceApi(flowId),
+    async open(opts = {}) {
+      if (!applyGate.active) {
+        throw new HostEditError("host.open is only valid during this apply", flowId);
+      }
+      const id = allocateInternalSessionId();
+      applyGate.extraIds.add(id);
+      const session = await ensureSession(id, opts);
+      return sessionHandle(session);
+    },
+    async run(line, opts = {}) {
+      return runOneShot(line, opts);
+    },
+    async close() {
+      return clearNamespace(flowId);
+    },
+    list() {
+      return [...sessions.values()].filter((session) => !session.closed).map((session) => session.info());
+    },
+  };
+}
+
+function freezeResult(value) {
+  if (value === undefined) return null;
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return { text: String(value) };
+  }
+}
+
+function normalizeEditTimeoutMs(timeoutMs) {
+  const value = Number(timeoutMs ?? DEFAULT_EDIT_TIMEOUT_MS);
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_EDIT_TIMEOUT_MS;
+  return Math.min(Math.floor(value), MAX_EDIT_TIMEOUT_MS);
+}
+
+export async function closeAllHostSessions(reason = "runtime shutdown") {
+  const open = [...sessions.values()];
+  sessions.clear();
+  namespaces.clear();
+  await Promise.all(open.map((session) => session.close(reason).catch(() => {})));
+}
+
+async function runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId) {
+  const sandbox = { host, console: consoleProxy };
+  vm.createContext(sandbox, { name: `host-js:${sessionId}` });
+  const pending = vm.runInContext(`(async () => {\n${source}\n})()`, sandbox);
+  let timer;
+  try {
+    return await Promise.race([
+      pending,
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new HostEditError(`host apply deadline exceeded after ${deadlineMs}ms`, sessionId)),
+          deadlineMs,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function wrapEditResult(sessionId, value, logs) {
+  const frozen = freezeResult(value);
+  const payload = { id: sessionId, value: frozen };
+  if (logs.length > 0) payload.logs = logs;
+  return payload;
+}
+
+function failWithSession(sessionId, error) {
+  if (error instanceof HostEditError) {
+    if (!error.sessionId) error.sessionId = sessionId;
+    throw error;
+  }
+  throw new HostEditError(error instanceof Error ? error.message : String(error), sessionId);
+}
+
+/**
+ * Run a host-console snippet against one flow slot.
+ * Omit `id` to allocate; always returned. Same `id` isolates this agent's
+ * `host.ns` from others. `host.run` is always one-shot. Persistent shells
+ * hang on `host.ns` (default `host.ns.console`, or `host.open()` handles
+ * assigned to own keys of `host.ns`). Each apply is a new JS evaluation.
+ */
+export async function runHostEdit(edit, { timeoutMs, id } = {}) {
+  const source = String(edit ?? "");
+  if (!source.trim()) throw new HostEditError("edit must be a non-empty string.", normalizeFlowId(id));
+  if (source.length > MAX_EDIT_CHARS) {
+    throw new HostEditError(`edit exceeds ${MAX_EDIT_CHARS} characters.`, normalizeFlowId(id));
+  }
+
+  const sessionId = normalizeFlowId(id) || allocateFlowId();
+  const deadlineMs = normalizeEditTimeoutMs(timeoutMs);
+  const logs = [];
+  const applyGate = { active: true, extraIds: new Set() };
+  const host = createHostApi(sessionId, applyGate);
+  const consoleProxy = {
+    log: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
+    info: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
+    warn: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
+    error: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
+  };
+
+  let value;
+  try {
+    value = await runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId);
+  } catch (error) {
+    failWithSession(sessionId, error);
+  } finally {
+    applyGate.active = false;
+    const bag = namespaces.get(sessionId)?.bag;
+    await closeUnretainedExtras(applyGate.extraIds, bag);
+  }
+  return wrapEditResult(sessionId, value, logs);
+}

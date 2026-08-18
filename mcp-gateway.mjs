@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { normalizeObjectSchema } from "@modelcontextprotocol/sdk/server/zod-compat.js";
@@ -12,10 +13,15 @@ import {
   toolMetaForScopes,
 } from "./config.mjs";
 import {
+  describeUpstream,
+  northboundToolName,
   readReadmeFirstFile,
+  remapToolArguments,
+  resolveUpstreamToolName,
   toolAllowedByExport,
   toolExposedOnMcp,
   toolIsPageBridgeWrite,
+  toolIsPassWrite,
 } from "./local-mcp-config.mjs";
 
 const EMPTY_OBJECT_JSON_SCHEMA = { type: "object", properties: {} };
@@ -56,13 +62,14 @@ function rebuildToolScopeIndex() {
   for (const session of sessionsByScope.values()) {
     const source = session.source;
     for (const tool of session.tools) {
+      const north = northboundToolName(source, tool.name);
       if (toolExposedOnMcp(source.export, tool.name)) {
-        const scopes = toolScopeIndex.get(tool.name) ?? new Set();
+        const scopes = toolScopeIndex.get(north) ?? new Set();
         scopes.add(source.scope);
-        toolScopeIndex.set(tool.name, scopes);
+        toolScopeIndex.set(north, scopes);
       }
       if (toolIsPageBridgeWrite(source.export, tool.name)) {
-        writeToolScopeIndex.set(tool.name, source.scope);
+        writeToolScopeIndex.set(north, source.scope);
       }
     }
     if (source.README_FIRST) {
@@ -146,6 +153,141 @@ export async function closeAllGatewaySessions() {
   await Promise.allSettled([...sessionsByScope.keys()].map((scope) => closeSession(scope)));
 }
 
+const DEFAULT_HEALTH_TIMEOUT_MS = Number(process.env.MCP_LOCAL_MCP_HEALTH_TIMEOUT_MS ?? 8000);
+
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function classifySourceTools(source, upstreamTools) {
+  const plugin = [];
+  const pageBridge = [];
+  for (const tool of upstreamTools) {
+    const name = tool?.name;
+    if (!name) continue;
+    const north = northboundToolName(source, name);
+    if (toolIsPageBridgeWrite(source.export, name)) pageBridge.push(north);
+    else if (toolExposedOnMcp(source.export, name)) plugin.push(north);
+  }
+  if (source.README_FIRST) {
+    plugin.unshift(README_FIRST_TOOL_NAME, GET_FUNCTION_SCHEMA_TOOL_NAME);
+  }
+  return { plugin, pageBridge };
+}
+
+/** Probe one local MCP source: reachable or not, plus plugin vs page-bridge tool names. Never throws. */
+export async function probeLocalMcpSourceHealth(source, { timeoutMs } = {}) {
+  const started = Date.now();
+  const waitMs =
+    timeoutMs ?? (source?.upstream?.type === "stdio" ? 30_000 : DEFAULT_HEALTH_TIMEOUT_MS);
+  const target = describeUpstream(source?.upstream);
+  try {
+    const tools = await withTimeout(
+      (async () => {
+        const session = await ensureSession(source);
+        await refreshUpstreamTools(session, { forceRefresh: true });
+        return session.tools;
+      })(),
+      waitMs,
+      `health probe timed out after ${waitMs}ms`,
+    );
+    const { plugin, pageBridge } = classifySourceTools(source, tools);
+    return {
+      ok: true,
+      scope: source.scope,
+      id: source.id,
+      url: target,
+      ms: Date.now() - started,
+      plugin,
+      pageBridge,
+    };
+  } catch (error) {
+    await closeSession(source.scope);
+    return {
+      ok: false,
+      scope: source.scope,
+      id: source.id,
+      url: target,
+      ms: Date.now() - started,
+      plugin: [],
+      pageBridge: [],
+      error: describeError(error),
+    };
+  }
+}
+
+export async function probeAllLocalMcpHealth({ timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS } = {}) {
+  return Promise.all(configuredSources.map((source) => probeLocalMcpSourceHealth(source, { timeoutMs })));
+}
+
+export function formatLocalMcpHealthLog(result) {
+  const status = result.ok ? "UP" : "DOWN";
+  const lines = [
+    `local MCP health [${result.scope}] ${status}  ${result.url}  (${result.ms}ms)`,
+  ];
+  if (!result.ok) {
+    lines.push(`  error: ${result.error || "unknown"}`);
+    return lines.join("\n");
+  }
+  lines.push(`  plugin: ${result.plugin.length ? result.plugin.join(", ") : "(none)"}`);
+  if (result.pageBridge.length) {
+    lines.push(`  page-bridge: ${result.pageBridge.join(", ")}`);
+  }
+  return lines.join("\n");
+}
+
+function attachStdioStderr(source, transport) {
+  const stream = transport.stderr;
+  if (!stream || typeof stream.on !== "function") return;
+  stream.setEncoding("utf8");
+  let buf = "";
+  stream.on("data", (chunk) => {
+    buf += chunk;
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl).replace(/\r$/, "");
+      buf = buf.slice(nl + 1);
+      if (line.trim()) console.error(`[mcp:${source.id}] ${line.slice(0, 500)}`);
+    }
+  });
+}
+
+const WIN_STDIO_COMMANDS = {
+  npx: "npx.cmd",
+  npm: "npm.cmd",
+  pnpm: "pnpm.cmd",
+  yarn: "yarn.cmd",
+};
+
+function resolveStdioCommand(command) {
+  if (process.platform !== "win32") return command;
+  return WIN_STDIO_COMMANDS[command] ?? command;
+}
+
+function createUpstreamTransport(source) {
+  const upstream = source.upstream;
+  if (upstream.type === "stdio") {
+    const transport = new StdioClientTransport({
+      command: resolveStdioCommand(upstream.command),
+      args: upstream.args ?? [],
+      env: upstream.env ?? {},
+      cwd: upstream.cwd || undefined,
+      stderr: "pipe",
+    });
+    attachStdioStderr(source, transport);
+    return transport;
+  }
+  return new StreamableHTTPClientTransport(new URL(upstream.url), {
+    requestInit: {
+      headers: upstreamRequestHeaders(source.upstreamAuth),
+    },
+  });
+}
+
 async function ensureSession(source) {
   const existing = sessionsByScope.get(source.scope);
   if (existing?.client) {
@@ -153,11 +295,7 @@ async function ensureSession(source) {
     return existing;
   }
 
-  const transport = new StreamableHTTPClientTransport(new URL(source.upstream.url), {
-    requestInit: {
-      headers: upstreamRequestHeaders(source.upstreamAuth),
-    },
-  });
+  const transport = createUpstreamTransport(source);
   const client = new Client({ name: `${APP_NAME}-gateway`, version: APP_VERSION }, { capabilities: {} });
   const session = {
     source,
@@ -183,7 +321,7 @@ async function ensureSession(source) {
       // ignore
     }
     throw new Error(
-      `Failed to connect local MCP source "${source.id}" (${source.scope}) at ${source.upstream.url}: ${describeError(error)}`,
+      `Failed to connect local MCP source "${source.id}" (${source.scope}) at ${describeUpstream(source.upstream)}: ${describeError(error)}`,
       { cause: error },
     );
   } finally {
@@ -193,7 +331,7 @@ async function ensureSession(source) {
   return session;
 }
 
-function applyToolOverrides(tool, source) {
+function applyToolOverrides(tool, source, { includeSchemaOverride = true } = {}) {
   const override = source.export?.toolOverrides?.[tool.name] ?? {};
   const annotations = override.annotations
     ? { ...(tool.annotations || {}), ...override.annotations }
@@ -201,11 +339,11 @@ function applyToolOverrides(tool, source) {
       ? { ...tool.annotations }
       : undefined;
   return {
-    name: tool.name,
+    name: override.name || tool.name,
     title: override.title ?? tool.title ?? annotations?.title,
     description: override.description ?? tool.description,
-    inputSchema: tool.inputSchema,
-    outputSchema: tool.outputSchema,
+    inputSchema: includeSchemaOverride && override.inputSchema ? override.inputSchema : tool.inputSchema,
+    outputSchema: includeSchemaOverride && override.outputSchema ? override.outputSchema : tool.outputSchema,
     annotations,
     _meta: tool._meta,
   };
@@ -246,24 +384,33 @@ function formatToolSchemaSection(tool) {
  * Append a compact write-tool index (name/description) after the static skill.
  * Tools listed in export.exposedInReadme also get full required + JSON Schema.
  */
-export function appendWriteToolConventions(skillText, writeTools = [], { exposedInReadme = [] } = {}) {
+export function appendWriteToolConventions(skillText, writeTools = [], {
+  exposedInReadme = [],
+  passWriteTools = [],
+} = {}) {
   const base = String(skillText || "").replace(/\s+$/, "");
   const exposed = new Set(exposedInReadme);
+  const pass = new Set(passWriteTools);
   const lines = [base, "", "## Write tools (live catalog)", ""];
 
   if (writeTools.length === 0) {
-    lines.push("_No writeViaPageBridge tools are currently advertised by upstream._", "");
+    lines.push("_No write tools are currently advertised by upstream._", "");
     return lines.join("\n");
   }
 
   for (const tool of writeTools) {
     const title = tool.title && tool.title !== tool.name ? ` — ${tool.title}` : "";
     const description = tool.description ? String(tool.description).trim() : "";
-    lines.push(`- \`${tool.name}\`${title}${description ? `: ${description}` : ""}`);
+    const upstreamName = tool._upstreamName || tool.name;
+    const via = pass.has(upstreamName) || pass.has(tool.name) ? "plugin" : "page-block";
+    lines.push(`- \`${tool.name}\` (${via})${title}${description ? `: ${description}` : ""}`);
   }
   lines.push("");
 
-  const frequent = writeTools.filter((tool) => exposed.has(tool.name));
+  const frequent = writeTools.filter((tool) => {
+    const upstreamName = tool._upstreamName || tool.name;
+    return exposed.has(upstreamName) || exposed.has(tool.name);
+  });
   if (frequent.length > 0) {
     lines.push("## Frequently used write schemas", "", "The following may be used frequently:", "");
     for (const tool of frequent) {
@@ -299,17 +446,26 @@ export function formatFunctionSchemaCatalog(tools, { missing = [] } = {}) {
   return lines.join("\n");
 }
 
+function toolBelongsInWriteCatalog(exportConfig, toolName) {
+  return toolIsPageBridgeWrite(exportConfig, toolName) || toolIsPassWrite(exportConfig, toolName);
+}
+
 async function listWriteToolsForScope(scope, { forceRefresh = false } = {}) {
   const source = getSourceByScope(scope);
   if (!source) return [];
-  if ((source.export?.writeViaPageBridge ?? []).length === 0) return [];
+  const hasBridge = (source.export?.writeViaPageBridge ?? []).length > 0;
+  const hasPass = (source.export?.passWriteTools ?? []).length > 0;
+  if (!hasBridge && !hasPass) return [];
 
   const session = await ensureSession(source);
   await refreshUpstreamTools(session, { forceRefresh });
 
   return session.tools
-    .filter((tool) => toolIsPageBridgeWrite(source.export, tool.name))
-    .map((tool) => applyToolOverrides(tool, source))
+    .filter((tool) => toolBelongsInWriteCatalog(source.export, tool.name))
+    .map((tool) => ({
+      ...applyToolOverrides(tool, source, { includeSchemaOverride: false }),
+      _upstreamName: tool.name,
+    }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -322,6 +478,7 @@ export async function buildReadmeFirstText(scope, { forceRefresh = false } = {})
   const writeTools = await listWriteToolsForScope(scope, { forceRefresh });
   return appendWriteToolConventions(skillText, writeTools, {
     exposedInReadme: source.export?.exposedInReadme ?? [],
+    passWriteTools: source.export?.passWriteTools ?? [],
   });
 }
 
@@ -338,11 +495,13 @@ export async function buildFunctionSchemaText(scope, names = [], { forceRefresh 
 
   const session = await ensureSession(source);
   await refreshUpstreamTools(session, { forceRefresh });
-  const byName = new Map(
-    session.tools
-      .filter((tool) => toolAllowedByExport(source.export, tool.name))
-      .map((tool) => [tool.name, applyToolOverrides(tool, source)]),
-  );
+  const byName = new Map();
+  for (const tool of session.tools) {
+    if (!toolAllowedByExport(source.export, tool.name)) continue;
+    const listed = applyToolOverrides(tool, source, { includeSchemaOverride: false });
+    byName.set(tool.name, listed);
+    if (listed.name !== tool.name) byName.set(listed.name, listed);
+  }
 
   const found = [];
   const missing = [];
@@ -365,7 +524,7 @@ function readmeFirstToolDescriptor(source) {
     name: README_FIRST_TOOL_NAME,
     title: "README_FIRST",
     description:
-      "Return the frontend-write skill plus a compact write-tool index (name/description). Use GET_FUNCTION_SCHEMA for argument schemas; frequently used tools listed in export.exposedInReadme include full schemas inline.",
+      "Return the frontend-write skill plus a compact write-tool index. Plugin-exposed writes are tagged `(plugin)` and must be called as native tools/call. Page-bridge tools are tagged `(page-block)`. Argument schemas come from the inlined frequently-used section or GET_FUNCTION_SCHEMA (upstream schema, not plugin placeholders).",
     inputSchema: EMPTY_OBJECT_JSON_SCHEMA,
     annotations: {
       readOnlyHint: true,
@@ -384,7 +543,7 @@ function getFunctionSchemaToolDescriptor(source) {
     name: GET_FUNCTION_SCHEMA_TOOL_NAME,
     title: "GET_FUNCTION_SCHEMA",
     description:
-      'Fetch required arguments and JSON Schema for one or more tools on this mount. Pass { "names": ["tool_a", "tool_b"] }. Prefer this over stuffing every write schema into README_FIRST.',
+      'Fetch upstream required arguments and JSON Schema for one or more tools. Pass { "names": ["tool_a", "tool_b"] }. Returns the real contract, not a plugin-facing placeholder from toolOverrides.inputSchema. Prefer README_FIRST inlined schemas when present.',
     inputSchema: GET_FUNCTION_SCHEMA_INPUT,
     annotations: {
       readOnlyHint: true,
@@ -488,19 +647,23 @@ export async function callGatewayTool(scope, name, args = {}) {
     };
   }
 
-  if (!toolAllowedByExport(source.export, name)) {
+  const upstreamName = resolveUpstreamToolName(source, name);
+  if (!toolAllowedByExport(source.export, upstreamName)) {
     throw new Error(`Tool "${name}" is not exported by local MCP source "${source.id}".`);
   }
 
   // ChatGPT MCP path must not invoke page-bridge-only writes.
-  if (toolIsPageBridgeWrite(source.export, name)) {
+  if (toolIsPageBridgeWrite(source.export, upstreamName)) {
     throw new Error(
       `Tool "${name}" is writeViaPageBridge-only; call it via // MCP ${name} page blocks, not ChatGPT MCP tools/call.`,
     );
   }
 
   const session = await ensureSession(source);
-  return session.client.callTool({ name, arguments: args ?? {} });
+  return session.client.callTool({
+    name: upstreamName,
+    arguments: remapToolArguments(source, upstreamName, args ?? {}),
+  });
 }
 
 /** Page-bridge path: invoke a write tool by flattened name (scope resolved from catalog). */
@@ -517,12 +680,16 @@ export async function callPageBridgeWriteTool(name, args = {}) {
   }
   const source = getSourceByScope(scope);
   if (!source) throw new Error(`Unknown local MCP mount scope: ${scope}`);
-  if (!toolIsPageBridgeWrite(source.export, toolName)) {
+  const upstreamName = resolveUpstreamToolName(source, toolName);
+  if (!toolIsPageBridgeWrite(source.export, upstreamName)) {
     throw new Error(`Tool "${toolName}" is not a page-bridge write tool for scope ${scope}.`);
   }
 
   const session = await ensureSession(source);
-  return session.client.callTool({ name: toolName, arguments: args ?? {} });
+  return session.client.callTool({
+    name: upstreamName,
+    arguments: remapToolArguments(source, upstreamName, args ?? {}),
+  });
 }
 
 function instructionsForExposedScopes(exposedScopeList) {

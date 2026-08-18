@@ -138,6 +138,10 @@ export const PAGE_BRIDGE_LOG_ENABLED = process.env.MCP_PAGE_BRIDGE_LOG_ENABLED !
 export const PAGE_BRIDGE_LOG_FILE =
   process.env.MCP_PAGE_BRIDGE_LOG_FILE ?? fileURLToPath(new URL("./data/page-bridge.log.jsonl", import.meta.url));
 export const PAGE_BRIDGE_LOG_PREVIEW_CHARS = Number(process.env.MCP_PAGE_BRIDGE_LOG_PREVIEW_CHARS ?? 1200);
+export const MCP_HTTP_LOG_ENABLED = process.env.MCP_HTTP_LOG_ENABLED !== "false";
+export const MCP_HTTP_LOG_CONSOLE = process.env.MCP_HTTP_LOG_CONSOLE !== "false";
+export const MCP_HTTP_LOG_FILE =
+  process.env.MCP_HTTP_LOG_FILE ?? fileURLToPath(new URL("./data/mcp-http.log.jsonl", import.meta.url));
 export const WSL_SHELL_BRIDGE_MAX_BUFFER_CHARS = Number(process.env.MCP_WSL_SHELL_BRIDGE_MAX_BUFFER_CHARS ?? 0);
 
 export function describeError(error) {

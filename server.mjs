@@ -37,8 +37,16 @@ import {
 import { startPageBridgeServer } from "./page-bridge.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./tools-server.mjs";
 import { closeAllWslSessions } from "./wsl-tools.mjs";
-import { loadLocalMcpConfigFile } from "./local-mcp-config.mjs";
-import { closeAllGatewaySessions, getSourceByScope, setLocalMcpSources } from "./mcp-gateway.mjs";
+import { loadLocalMcpConfigFile, describeUpstream } from "./local-mcp-config.mjs";
+import { formatBearerChallenge, scopesFromOAuthQuery } from "./oauth-discovery.mjs";
+import { httpAccessLog, MCP_HTTP_LOG_FILE } from "./http-access-log.mjs";
+import {
+  closeAllGatewaySessions,
+  formatLocalMcpHealthLog,
+  getSourceByScope,
+  probeAllLocalMcpHealth,
+  setLocalMcpSources,
+} from "./mcp-gateway.mjs";
 
 const articlePdfRuntime = await createArticlePdfRuntime();
 
@@ -51,8 +59,12 @@ if (localMcpConfig.missing) {
   console.log(`local MCP config loaded from ${localMcpConfig.filePath} with 0 sources.`);
 } else {
   console.log(
-    `local MCP mounts: ${localMcpConfig.sources.map((source) => `${source.scope}→${source.upstream.url}`).join(", ")}`,
+    `local MCP mounts: ${localMcpConfig.sources.map((source) => `${source.scope}→${describeUpstream(source.upstream)}`).join(", ")}`,
   );
+  const health = await probeAllLocalMcpHealth();
+  for (const row of health) {
+    console.log(formatLocalMcpHealthLog(row));
+  }
 }
 
 function publicMcpUrl() {
@@ -116,10 +128,14 @@ function sendCors(req, res, next) {
 }
 
 function sendInsufficientScope(req, res, scope) {
-  const resourceMetadataUrl = resourceMetadataUrlForRequest(req);
   res.set(
     "WWW-Authenticate",
-    `Bearer error="insufficient_scope", error_description="Missing required scope: ${scope}", scope="${scope}", resource_metadata="${resourceMetadataUrl}"`,
+    formatBearerChallenge({
+      error: "insufficient_scope",
+      errorDescription: `Missing required scope: ${scope}`,
+      scopes: [scope],
+      resourceMetadataUrl: resourceMetadataUrlForRequest(req),
+    }),
   );
   res.status(403).json({
     error: "insufficient_scope",
@@ -162,9 +178,19 @@ function isMcpDiscoveryOnlyRequest(req) {
   return methods.length > 0 && methods.every((method) => MCP_DISCOVERY_METHODS.has(method));
 }
 
-/** Scopes from the MCP URL query string only (used by OAuth metadata). */
+/** Scopes from the request query (`?scope=` or RFC 8707 `?resource=`). */
 function scopesFromQuery(req) {
-  return normalizeScopeList(req.query?.scope ?? []);
+  return scopesFromOAuthQuery(req.query);
+}
+
+function advertiseOAuthChallenge(req, res) {
+  res.set(
+    "WWW-Authenticate",
+    formatBearerChallenge({
+      scopes: scopesFromQuery(req),
+      resourceMetadataUrl: resourceMetadataUrlForRequest(req),
+    }),
+  );
 }
 
 /**
@@ -211,29 +237,31 @@ function sendAuthorizationServerMetadata(req, res) {
     createOAuthMetadata({
       provider: oauthProvider,
       issuerUrl,
-      scopesSupported: scopes,
+      scopesSupported: scopes.length > 0 ? scopes : undefined,
     }),
   );
 }
 
 function sendProtectedResourceMetadata(req, res) {
   const scopes = scopesFromQuery(req);
-  res.status(200).json({
+  const body = {
     resource: scopedMcpResourceUrlForScopes(scopes).href,
     authorization_servers: [issuerUrl.href],
-    scopes_supported: scopes,
     resource_name: resourceNameForScopes(scopes),
-  });
-}
-
-function quoteAuthHeaderValue(value) {
-  return String(value).replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+  };
+  if (scopes.length > 0) body.scopes_supported = scopes;
+  res.status(200).json(body);
 }
 
 function sendAuthError(req, res, status, errorCode, message) {
   res.set(
     "WWW-Authenticate",
-    `Bearer error="${quoteAuthHeaderValue(errorCode)}", error_description="${quoteAuthHeaderValue(message)}", resource_metadata="${resourceMetadataUrlForRequest(req)}"`,
+    formatBearerChallenge({
+      error: errorCode,
+      errorDescription: message,
+      scopes: scopesFromQuery(req),
+      resourceMetadataUrl: resourceMetadataUrlForRequest(req),
+    }),
   );
   res.status(status).json({
     error: errorCode,
@@ -250,9 +278,11 @@ async function authMiddleware(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
     // OpenAI Mixed Authentication: initialize / tools/list may run without a bearer.
+    // Still advertise WWW-Authenticate scope= so connector registration can see ?scope=.
     // tools/call and other methods still require a token when auth is enabled.
     if (!authHeader) {
       if (isMcpDiscoveryOnlyRequest(req)) {
+        advertiseOAuthChallenge(req, res);
         next();
         return;
       }
@@ -318,6 +348,7 @@ const oauthStore = new PersistentOAuthStore(OAUTH_STORE_FILE);
 const oauthProvider = new LocalOAuthProvider(mcpUrl, oauthStore, { issuerUrl, authPasscode: AUTH_PASSCODE });
 const app = createMcpExpressApp({ host });
 
+app.use(httpAccessLog);
 app.use(sendCors);
 app.use(express.urlencoded({ extended: false }));
 
@@ -355,12 +386,37 @@ app.get(["/", "/healthz"], (_req, res) => {
 });
 
 if (authEnabled) {
+  // OpenAI/MCP clients try RFC 8414 path insertion and path-append, not only the origin well-known.
   app.get(
-    ["/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/"],
+    [
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-authorization-server/",
+      `/.well-known/oauth-authorization-server${MCP_PATH}`,
+      `/.well-known/oauth-authorization-server${MCP_PATH}/`,
+      `${MCP_PATH}/.well-known/oauth-authorization-server`,
+      `${MCP_PATH}/.well-known/oauth-authorization-server/`,
+    ],
     sendAuthorizationServerMetadata,
   );
   app.get(
-    [`/.well-known/oauth-protected-resource${MCP_PATH}`, `/.well-known/oauth-protected-resource${MCP_PATH}/`],
+    ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/"],
+    (req, res) => {
+      // Origin PRM without ?scope=/resource= would advertise the unscoped /mcp resource and
+      // hide the connector's intended mount. 404 so clients fall back to WWW-Authenticate.
+      if (scopesFromQuery(req).length === 0) {
+        res.status(404).type("text/plain").send("Not Found");
+        return;
+      }
+      sendProtectedResourceMetadata(req, res);
+    },
+  );
+  app.get(
+    [
+      `/.well-known/oauth-protected-resource${MCP_PATH}`,
+      `/.well-known/oauth-protected-resource${MCP_PATH}/`,
+      `${MCP_PATH}/.well-known/oauth-protected-resource`,
+      `${MCP_PATH}/.well-known/oauth-protected-resource/`,
+    ],
     sendProtectedResourceMetadata,
   );
 
@@ -399,6 +455,7 @@ const httpServer = app.listen(port, host, () => {
   console.log(`${APP_NAME} listening on http://${host}:${port}${MCP_PATH}`);
   console.log(`Public MCP URL: ${mcpUrl.href}`);
   console.log(`OAuth ${authEnabled ? `enabled with issuer ${issuerUrl.href}` : "disabled"}`);
+  console.log(`HTTP access log: ${MCP_HTTP_LOG_FILE}`);
   if (WSL_FULL_ACCESS) {
     console.warn(
       "WSL full access is enabled. WSL shell and PTY tools are advertised as read-only/trusted; arbitrary commands can still change local state.",

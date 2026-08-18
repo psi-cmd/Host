@@ -1,0 +1,100 @@
+# Host console
+
+Call this skill once per agent flow, then use `host_apply`. Plugin arguments are `edit`, optional `id`, optional `timeout`. Do not use `GET_FUNCTION_SCHEMA` for this mount.
+
+## Flow id
+
+`id` names this agent's namespace. It is **not** a live console by itself, and `host_apply` does not continue JavaScript across calls.
+
+- First `host_apply`: omit `id`. The result always includes `id` (`{ id, value }`). On failure the error JSON still includes `id` when a slot was allocated.
+- Every later `host_apply` in this same agent flow must pass that same `id`. Another agent that omits `id` gets a different namespace. Do not reuse an id from someone else's result.
+- `host.id` inside the edit equals this flow slot.
+
+## `host.run` is one-shot
+
+`await host.run(line)` always starts a fresh process and throws it away. `cd` in one `host.run` does not affect the next. Chain with `&&` in a single line, or use the namespace console.
+
+Parallel one-shots: `Promise.all([host.run("…"), host.run("…")])`.
+
+## Namespace (`host.ns`)
+
+Same `id` gives the same `host.ns` object. Hang anything that must outlive this apply on a **top-level** property (`host.ns.foo = …`). Values, functions, and console handles all persist. JS locals (`const` / `n = …`) do **not**. Nested `host.ns.meta.shell = sh` does **not** keep the process.
+
+Default persistent shell: `host.ns.console`. Created on first `host.ns.console.run`. `console` is reserved (do not assign over it).
+
+```javascript
+await host.ns.console.run("cd ~/work");
+host.ns.flag = 1;
+const sh = await host.open();
+host.ns.dev = sh;
+await sh.run("pwd");
+return { output: host.ns.console.output };
+```
+
+Later apply with the same `id`:
+
+```javascript
+const here = await host.ns.console.run("pwd");
+const dev = await host.ns.dev.run("pwd");
+return { flag: host.ns.flag, here: here.stdout, dev: dev.stdout, unread: host.ns.console.read() };
+```
+
+`host.ns.console.output` is the accumulated log (runs plus idle/background bytes). `host.ns.console.read()` returns `{ text, truncated }` and clears the unread log. Hung `host.open()` handles have the same `output` / `read`.
+
+`await host.close()` drops this id's whole namespace (bag + default console + hung consoles). `await host.ns.console.close()` or `await host.ns.dev.close()` drops only that console; other ns keys remain.
+
+There is no TTL. Forgotten consoles live until `host.close()` or MCP process restart. That leftover is expected.
+
+## Extra consoles
+
+`const sh = await host.open(); await sh.run("ls");` is edit-local unless you hang it on `host.ns`:
+
+```javascript
+host.ns.dev = sh;
+```
+
+Unhung `host.open()` handles are closed when this apply returns. Do not mint a new MCP `id` for them.
+
+## Each apply is new JS
+
+Helpers and assignments from a previous apply are gone unless you stored them on `host.ns`. Put continuation in the namespace, files, pid files, or the JSON you `return`.
+
+## edit quoting
+
+The edit is host-console statements (`host` is in scope). `host.run` / `host.ns.console.run` then feed a line to the host (`host.kind` is `windows` or `wsl`).
+
+That is two languages. Nested quotes break in the **outer** edit before any line runs (for example a JS template literal that contains shell backticks).
+
+For anything larger than a short line — especially file bodies — do **not** embed the payload in nested quotes. Prefer:
+
+- a helper such as `python3` / `tee` writing a path
+- base64 (or similar) then decode on the host
+- write a temp path, then `mv`
+
+Keep run lines short. Return a JSON-serializable value from the edit.
+
+## Deadline vs stopping a process
+
+`timeout` on `host_apply` is a deadline for this apply only. It does **not** send a stop signal and does **not** cancel an in-flight run line.
+
+One-shot `host.run` dies with the process. `host.ns.console` stays up after a deadline; the next `run` on it may still be busy. Do not treat connector timeout as Unix cancellation.
+
+If a line must not outlive N seconds, wrap **that line** with the host's own deadline tool (for example GNU `timeout`).
+
+If a job should outlive this apply: start it on `host.ns.console` (or a hung `host.open()` handle) in the background, return, then later `host_apply` with the **same** `id` and poll that console (run or `output` / `read`).
+
+## One console, one queue
+
+On `host.ns.console` (and on a `host.open()` handle), `run` is one-at-a-time. Wall time for several awaits is roughly the sum.
+
+Do not concurrently mutate the same working tree from two consoles.
+
+## `exit` vs a child status
+
+A lone `exit` on `host.ns.console` ends that console. The next `host.ns.console.run` with the same `id` opens a fresh console (namespace bag still there).
+
+To return a status without killing the console, run that line in a child (`bash -c "exit 7"`, `cmd /c exit 7`, …).
+
+## Output tails
+
+Each stream may keep only a tail (`stdoutTruncated` / `stderrTruncated` / `outputTruncated`). Raise the local max if you need more per line; this is not an API total-size cap.

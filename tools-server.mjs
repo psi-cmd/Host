@@ -17,7 +17,7 @@ import {
   getLocalMcpSources,
   registerGatewayTools,
 } from "./mcp-gateway.mjs";
-import { toolExposedOnMcp } from "./local-mcp-config.mjs";
+import { resolveUpstreamToolName, toolExposedOnMcp } from "./local-mcp-config.mjs";
 
 export const TOOL_REQUIRED_SCOPES = {
   ...SUBTITLE_TOOL_REQUIRED_SCOPES,
@@ -74,7 +74,8 @@ export function requireToolScope(extra, scope, { enabled = authEnabled } = {}) {
 function mountedToolScopeInfo(toolName, grantedScopes = [], exposedScopes = []) {
   const exposingScopes = [];
   for (const source of getLocalMcpSources()) {
-    if (toolExposedOnMcp(source.export, toolName)) exposingScopes.push(source.scope);
+    const upstreamName = resolveUpstreamToolName(source, toolName);
+    if (toolExposedOnMcp(source.export, upstreamName)) exposingScopes.push(source.scope);
   }
   if (exposingScopes.length === 0) return { mounted: false, missing: "" };
   const inContext =

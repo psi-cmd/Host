@@ -31,14 +31,42 @@ function validateNameList(value, label, { allowStar = false } = {}) {
   });
 }
 
-function validateUpstream(upstream, sourceLabel) {
-  if (!upstream || typeof upstream !== "object" || Array.isArray(upstream)) {
-    throw new Error(`${sourceLabel}: upstream must be an object.`);
+function interpolateEnvValue(value, label) {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, name) => {
+    const fromEnv = process.env[name];
+    if (fromEnv == null || fromEnv === "") {
+      throw new Error(`${label} references missing environment variable ${name}.`);
+    }
+    return fromEnv;
+  });
+}
+
+function validateEnvMap(env, label) {
+  if (env == null) return {};
+  if (typeof env !== "object" || Array.isArray(env)) {
+    throw new Error(`${label} must be an object of string values.`);
   }
-  const type = assertNonEmptyString(upstream.type ?? "http", `${sourceLabel}.upstream.type`);
-  if (type !== "http") {
-    throw new Error(`${sourceLabel}: upstream.type "${type}" is not supported (v1 only allows "http").`);
+  const out = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (!key.trim()) {
+      throw new Error(`${label} keys must be non-empty strings.`);
+    }
+    if (typeof value !== "string") {
+      throw new Error(`${label}.${key} must be a string.`);
+    }
+    out[key] = interpolateEnvValue(value, `${label}.${key}`);
   }
+  return out;
+}
+
+function inferUpstreamType(upstream) {
+  if (typeof upstream.type === "string" && upstream.type.trim()) return upstream.type.trim();
+  if (upstream.command) return "stdio";
+  if (upstream.url) return "http";
+  throw new Error("upstream must set type, or include command (stdio) or url (http).");
+}
+
+function validateHttpUpstream(upstream, sourceLabel) {
   const urlText = assertNonEmptyString(upstream.url, `${sourceLabel}.upstream.url`);
   let url;
   try {
@@ -55,6 +83,50 @@ function validateUpstream(upstream, sourceLabel) {
     );
   }
   return { type: "http", url: url.href };
+}
+
+function validateStdioUpstream(upstream, sourceLabel, { configDir }) {
+  const command = assertNonEmptyString(upstream.command, `${sourceLabel}.upstream.command`);
+  let args = [];
+  if (upstream.args != null) {
+    if (!Array.isArray(upstream.args)) {
+      throw new Error(`${sourceLabel}: upstream.args must be an array of strings.`);
+    }
+    args = upstream.args.map((arg, index) =>
+      assertNonEmptyString(String(arg), `${sourceLabel}.upstream.args[${index}]`),
+    );
+  }
+  const env = validateEnvMap(upstream.env, `${sourceLabel}.upstream.env`);
+  let cwd = "";
+  if (upstream.cwd != null && upstream.cwd !== "") {
+    cwd = path.resolve(configDir, assertNonEmptyString(upstream.cwd, `${sourceLabel}.upstream.cwd`));
+  }
+  return { type: "stdio", command, args, env, cwd };
+}
+
+function validateUpstream(upstream, sourceLabel, { configDir }) {
+  if (!upstream || typeof upstream !== "object" || Array.isArray(upstream)) {
+    throw new Error(`${sourceLabel}: upstream must be an object.`);
+  }
+  let type;
+  try {
+    type = inferUpstreamType(upstream);
+  } catch (error) {
+    throw new Error(`${sourceLabel}: ${error.message}`);
+  }
+  if (type === "http") return validateHttpUpstream(upstream, sourceLabel);
+  if (type === "stdio") return validateStdioUpstream(upstream, sourceLabel, { configDir });
+  throw new Error(`${sourceLabel}: upstream.type "${type}" is not supported (allowed: "http", "stdio").`);
+}
+
+/** Human-readable locator for logs; never includes env values. */
+export function describeUpstream(upstream) {
+  if (!upstream) return "";
+  if (upstream.type === "stdio") {
+    const args = Array.isArray(upstream.args) ? upstream.args.join(" ") : "";
+    return args ? `stdio:${upstream.command} ${args}` : `stdio:${upstream.command}`;
+  }
+  return upstream.url || "";
 }
 
 function validateUpstreamAuth(upstreamAuth, sourceLabel) {
@@ -76,6 +148,111 @@ function validateUpstreamAuth(upstreamAuth, sourceLabel) {
   throw new Error(`${sourceLabel}: upstreamAuth.type "${type}" is not supported.`);
 }
 
+const ANNOTATION_HINT_KEYS = new Set([
+  "readOnlyHint",
+  "destructiveHint",
+  "idempotentHint",
+  "openWorldHint",
+]);
+
+function validateAnnotations(annotations, label) {
+  if (annotations == null) return undefined;
+  if (typeof annotations !== "object" || Array.isArray(annotations)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  const out = {};
+  for (const [key, value] of Object.entries(annotations)) {
+    if (!ANNOTATION_HINT_KEYS.has(key)) {
+      throw new Error(
+        `${label}.${key} is not supported (allowed: ${[...ANNOTATION_HINT_KEYS].join(", ")}).`,
+      );
+    }
+    if (typeof value !== "boolean") {
+      throw new Error(`${label}.${key} must be a boolean.`);
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+function validateToolOverrides(rawOverrides, sourceLabel) {
+  const toolOverrides = {};
+  if (rawOverrides == null) return toolOverrides;
+  if (typeof rawOverrides !== "object" || Array.isArray(rawOverrides)) {
+    throw new Error(`${sourceLabel}: export.toolOverrides must be an object.`);
+  }
+  for (const [toolName, override] of Object.entries(rawOverrides)) {
+    if (!override || typeof override !== "object" || Array.isArray(override)) {
+      throw new Error(`${sourceLabel}: export.toolOverrides.${toolName} must be an object.`);
+    }
+    const label = `${sourceLabel}.export.toolOverrides.${toolName}`;
+    const annotations = validateAnnotations(override.annotations, `${label}.annotations`);
+    let description;
+    if (override.description != null) {
+      if (typeof override.description === "string") {
+        description = override.description;
+      } else if (typeof override.description === "object") {
+        // Allow JSON object "call instructions" payloads; stringify for MCP description text.
+        description = JSON.stringify(override.description, null, 2);
+      } else {
+        throw new Error(`${label}.description must be a string or JSON object.`);
+      }
+    }
+    let inputSchema;
+    if (override.inputSchema != null) {
+      if (typeof override.inputSchema !== "object" || Array.isArray(override.inputSchema)) {
+        throw new Error(`${label}.inputSchema must be a JSON object.`);
+      }
+      inputSchema = { ...override.inputSchema };
+    }
+    let outputSchema;
+    if (override.outputSchema != null) {
+      if (typeof override.outputSchema !== "object" || Array.isArray(override.outputSchema)) {
+        throw new Error(`${label}.outputSchema must be a JSON object.`);
+      }
+      outputSchema = { ...override.outputSchema };
+    }
+    let northboundName;
+    if (override.name != null) {
+      northboundName = assertNonEmptyString(override.name, `${label}.name`);
+      if (northboundName !== toolName && rawOverrides[northboundName]) {
+        throw new Error(`${label}.name "${northboundName}" collides with another toolOverrides key.`);
+      }
+    }
+    let argMap;
+    if (override.argMap != null) {
+      if (typeof override.argMap !== "object" || Array.isArray(override.argMap)) {
+        throw new Error(`${label}.argMap must be an object of northboundArg → upstreamArg strings.`);
+      }
+      argMap = {};
+      for (const [from, to] of Object.entries(override.argMap)) {
+        argMap[assertNonEmptyString(from, `${label}.argMap key`)] = assertNonEmptyString(
+          String(to),
+          `${label}.argMap.${from}`,
+        );
+      }
+    }
+    toolOverrides[toolName] = {
+      ...(northboundName ? { name: northboundName } : {}),
+      ...(override.title != null ? { title: String(override.title) } : {}),
+      ...(description != null ? { description } : {}),
+      ...(annotations ? { annotations } : {}),
+      ...(inputSchema ? { inputSchema } : {}),
+      ...(outputSchema ? { outputSchema } : {}),
+      ...(argMap ? { argMap } : {}),
+    };
+  }
+  const usedNorthbound = new Set();
+  for (const [upstream, override] of Object.entries(toolOverrides)) {
+    const north = override.name || upstream;
+    if (usedNorthbound.has(north)) {
+      throw new Error(`${sourceLabel}: export.toolOverrides maps two tools onto northbound name "${north}".`);
+    }
+    usedNorthbound.add(north);
+  }
+  return toolOverrides;
+}
+
 function validateExport(exportConfig, sourceLabel) {
   if (exportConfig == null) {
     return {
@@ -84,6 +261,7 @@ function validateExport(exportConfig, sourceLabel) {
       toolOverrides: {},
       mcpDirectTools: [],
       writeViaPageBridge: [],
+      passWriteTools: [],
       exposedInReadme: [],
     };
   }
@@ -101,30 +279,12 @@ function validateExport(exportConfig, sourceLabel) {
   const serverInstructions =
     exportConfig.serverInstructions == null ? "" : String(exportConfig.serverInstructions);
 
-  const toolOverrides = {};
-  const rawOverrides = exportConfig.toolOverrides ?? {};
-  if (typeof rawOverrides !== "object" || Array.isArray(rawOverrides)) {
-    throw new Error(`${sourceLabel}: export.toolOverrides must be an object.`);
-  }
-  for (const [toolName, override] of Object.entries(rawOverrides)) {
-    if (!override || typeof override !== "object" || Array.isArray(override)) {
-      throw new Error(`${sourceLabel}: export.toolOverrides.${toolName} must be an object.`);
-    }
-    const annotations =
-      override.annotations && typeof override.annotations === "object" && !Array.isArray(override.annotations)
-        ? { ...override.annotations }
-        : undefined;
-    toolOverrides[toolName] = {
-      ...(override.title != null ? { title: String(override.title) } : {}),
-      ...(override.description != null ? { description: String(override.description) } : {}),
-      ...(annotations ? { annotations } : {}),
-    };
-  }
-
+  const toolOverrides = validateToolOverrides(exportConfig.toolOverrides, sourceLabel);
   const mcpDirectTools = validateNameList(exportConfig.mcpDirectTools, `${sourceLabel}.export.mcpDirectTools`);
   const writeViaPageBridge = validateNameList(exportConfig.writeViaPageBridge, `${sourceLabel}.export.writeViaPageBridge`, {
     allowStar: true,
   });
+  const passWriteTools = validateNameList(exportConfig.passWriteTools, `${sourceLabel}.export.passWriteTools`);
   const exposedInReadme = validateNameList(
     exportConfig.exposedInReadme,
     `${sourceLabel}.export.exposedInReadme`,
@@ -136,6 +296,7 @@ function validateExport(exportConfig, sourceLabel) {
     toolOverrides,
     mcpDirectTools,
     writeViaPageBridge,
+    passWriteTools,
     exposedInReadme,
   };
 }
@@ -194,11 +355,30 @@ export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json" } = {}) {
     }
     seenScopes.add(scope);
 
-    const exportConfig = validateExport(entry.export, sourceLabel);
+    let exportRaw = entry.export;
+    if (entry.toolOverrides != null) {
+      if (exportRaw == null) exportRaw = {};
+      if (typeof exportRaw !== "object" || Array.isArray(exportRaw)) {
+        throw new Error(`${sourceLabel}: export must be an object.`);
+      }
+      if (exportRaw.toolOverrides != null) {
+        throw new Error(`${sourceLabel}: put toolOverrides under export only, not also at the source root.`);
+      }
+      exportRaw = { ...exportRaw, toolOverrides: entry.toolOverrides };
+    }
+    const exportConfig = validateExport(exportRaw, sourceLabel);
     const readmeFirstPath = validateReadmeFirst(entry.README_FIRST, sourceLabel, { configDir });
     if (readmeFirstPath && exportConfig.writeViaPageBridge.length === 0) {
       throw new Error(
         `${sourceLabel}: README_FIRST requires export.writeViaPageBridge (e.g. ["*"] or an explicit write-tool list).`,
+      );
+    }
+
+    const parsedUpstream = validateUpstream(entry.upstream, sourceLabel, { configDir });
+    const upstreamAuth = validateUpstreamAuth(entry.upstreamAuth, sourceLabel);
+    if (parsedUpstream.type === "stdio" && upstreamAuth.type !== "none") {
+      throw new Error(
+        `${sourceLabel}: stdio upstream does not use upstreamAuth; put secrets in upstream.env (or \${ENV} interpolation).`,
       );
     }
 
@@ -207,8 +387,8 @@ export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json" } = {}) {
       title: entry.title != null ? String(entry.title) : id,
       scope,
       README_FIRST: readmeFirstPath,
-      upstream: validateUpstream(entry.upstream, sourceLabel),
-      upstreamAuth: validateUpstreamAuth(entry.upstreamAuth, sourceLabel),
+      upstream: parsedUpstream,
+      upstreamAuth,
       export: exportConfig,
     });
   }
@@ -242,10 +422,18 @@ export function toolAllowedByExport(exportConfig, toolName) {
   return allowTools.includes(toolName);
 }
 
+/** True when this write tool is explicitly passed through ChatGPT MCP (not page-bridge). */
+export function toolIsPassWrite(exportConfig, toolName) {
+  if (!toolAllowedByExport(exportConfig, toolName)) return false;
+  if (toolName === "README_FIRST" || toolName === "GET_FUNCTION_SCHEMA") return false;
+  return (exportConfig?.passWriteTools ?? []).includes(toolName);
+}
+
 /** True when this tool should stay on ChatGPT-facing MCP (not page-bridge writes). */
 export function toolExposedOnMcp(exportConfig, toolName) {
   if (!toolAllowedByExport(exportConfig, toolName)) return false;
   if (toolName === "README_FIRST" || toolName === "GET_FUNCTION_SCHEMA") return true;
+  if (toolIsPassWrite(exportConfig, toolName)) return true;
   if (toolIsPageBridgeWrite(exportConfig, toolName)) return false;
   const direct = exportConfig?.mcpDirectTools ?? [];
   if (direct.length > 0) return direct.includes(toolName);
@@ -256,6 +444,7 @@ export function toolExposedOnMcp(exportConfig, toolName) {
 export function toolIsPageBridgeWrite(exportConfig, toolName) {
   if (!toolAllowedByExport(exportConfig, toolName)) return false;
   if (toolName === "README_FIRST" || toolName === "GET_FUNCTION_SCHEMA") return false;
+  if (toolIsPassWrite(exportConfig, toolName)) return false;
   const writes = exportConfig?.writeViaPageBridge ?? [];
   if (writes.length === 0) return false;
   if (writes.includes("*")) {
@@ -263,6 +452,35 @@ export function toolIsPageBridgeWrite(exportConfig, toolName) {
     return !direct.includes(toolName);
   }
   return writes.includes(toolName);
+}
+
+/** ChatGPT-facing tool name; falls back to the upstream name. */
+export function northboundToolName(source, upstreamName) {
+  return source?.export?.toolOverrides?.[upstreamName]?.name || upstreamName;
+}
+
+/** Resolve a ChatGPT-facing name back to the upstream tool name for this source. */
+export function resolveUpstreamToolName(source, northboundName) {
+  const overrides = source?.export?.toolOverrides ?? {};
+  if (overrides[northboundName]) return northboundName;
+  for (const [upstreamName, override] of Object.entries(overrides)) {
+    if (override?.name === northboundName) return upstreamName;
+  }
+  return northboundName;
+}
+
+/** Map ChatGPT-facing argument keys onto upstream keys (`argMap`: northbound → upstream). */
+export function remapToolArguments(source, upstreamName, args = {}) {
+  const argMap = source?.export?.toolOverrides?.[upstreamName]?.argMap;
+  if (!argMap || !args || typeof args !== "object" || Array.isArray(args)) return args ?? {};
+  const out = { ...args };
+  for (const [from, to] of Object.entries(argMap)) {
+    if (from === to) continue;
+    if (!Object.prototype.hasOwnProperty.call(out, from)) continue;
+    if (!Object.prototype.hasOwnProperty.call(out, to)) out[to] = out[from];
+    delete out[from];
+  }
+  return out;
 }
 
 export function readReadmeFirstFile(source) {

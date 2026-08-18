@@ -19,6 +19,7 @@ The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextpro
 - `config.mjs` - environment-backed constants, scopes, tool metadata helpers.
 - `local_mcp.json` / `local-mcp-config.mjs` - declare and validate loopback MCP mounts by OAuth scope.
 - `mcp-gateway.mjs` - southbound MCP client, tool proxying, and ChatGPT-facing schema rewrite.
+- `js-shell-runtime.mjs` / `js-shell-mcp.mjs` - experimental host-console MCP: JS `host` global, one-shot `host.run`, persistent state on `host.ns` (independent of `wsl-tools` / page-bridge). Mounted as scope `host`.
 - `cdp-repl.mjs` - standalone Chrome DevTools Protocol REPL prototype, installed in WSL as `~/agent/bin/cdp-repl.mjs`.
 - `cdp-windows-proxy.mjs` - Windows-side TCP relay source, installed in WSL as `~/agent/bin/cdp-windows-proxy.mjs`.
 - `scholar-labs-flow.mjs` - Google Scholar Labs CDP workflow and session state.
@@ -249,16 +250,75 @@ Rules:
 
 - Each source must set an explicit mount `scope` (any name you choose).
 - That scope must not collide with builtin scopes/aliases (`subtitle`, `read`, `wsl.shell`, …) or with another source.
-- `upstream.url` must be loopback (`127.0.0.1`, `localhost`, or `::1`).
+- HTTP `upstream.url` must be loopback (`127.0.0.1`, `localhost`, or `::1`).
+- Stdio `upstream` uses the same `command` / `args` / `env` shape as Cursor/Claude `mcp.json`. The gateway spawns that process on first connect (startup health probe) and kills it on shutdown. Secrets go in `env` (support `${ENV_VAR}` interpolation from the gateway process). Do not use `upstreamAuth` on stdio sources.
 - ChatGPT Developer Mode connects to e.g. `https://<host>/mcp?scope=local.files`.
-- ChatGPT OAuth tokens stop at this server; upstream credentials come from `upstreamAuth` (`none` / `bearer` / `header`), never from the ChatGPT bearer.
+- ChatGPT OAuth tokens stop at this server; HTTP upstream credentials come from `upstreamAuth` (`none` / `bearer` / `header`), never from the ChatGPT bearer.
+
+Stdio example (Figma Console MCP):
+
+```json
+{
+  "id": "figma-console",
+  "title": "Figma Console",
+  "scope": "figma",
+  "upstream": {
+    "type": "stdio",
+    "command": "npx",
+    "args": ["-y", "figma-console-mcp@latest"],
+    "env": {
+      "FIGMA_ACCESS_TOKEN": "${FIGMA_ACCESS_TOKEN}",
+      "ENABLE_MCP_APPS": "true"
+    }
+  },
+  "export": {
+    "allowTools": ["*"],
+    "serverInstructions": "Use Figma Console tools against the current file."
+  }
+}
+```
+
+Omit `"type": "stdio"` if `command` is present; the gateway infers it. First `npx -y` download can exceed the default HTTP health timeout; stdio health waits 30s (`MCP_LOCAL_MCP_HEALTH_TIMEOUT_MS` still overrides).
+
+Host console example (ChatGPT-facing `host_apply`, same name/schema rewrite as Figma):
+
+```json
+{
+  "id": "js-shell",
+  "title": "Host Console",
+  "scope": "host",
+  "upstream": {
+    "command": "node",
+    "args": ["js-shell-mcp.mjs"],
+    "cwd": "."
+  },
+  "export": {
+    "allowTools": ["README_FIRST", "host_eval"],
+    "toolOverrides": {
+      "host_eval": {
+        "name": "host_apply",
+        "argMap": { "edit": "code" }
+      }
+    }
+  }
+}
+```
+
+Connect with `/mcp?scope=host`. The stdio server exposes `README_FIRST` (skill `data/skills/host-console.md`) and `host_apply`. Call `README_FIRST` once per flow, then `host_apply`. Omit `id` on the first call; every result includes `id`. Pass that same `id` on later calls so this agent does not share another agent's `host.ns`. `host.run` is always one-shot. Persistent shells and other live state hang on `host.ns` (`host.ns.console`, or `host.ns.dev = await host.open()`). Each apply is a new JS evaluation. `host.open()` consoles close when the apply returns unless assigned onto `host.ns`. This is an upstream tool, not the gateway-synthetic README_FIRST used by page-bridge mounts. This mount does not share sessions with builtin `wsl.shell` tools.
 
 Optional frontend-write bridge fields:
 
-- `README_FIRST`: path (relative to `local_mcp.json`) to a skill markdown file. Exposed as a read-only MCP tool that returns the file contents plus a compact write-tool index (**name + description**). Also exposes `GET_FUNCTION_SCHEMA` (`{ "names": ["tool_a", ...] }`) to fetch required args / JSON Schema on demand.
-- `export.exposedInReadme`: write tool names whose full required args + JSON Schema are inlined in `README_FIRST` under “The following may be used frequently”.
-- `export.writeViaPageBridge`: write tool names (or `["*"]`) that are **hidden** from ChatGPT `tools/list` and only callable via page-bridge (`GET /v1/mcp-write-tools`, `POST /v1/mcp-call`) / userscript `// MCP <name>` blocks.
-- `export.mcpDirectTools`: when `writeViaPageBridge` is `["*"]`, list the read tools that stay on ChatGPT MCP. Writes are everything else allowed by `allowTools`.
+- `README_FIRST`: path (relative to `local_mcp.json`) to a skill markdown file. Exposed as a **gateway-synthetic** read-only tool that returns the file contents plus a compact write-tool index (**name + description**). Requires `export.writeViaPageBridge`. Also exposes `GET_FUNCTION_SCHEMA` (`{ "names": ["tool_a", ...] }`) to fetch required args / JSON Schema on demand. A mount may instead implement its own upstream `README_FIRST` tool (host console does this) without this field.
+- `export.exposedInReadme`: write tool names whose **upstream** required args + JSON Schema are inlined in `README_FIRST` under “The following may be used frequently”. This includes `passWriteTools`; plugin exposure does not hide a tool from this list.
+- `export.writeViaPageBridge`: write tool names (or `["*"]`) that are **hidden** from ChatGPT `tools/list` and only callable via page-bridge (`GET /v1/mcp-write-tools`, `POST /v1/mcp-call`) / userscript `// MCP <name>` blocks. Tools in `passWriteTools` are excluded from this catalog.
+- `export.passWriteTools`: write tools that **pass through** ChatGPT MCP even when `writeViaPageBridge` is `["*"]`. Call them as native plugin tools. They still appear in `README_FIRST` (tagged `plugin`); page-bridge will not accept them.
+- `export.mcpDirectTools`: when `writeViaPageBridge` is `["*"]`, list the read tools that stay on ChatGPT MCP. Writes are everything else allowed by `allowTools`, except `passWriteTools`.
+- `export.toolOverrides.<name>`: keyed by the **upstream** tool name. Rewrites what ChatGPT `tools/list` sees; `README_FIRST` / `GET_FUNCTION_SCHEMA` keep the upstream JSON Schema unless you also rename:
+  - `name`: ChatGPT-facing alias (gateway maps `tools/call` back to the upstream name). `allowTools` still lists the upstream name.
+  - `argMap`: ChatGPT-facing argument key → upstream key (e.g. `{ "edit": "code" }`)
+  - `title` / `description` (string, or JSON object for description → pretty-printed into the tool description)
+  - `annotations`: ChatGPT impact hints — `readOnlyHint`, `openWorldHint`, `destructiveHint`, `idempotentHint` (booleans)
+  - `inputSchema` / `outputSchema`: replace the plugin-facing JSON Schema with the given JSON object (placeholders are allowed)
 
 The userscript matches:
 
