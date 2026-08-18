@@ -17,6 +17,12 @@ export const DEFAULT_EDIT_TIMEOUT_MS = 25_000;
 export const MAX_EDIT_TIMEOUT_MS = 30_000;
 export const MAX_EDIT_CHARS = 100_000;
 
+const WINDOWS_KIND_RE = /^(windows|win32|powershell|pwsh)$/i;
+const WSL_KIND_RE = /^(wsl|linux|bash)$/i;
+const DEFAULT_WSL_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "debian" : WSL_DISTRO;
+const DEFAULT_WSL_USER = IS_WINDOWS_SHELL_BACKEND ? "psi-cmd" : WSL_USER;
+const DEFAULT_WINDOWS_USER = process.env.USERNAME || process.env.USER || "Windows";
+
 const FLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const sessions = new Map();
 const namespaces = new Map();
@@ -50,6 +56,46 @@ function allocateInternalSessionId() {
   return `s${crypto.randomBytes(4).toString("hex")}`;
 }
 
+export function normalizeSpawnProfile(opts = {}) {
+  const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
+  const nested = bag.profile && typeof bag.profile === "object" && !Array.isArray(bag.profile) ? bag.profile : {};
+  const kindRaw = bag.kind ?? nested.kind;
+  let kind = HOST_KIND;
+  if (kindRaw != null && String(kindRaw).trim() !== "") {
+    const text = String(kindRaw).trim();
+    if (WINDOWS_KIND_RE.test(text)) kind = "windows";
+    else if (WSL_KIND_RE.test(text)) kind = "wsl";
+    else {
+      throw new HostEditError(`host profile kind must be windows or wsl; got ${JSON.stringify(text)}`);
+    }
+  }
+  const distroRaw = bag.distro ?? nested.distro;
+  const userRaw = bag.user ?? nested.user;
+  const cwd = String(bag.cwd ?? nested.cwd ?? "").trim();
+  const distro =
+    distroRaw != null && String(distroRaw).trim()
+      ? String(distroRaw).trim()
+      : kind === "windows"
+        ? "Windows"
+        : DEFAULT_WSL_DISTRO;
+  const user =
+    userRaw != null && String(userRaw).trim()
+      ? String(userRaw).trim()
+      : kind === "windows"
+        ? DEFAULT_WINDOWS_USER
+        : DEFAULT_WSL_USER;
+  return { kind, distro, user, cwd };
+}
+
+function wrapCommandWithCwd(command, cwd, kind) {
+  const cwdText = String(cwd ?? "").trim();
+  if (!cwdText) return command;
+  if (kind === "windows") {
+    return `Set-Location -LiteralPath ${powershellSingleQuote(cwdText)}; ${command}`;
+  }
+  return `cd ${bashSingleQuote(cwdText)} && ${command}`;
+}
+
 function bashSingleQuote(value) {
   return `'${String(value).replaceAll("'", "'\"'\"'")}'`;
 }
@@ -58,9 +104,9 @@ function powershellSingleQuote(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
 }
 
-function buildInitCwdCommand(cwd = "") {
+function buildInitCwdCommand(cwd = "", kind = HOST_KIND) {
   const cwdText = String(cwd ?? "").trim();
-  if (IS_WINDOWS_SHELL_BACKEND) {
+  if (kind === "windows") {
     if (cwdText) {
       return `Set-Location -LiteralPath ${powershellSingleQuote(cwdText)}; (Get-Location).Path`;
     }
@@ -123,8 +169,8 @@ function spawnWindowsPowerShellHost() {
   );
 }
 
-function buildShellRunScript(command, marker) {
-  if (IS_WINDOWS_SHELL_BACKEND) {
+function buildShellRunScript(command, marker, kind = HOST_KIND) {
+  if (kind === "windows") {
     const b64 = Buffer.from(String(command), "utf8").toString("base64");
     return `MCPB64:${marker}\u001e${b64}`;
   }
@@ -163,22 +209,23 @@ function publicRunResult(result) {
 }
 
 class HostShellSession {
-  constructor({ id, cwd = "" }) {
+  constructor({ id, cwd = "", kind = HOST_KIND, distro = HOST_DISTRO, user = WSL_USER }) {
     this.id = String(id);
-    this.kind = HOST_KIND;
-    this.distro = HOST_DISTRO;
-    this.user = WSL_USER;
+    this.kind = kind === "windows" ? "windows" : "wsl";
+    this.distro = this.kind === "windows" ? "Windows" : distro;
+    this.user = user;
     this.startedAt = new Date();
     this.lastUsedAt = this.startedAt;
     this.closed = false;
     this.closeReason = "";
     this.queue = Promise.resolve();
-    this.proc = IS_WINDOWS_SHELL_BACKEND
-      ? spawnWindowsPowerShellHost()
-      : spawn("wsl.exe", ["-d", this.distro, "-u", this.user, "--", "bash", "--noprofile", "--norc"], {
-          stdio: ["pipe", "pipe", "pipe"],
-          windowsHide: true,
-        });
+    this.proc =
+      this.kind === "windows"
+        ? spawnWindowsPowerShellHost()
+        : spawn("wsl.exe", ["-d", this.distro, "-u", this.user, "--", "bash", "--noprofile", "--norc"], {
+            stdio: ["pipe", "pipe", "pipe"],
+            windowsHide: true,
+          });
     this.currentRun = null;
     this.outputLog = "";
     this.outputTruncated = false;
@@ -192,7 +239,7 @@ class HostShellSession {
       this.handleExit(`exit code=${code ?? ""} signal=${signal ?? ""}`.trim()),
     );
 
-    this.ready = this.run(buildInitCwdCommand(cwd), { timeoutMs: 10_000, maxOutputChars: 2000 });
+    this.ready = this.run(buildInitCwdCommand(cwd, this.kind), { timeoutMs: 10_000, maxOutputChars: 2000 });
   }
 
   appendOutput(text) {
@@ -283,7 +330,7 @@ class HostShellSession {
     const marker = `__MCP_HOST_END_${crypto.randomUUID().replaceAll("-", "")}__`;
     const startedAt = Date.now();
     const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
-    const script = buildShellRunScript(command, marker);
+    const script = buildShellRunScript(command, marker, this.kind);
 
     return new Promise((resolve) => {
       const finish = (result) => {
@@ -351,6 +398,9 @@ class HostShellSession {
 function sessionHandle(session) {
   const handle = {
     id: session.id,
+    kind: session.kind,
+    distro: session.distro,
+    user: session.user,
     get output() {
       return session.outputLog;
     },
@@ -401,12 +451,13 @@ function detachConsoleFromNamespaces(session) {
   }
 }
 
-async function ensureSession(id, { cwd = "" } = {}) {
+async function ensureSession(id, opts = {}) {
   const key = String(id);
   const existing = sessions.get(key);
   if (existing && !existing.closed) return existing;
   if (existing?.closed) sessions.delete(key);
-  const session = new HostShellSession({ id: key, cwd });
+  const profile = normalizeSpawnProfile(opts);
+  const session = new HostShellSession({ id: key, ...profile });
   sessions.set(key, session);
   await session.ready;
   return session;
@@ -452,6 +503,15 @@ function namespaceConsoleHandle(flowId) {
   return {
     get id() {
       return ensureNamespace(flowId).consoleSession?.id || consoleId;
+    },
+    get kind() {
+      return ensureNamespace(flowId).consoleSession?.kind || HOST_KIND;
+    },
+    get distro() {
+      return ensureNamespace(flowId).consoleSession?.distro || HOST_DISTRO;
+    },
+    get user() {
+      return ensureNamespace(flowId).consoleSession?.user || WSL_USER;
     },
     get output() {
       return ensureNamespace(flowId).consoleSession?.outputLog || "";
@@ -504,8 +564,8 @@ function createNamespaceApi(flowId) {
   });
 }
 
-function spawnOneShotProc(command) {
-  if (IS_WINDOWS_SHELL_BACKEND) {
+function spawnOneShotProc(command, profile) {
+  if (profile.kind === "windows") {
     return spawn(
       POWERSHELL_EXE,
       ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
@@ -521,17 +581,18 @@ function spawnOneShotProc(command) {
   }
   return spawn(
     "wsl.exe",
-    ["-d", HOST_DISTRO, "-u", WSL_USER, "--", "bash", "--noprofile", "--norc", "-c", command],
+    ["-d", profile.distro, "-u", profile.user, "--", "bash", "--noprofile", "--norc", "-c", command],
     { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
   );
 }
 
-function runOneShot(line, { timeoutMs, maxOutputChars } = {}) {
+function runOneShot(line, opts = {}) {
   const command = String(line ?? "");
   if (!command) throw new Error("host.run requires a non-empty line.");
+  const profile = normalizeSpawnProfile(opts);
   const startedAt = Date.now();
-  const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
-  const proc = spawnOneShotProc(command);
+  const effectiveTimeoutMs = normalizeTimeoutMs(opts.timeoutMs);
+  const proc = spawnOneShotProc(wrapCommandWithCwd(command, profile.cwd, profile.kind), profile);
   proc.stdout.setEncoding("utf8");
   proc.stderr.setEncoding("utf8");
   let stdout = "";
@@ -548,8 +609,8 @@ function runOneShot(line, { timeoutMs, maxOutputChars } = {}) {
     const finish = (exitCode, timedOut) => {
       if (settled) return;
       settled = true;
-      const out = truncateText(stdout, maxOutputChars);
-      const err = truncateText(stderr, maxOutputChars);
+      const out = truncateText(stdout, opts.maxOutputChars);
+      const err = truncateText(stderr, opts.maxOutputChars);
       resolve(
         publicRunResult({
           id: "run",

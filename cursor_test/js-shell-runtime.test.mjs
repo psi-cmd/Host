@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { closeAllHostSessions, HOST_KIND, HostEditError, runHostEdit } from "../js-shell-runtime.mjs";
+import {
+  closeAllHostSessions,
+  HOST_KIND,
+  HostEditError,
+  normalizeSpawnProfile,
+  runHostEdit,
+} from "../js-shell-runtime.mjs";
 
 function cdAndPwdLine(marker) {
   return HOST_KIND === "windows"
@@ -162,4 +168,49 @@ return { listed: host.list().map((item) => item.id) };
 
 test("invalid flow id is rejected", async () => {
   await assert.rejects(() => runHostEdit("return 1;", { id: "../nope" }), HostEditError);
+});
+
+test("spawn profile selects kind on run and open; hung profile object works", async () => {
+  const other = HOST_KIND === "windows" ? "wsl" : "windows";
+  const otherPwd = other === "windows" ? "(Get-Location).Path" : "pwd";
+  try {
+    const first = await runHostEdit(`
+const otherKind = ${JSON.stringify(other)};
+const pwd = ${JSON.stringify(otherPwd)};
+const shot = await host.run(pwd, { kind: otherKind });
+host.ns.proj = { kind: otherKind };
+const sh = await host.open(host.ns.proj);
+host.ns.other = sh;
+const fromOpen = await sh.run(pwd);
+return {
+  defaultKind: host.kind,
+  runStatus: shot.status,
+  openKind: sh.kind,
+  openStatus: fromOpen.status,
+};
+`);
+    assert.equal(first.value.defaultKind, HOST_KIND);
+    assert.equal(first.value.openKind, other);
+    assert.equal(first.value.runStatus, 0);
+    assert.equal(first.value.openStatus, 0);
+
+    const second = await runHostEdit(`return { kind: host.ns.other.kind, projKind: host.ns.proj.kind };`, {
+      id: first.id,
+    });
+    assert.equal(second.value.kind, other);
+    assert.equal(second.value.projKind, other);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("invalid spawn profile kind is rejected", async () => {
+  await assert.rejects(() => runHostEdit(`await host.run("pwd", { kind: "plan9" }); return 1;`), HostEditError);
+});
+
+test("normalizeSpawnProfile aliases kind and accepts nested profile", () => {
+  assert.equal(normalizeSpawnProfile({ kind: "pwsh" }).kind, "windows");
+  assert.equal(normalizeSpawnProfile({ kind: "linux" }).kind, "wsl");
+  assert.equal(normalizeSpawnProfile({ profile: { kind: "bash" } }).kind, "wsl");
+  assert.equal(normalizeSpawnProfile({}).kind, HOST_KIND);
 });

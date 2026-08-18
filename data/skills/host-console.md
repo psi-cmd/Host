@@ -55,6 +55,21 @@ host.ns.dev = sh;
 
 Unhung `host.open()` handles are closed when this apply returns. Do not mint a new MCP `id` for them.
 
+## Spawn profile (optional)
+
+`host.kind` is the process default (`windows` or `wsl`). It does not change. `host.run(line)` and `host.open()` / `host.ns.console` use that default.
+
+To spawn the other backend, pass a profile object at **create** time (not on an existing console's `run`):
+
+```javascript
+host.ns.proj = { kind: "wsl", cwd: "/home/psi-cmd/work" };
+const r = await host.run("pwd", host.ns.proj);
+host.ns.wsl = await host.open(host.ns.proj);
+await host.ns.wsl.run("pwd");
+```
+
+Fields: `kind` (`windows` or `wsl`), optional `cwd`, `distro`, `user`. Also accepted as `{ profile: { kind, cwd } }` next to `timeoutMs`. Hang the object on `host.ns` to reuse after a console is closed. For a stretch of work on one backend, hang that console; do not try to retarget `host.run`'s default.
+
 ## Each apply is new JS
 
 Helpers and assignments from a previous apply are gone unless you stored them on `host.ns`. Put continuation in the namespace, files, pid files, or the JSON you `return`.
