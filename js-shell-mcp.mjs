@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { closeAllHostMcpClients } from "./host-mcp.mjs";
 import { closeAllHostSessions, MAX_EDIT_TIMEOUT_MS, runHostEdit } from "./js-shell-runtime.mjs";
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
@@ -92,6 +93,7 @@ async function startStdio() {
   await server.connect(transport);
   const shutdown = async () => {
     await closeAllHostSessions("stdio mcp shutdown").catch(() => {});
+    await closeAllHostMcpClients().catch(() => {});
     try {
       await server.close();
     } catch {

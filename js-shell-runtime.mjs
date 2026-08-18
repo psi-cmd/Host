@@ -10,6 +10,7 @@ import {
   WSL_MAX_OUTPUT_CHARS,
   WSL_USER,
 } from "./config.mjs";
+import { createHostMcpApi } from "./host-mcp.mjs";
 
 export const HOST_KIND = IS_WINDOWS_SHELL_BACKEND ? "windows" : "wsl";
 export const HOST_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "Windows" : WSL_DISTRO;
@@ -543,22 +544,24 @@ function createNamespaceApi(flowId) {
   return new Proxy(slot.bag, {
     get(target, prop, receiver) {
       if (prop === "console") return namespaceConsoleHandle(flowId);
+      if (prop === "mcp") return createHostMcpApi();
       return Reflect.get(target, prop, receiver);
     },
     set(target, prop, value) {
-      if (prop === "console") return false;
+      if (prop === "console" || prop === "mcp") return false;
       target[prop] = value;
       return true;
     },
     has(target, prop) {
-      if (prop === "console") return true;
+      if (prop === "console" || prop === "mcp") return true;
       return Reflect.has(target, prop);
     },
     ownKeys(target) {
-      return [...Reflect.ownKeys(target), "console"];
+      return [...Reflect.ownKeys(target), "console", "mcp"];
     },
     getOwnPropertyDescriptor(target, prop) {
       if (prop === "console") return { configurable: true, enumerable: true, value: namespaceConsoleHandle(flowId) };
+      if (prop === "mcp") return { configurable: true, enumerable: true, value: createHostMcpApi() };
       return Reflect.getOwnPropertyDescriptor(target, prop);
     },
   });

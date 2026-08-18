@@ -19,7 +19,7 @@ The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextpro
 - `config.mjs` - environment-backed constants, scopes, tool metadata helpers.
 - `local_mcp.json` / `local-mcp-config.mjs` - declare and validate loopback MCP mounts by OAuth scope.
 - `mcp-gateway.mjs` - southbound MCP client, tool proxying, and ChatGPT-facing schema rewrite.
-- `js-shell-runtime.mjs` / `js-shell-mcp.mjs` - experimental host-console MCP: JS `host` global, one-shot `host.run`, persistent state on `host.ns` (independent of `wsl-tools` / page-bridge). Mounted as scope `host`.
+- `js-shell-runtime.mjs` / `js-shell-mcp.mjs` / `host-mcp.mjs` - experimental host-console MCP: JS `host` global, one-shot `host.run`, persistent state on `host.ns` (independent of `wsl-tools` / page-bridge). Optional `host_mcp.json` (`mcpServers`, Cursor/Codex spawn subset) mounts MCP clients on `host.ns.mcp`. Mounted as scope `host`.
 - `cdp-repl.mjs` - standalone Chrome DevTools Protocol REPL prototype, installed in WSL as `~/agent/bin/cdp-repl.mjs`.
 - `cdp-windows-proxy.mjs` - Windows-side TCP relay source, installed in WSL as `~/agent/bin/cdp-windows-proxy.mjs`.
 - `scholar-labs-flow.mjs` - Google Scholar Labs CDP workflow and session state.
@@ -304,7 +304,7 @@ Host console example (ChatGPT-facing `host_apply`, same name/schema rewrite as F
 }
 ```
 
-Connect with `/mcp?scope=host`. The stdio server exposes `README_FIRST` (skill `data/skills/host-console.md`) and `host_apply`. Call `README_FIRST` once per flow, then `host_apply`. Omit `id` on the first call; every result includes `id`. Pass that same `id` on later calls so this agent does not share another agent's `host.ns`. `host.run` is always one-shot. Persistent shells and other live state hang on `host.ns` (`host.ns.console`, or `host.ns.dev = await host.open()`). Each apply is a new JS evaluation. `host.open()` consoles close when the apply returns unless assigned onto `host.ns`. This is an upstream tool, not the gateway-synthetic README_FIRST used by page-bridge mounts. This mount does not share sessions with builtin `wsl.shell` tools.
+Connect with `/mcp?scope=host`. The stdio server exposes `README_FIRST` (skill `data/skills/host-console.md`) and `host_apply`. Call `README_FIRST` once per flow, then `host_apply`. Omit `id` on the first call; every result includes `id`. Pass that same `id` on later calls so this agent does not share another agent's `host.ns`. `host.run` is always one-shot. Persistent shells and other live state hang on `host.ns` (`host.ns.console`, or `host.ns.dev = await host.open()`). Optional `host_mcp.json` mounts Cursor-style `mcpServers` onto reserved `host.ns.mcp` (`list` / `call`); those clients are process-wide and survive `host.close()`. Each apply is a new JS evaluation. `host.open()` consoles close when the apply returns unless assigned onto `host.ns`. This is an upstream tool, not the gateway-synthetic README_FIRST used by page-bridge mounts. This mount does not share sessions with builtin `wsl.shell` tools.
 
 Optional frontend-write bridge fields:
 

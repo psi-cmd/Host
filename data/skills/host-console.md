@@ -70,6 +70,22 @@ await host.ns.wsl.run("pwd");
 
 Fields: `kind` (`windows` or `wsl`), optional `cwd`, `distro`, `user`. Also accepted as `{ profile: { kind, cwd } }` next to `timeoutMs`. Hang the object on `host.ns` to reuse after a console is closed. For a stretch of work on one backend, hang that console; do not try to retarget `host.run`'s default.
 
+## MCP clients (optional)
+
+Operator file `host_mcp.json` (or `HOST_MCP_FILE`) uses Cursor's `mcpServers` shape: `command`/`args`/`env`/`cwd` or `url`/`headers`. Codex `http_headers` / `bearer_token_env_var` are accepted. These clients are process-wide, not per flow. `host.close()` does not disconnect them.
+
+`host.ns.mcp` is reserved. Names with `/` need brackets.
+
+```javascript
+const names = Object.keys(host.ns.mcp);
+const mem = host.ns.mcp["agent-memory"];
+const tools = await mem.list();
+const digest = await mem.call("memory_digest", { scopes: ["project:foo"] });
+return { names, tools: tools.map((t) => t.name), digest };
+```
+
+Do not add servers from the edit. Do not wrap CDP-style session tools here when a native handle exists.
+
 ## Each apply is new JS
 
 Helpers and assignments from a previous apply are gone unless you stored them on `host.ns`. Put continuation in the namespace, files, pid files, or the JSON you `return`.
