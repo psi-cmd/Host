@@ -75,9 +75,9 @@ function matchTarget(targets, opts = {}) {
     const type = String(opts.type);
     pool = targets.filter((target) => target.type === type);
   }
-  if (opts.url != null && String(opts.url).trim() !== "") {
-    const needle = String(opts.url);
-    pool = pool.filter((target) => String(target.url || "").includes(needle));
+  const urlText = opts.url != null ? String(opts.url).trim() : "";
+  if (urlText) {
+    pool = pool.filter((target) => String(target.url || "").includes(urlText));
   }
   if (opts.index != null && opts.index !== "") {
     const index = Number(opts.index);
@@ -87,6 +87,17 @@ function matchTarget(targets, opts = {}) {
     const found = pool[index];
     if (!found) throw new Error(`No CDP target at index ${index}`);
     return found;
+  }
+  if (urlText) {
+    if (pool.length === 0) {
+      throw new Error(`No CDP target matched url ${JSON.stringify(urlText)}`);
+    }
+    if (pool.length > 1) {
+      throw new Error(
+        `host.cdp.attach url ${JSON.stringify(urlText)} matched ${pool.length} targets; pass pageId or index`,
+      );
+    }
+    return pool[0];
   }
   throw new Error("host.cdp.attach requires index, pageId, or url.");
 }

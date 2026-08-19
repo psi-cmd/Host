@@ -18,9 +18,17 @@ Parallel one-shots: `Promise.all([host.run("…"), host.run("…")])`.
 
 ## Namespace (`host.ns`)
 
-Same `id` gives the same `host.ns` object. Hang anything that must outlive this apply on a **top-level** property (`host.ns.foo = …`). Values, functions, and console handles all persist. JS locals (`const` / `n = …`) do **not**. Nested `host.ns.meta.shell = sh` does **not** keep the process.
+Same `id` gives the same `host.ns` object. It is this agent's persistent runtime surface, not only a bag.
 
-Default persistent shell: `host.ns.console`. Created on first `host.ns.console.run`. `console` is reserved (do not assign over it).
+**User-mounted keys** (`host.ns.foo = …` at the **top level**): custody. Handles, functions, and values persist. JS locals (`const` / `n = …`) do **not**. Nested `host.ns.meta.shell = sh` does **not** keep the process. An unhung `host.open()` / `host.cdp.attach` / `host.cdp.newPage` handle is closed when this apply returns.
+
+**Reserved keys** are provided by the runtime; do not assign over them:
+
+- `host.ns.console` — this flow's default persistent shell (created on first `.run`). Closed by `host.close()` or `.close()`.
+- `host.ns.workspace` — alias of `host.workspace` (this flow's tree). Cleared by `host.close()`.
+- `host.ns.mcp` — process-wide MCP client registry (operator `host_mcp.json`). Survives `host.close()`.
+
+`await host.close()` drops this id's whole namespace (user keys + workspace + default console + hung consoles + hung CDP **handles**). MCP clients stay up. There is no TTL. Forgotten consoles live until `host.close()` or MCP process restart. That leftover is expected.
 
 ```javascript
 await host.ns.console.run("cd ~/work");
@@ -39,11 +47,7 @@ const dev = await host.ns.dev.run("pwd");
 return { flag: host.ns.flag, here: here.stdout, dev: dev.stdout, unread: host.ns.console.read() };
 ```
 
-`host.ns.console.output` is the accumulated log (runs plus idle/background bytes). `host.ns.console.read()` returns `{ text, truncated }` and clears the unread log. Hung `host.open()` handles have the same `output` / `read`.
-
-`await host.close()` drops this id's whole namespace (bag + workspace + default console + hung consoles + hung CDP handles). `await host.ns.console.close()` or `await host.ns.dev.close()` drops only that console; other ns keys remain.
-
-There is no TTL. Forgotten consoles live until `host.close()` or MCP process restart. That leftover is expected.
+`host.ns.console.output` is the accumulated log (runs plus idle/background bytes). `host.ns.console.read()` returns `{ text, truncated }` and clears the unread log. Hung `host.open()` handles have the same `output` / `read`. `await host.ns.console.close()` or `await host.ns.dev.close()` drops only that console; other ns keys remain.
 
 ## File edit
 
@@ -104,17 +108,17 @@ Unhung `host.open()` handles are closed when this apply returns. Do not mint a n
 
 Talks to Chrome remote debugging (default `http://127.0.0.1:9222`, or pass `httpUrl` / `port`). This is a **persistent WebSocket**, not the one-shot MCP `cdp_call_current` wrapper.
 
-`host.cdp.attach` / `host.cdp.newPage` are like `host.open()`: hang the handle on `host.ns` or it closes when this apply returns. `host.close()` drops hung CDP handles on this id. There is no default `host.ns.cdp` singleton.
+`host.cdp.attach` / `host.cdp.newPage` are like `host.open()`: hang the **handle** on `host.ns` or that WebSocket closes when this apply returns. Closing a handle does **not** close the Chrome tab/target. `newPage` creates a real target that stays until you send `Page.close` / `Target.closeTarget` (or the browser exits). `host.close()` drops hung CDP handles on this id only. There is no default `host.ns.cdp` singleton.
 
 ```javascript
 const tabs = await host.cdp.list();
-host.ns.page = await host.cdp.attach({ index: 0 });
+host.ns.page = await host.cdp.attach({ url: "example.com" });
 const href = await host.ns.page.eval("location.href");
 await host.ns.page.send("Page.reload", {});
 return { tabs, href: href.result?.value, unread: host.ns.page.readEvents() };
 ```
 
-`attach` needs `index`, `pageId`, or a URL substring (`url`). `page.on("Runtime.consoleAPICalled", handler)` persists with the handle. `page.events` / `readEvents()` are a tail of CDP events.
+`attach` takes `index`, `pageId`, or a URL substring (`url`). `url` must match exactly one target (0 or many throws; pass `pageId` or `index` to disambiguate). Do not pass a bare string. `page.on("Runtime.consoleAPICalled", handler)` persists with the handle. `page.events` / `readEvents()` are a tail of CDP events. This edit has no `setTimeout`; wait by reading events or on the next apply.
 
 ## Spawn profile (optional)
 
@@ -133,9 +137,9 @@ Fields: `kind` (`windows` or `wsl`), optional `cwd`, `distro`, `user`. Also acce
 
 ## MCP clients (optional)
 
-Operator file `host_mcp.json` (or `HOST_MCP_FILE`) uses Cursor's `mcpServers` shape: `command`/`args`/`env`/`cwd` or `url`/`headers`. Codex `http_headers` / `bearer_token_env_var` are accepted. These clients are process-wide, not per flow. `host.close()` does not disconnect them.
+Operator file `host_mcp.json` (or `HOST_MCP_FILE`) uses Cursor's `mcpServers` shape: `command`/`args`/`env`/`cwd` or `url`/`headers`. Codex `http_headers` / `bearer_token_env_var` are accepted.
 
-`host.ns.mcp` is reserved. Names with `/` need brackets.
+`host.ns.mcp` is a reserved capability mount, not a user-owned handle: clients are process-wide, shared across flow ids, and survive `host.close()`. An empty object means no servers are configured yet. Names with `/` need brackets.
 
 ```javascript
 const names = Object.keys(host.ns.mcp);
@@ -149,7 +153,7 @@ Do not add servers from the edit. Do not wrap CDP-style session tools here when 
 
 ## Each apply is new JS
 
-Helpers and assignments from a previous apply are gone unless you stored them on `host.ns`. Put continuation in the namespace, files, pid files, or the JSON you `return`.
+Helpers and assignments from a previous apply are gone unless you stored them on `host.ns`. Put continuation in the namespace, files, pid files, or the JSON you `return`. The sandbox is `{ host, console }` (no `setTimeout` / `fs`).
 
 ## edit quoting
 

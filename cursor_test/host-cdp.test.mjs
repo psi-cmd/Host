@@ -61,6 +61,35 @@ return { id: page.id };
   }
 });
 
+test("host.cdp.attach matches a unique url substring", async () => {
+  const fake = await startFakeCdpServer({
+    pages: [
+      { id: "page-1", type: "page", title: "A", url: "https://example.com/" },
+      { id: "page-2", type: "page", title: "B", url: "https://other.test/docs" },
+    ],
+  });
+  try {
+    const result = await runHostEdit(`
+const httpUrl = ${JSON.stringify(fake.httpUrl)};
+host.ns.page = await host.cdp.attach({ httpUrl, url: "other.test" });
+let missing = "";
+let many = "";
+let bare = "";
+try { await host.cdp.attach({ httpUrl }); } catch (error) { missing = error.message; }
+try { await host.cdp.attach({ httpUrl, url: "https://" }); } catch (error) { many = error.message; }
+try { await host.cdp.attach("https://other.test/docs"); } catch (error) { bare = error.message; }
+return { url: host.ns.page.url, missing, many, bare };
+`);
+    assert.equal(result.value.url, "https://other.test/docs");
+    assert.match(result.value.missing, /index, pageId, or url/);
+    assert.match(result.value.many, /matched 2 targets/);
+    assert.match(result.value.bare, /index, pageId, or url/);
+  } finally {
+    await closeAllHostSessions("test done");
+    await fake.close();
+  }
+});
+
 test("host.cdp.newPage attaches the created target; attach requires a selector", async () => {
   const fake = await startFakeCdpServer();
   try {
