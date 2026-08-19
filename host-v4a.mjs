@@ -445,12 +445,21 @@ function applyReplacements(lines, replacements) {
   return next;
 }
 
-/** Apply Update File chunks to existing file text. Always joins with `\\n` (Codex). */
+export function detectNewline(text) {
+  const source = String(text);
+  const crlf = (source.match(/\r\n/g) || []).length;
+  const lfOnly = (source.match(/(?<!\r)\n/g) || []).length;
+  return crlf > lfOnly ? "\r\n" : "\n";
+}
+
+/** Apply Update File chunks. Keeps the original file's newline convention. */
 export function applyChunksToText(originalContents, chunks, filePath = "file") {
-  let originalLines = String(originalContents).split("\n");
+  const source = String(originalContents);
+  const nl = detectNewline(source);
+  let originalLines = source.split(/\r?\n/);
   if (originalLines.at(-1) === "") originalLines = originalLines.slice(0, -1);
   const replacements = computeReplacements(originalLines, filePath, chunks);
   const newLines = applyReplacements(originalLines, replacements);
   if (newLines.at(-1) !== "") newLines.push("");
-  return newLines.join("\n");
+  return newLines.join(nl);
 }

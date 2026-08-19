@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { IS_WINDOWS_SHELL_BACKEND, WSL_DISTRO, WSL_USER } from "./config.mjs";
@@ -7,6 +8,7 @@ import { applyChunksToText, parsePatch } from "./host-v4a.mjs";
 export const DEFAULT_FILE_WSL_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "debian" : WSL_DISTRO;
 export const DEFAULT_FILE_WSL_USER = IS_WINDOWS_SHELL_BACKEND ? "psi-cmd" : WSL_USER;
 export const MAX_READ_CHARS = 200_000;
+export const MAX_FILE_CHARS = 8_000_000;
 
 const WIN_DRIVE_RE = /^(?:\/\/\?\/|\\\\\?\\)?[A-Za-z]:[\\/]/;
 const WIN_DRIVE_ONLY_RE = /^(?:\/\/\?\/|\\\\\?\\)?[A-Za-z]:[\\/]?$/;
@@ -91,7 +93,7 @@ function recordFromWindows(native, distro) {
   };
 }
 
-function recordFromWsl(posixPath, distro) {
+function recordFromWsl(posixPath, distro, user = DEFAULT_FILE_WSL_USER) {
   const posix = posixPath.startsWith("/") ? posixPath : `/${posixPath}`;
   const native = process.platform === "win32" ? posixToWslUnc(posix, distro) : posix;
   return {
@@ -100,15 +102,16 @@ function recordFromWsl(posixPath, distro) {
     windows: native,
     kind: "wsl",
     distro,
+    user,
   };
 }
 
-function parseWslUnc(text) {
+function parseWslUnc(text, user = DEFAULT_FILE_WSL_USER) {
   const match = normalizeSlashesForWin(text).match(WSL_UNC_RE);
   if (!match) throw fileError(`not a WSL UNC path: ${JSON.stringify(text)}`);
   const distro = match[1];
   const posix = match[2] ? `/${match[2].replace(/\\/g, "/")}` : "/";
-  return recordFromWsl(posix, distro);
+  return recordFromWsl(posix, distro, user);
 }
 
 /**
@@ -121,6 +124,8 @@ export function resolveHostPath(input, opts = {}) {
   const text = raw.trim();
   const kind = classifyHostPath(text);
   const defaultDistro = opts.distro ? String(opts.distro).trim() : DEFAULT_FILE_WSL_DISTRO;
+  const defaultUser =
+    opts.user != null && String(opts.user).trim() ? String(opts.user).trim() : DEFAULT_FILE_WSL_USER;
   const seen = opts.seenWslDistros instanceof Set ? opts.seenWslDistros : null;
   const noteDistro = (name) => {
     if (seen && name && name !== "Windows") seen.add(name);
@@ -147,7 +152,7 @@ export function resolveHostPath(input, opts = {}) {
   }
 
   if (kind === "wsl-unc") {
-    const record = parseWslUnc(text);
+    const record = parseWslUnc(text, defaultUser);
     noteDistro(record.distro);
     return record;
   }
@@ -166,13 +171,13 @@ export function resolveHostPath(input, opts = {}) {
     const rest = text === "~" ? "" : text.slice(2);
     const posix = rest ? `/home/${DEFAULT_FILE_WSL_USER}/${rest.replace(/^\/+/, "")}` : `/home/${DEFAULT_FILE_WSL_USER}`;
     noteDistro(defaultDistro);
-    return recordFromWsl(posix, defaultDistro);
+    return recordFromWsl(posix, defaultDistro, defaultUser);
   }
 
   if (kind === "posix") {
     requireDistroIfAmbiguous();
     noteDistro(defaultDistro);
-    return recordFromWsl(text, defaultDistro);
+    return recordFromWsl(text, defaultDistro, defaultUser);
   }
 
   const workspace = opts.workspace;
@@ -191,6 +196,7 @@ export function resolveHostPath(input, opts = {}) {
       windows: native,
       kind: "wsl",
       distro: workspace.distro,
+      user: workspace.user || DEFAULT_FILE_WSL_USER,
     };
   }
   return recordFromWindows(native, workspace.distro || "Windows");
@@ -206,7 +212,151 @@ function byteLength(text) {
   return Buffer.byteLength(String(text), "utf8");
 }
 
-async function atomicWriteFile(targetPath, contents) {
+const pathMutexes = new Map();
+
+export function lockKeyForPath(nativePath) {
+  let key = path.normalize(String(nativePath));
+  if (process.platform === "win32") key = key.toLowerCase();
+  return key;
+}
+
+async function canonicalLockPath(nativePath) {
+  try {
+    return await fs.realpath(nativePath);
+  } catch {
+    return nativePath;
+  }
+}
+
+export async function withPathLocks(nativePaths, fn) {
+  const keys = [
+    ...new Set(
+      await Promise.all(nativePaths.map(async (nativePath) => lockKeyForPath(await canonicalLockPath(nativePath)))),
+    ),
+  ].sort();
+  let wrapped = fn;
+  for (let i = keys.length - 1; i >= 0; i -= 1) {
+    const key = keys[i];
+    const inner = wrapped;
+    wrapped = () => {
+      const prev = pathMutexes.get(key) || Promise.resolve();
+      const done = prev.then(inner, inner);
+      const tail = done.then(
+        () => undefined,
+        () => undefined,
+      );
+      pathMutexes.set(key, tail);
+      tail.then(() => {
+        if (pathMutexes.get(key) === tail) pathMutexes.delete(key);
+      });
+      return done;
+    };
+  }
+  return wrapped();
+}
+
+export function pathMutexSize() {
+  return pathMutexes.size;
+}
+
+function bashSingleQuote(value) {
+  return `'${String(value).replaceAll("'", "'\"'\"'")}'`;
+}
+
+function needsLinuxMeta(record) {
+  return process.platform === "win32" && record?.kind === "wsl";
+}
+
+function runWslScript(record, script, timeoutMs = 8_000) {
+  const distro = record.distro || DEFAULT_FILE_WSL_DISTRO;
+  const user = record.user || DEFAULT_FILE_WSL_USER;
+  return new Promise((resolve, reject) => {
+    const proc = spawn(
+      "wsl.exe",
+      ["-d", distro, "-u", user, "--", "bash", "--noprofile", "--norc", "-s"],
+      { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
+    );
+    let stdout = "";
+    let stderr = "";
+    proc.stdout.setEncoding("utf8");
+    proc.stderr.setEncoding("utf8");
+    proc.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    proc.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      proc.kill();
+      reject(fileError(`WSL metadata timed out after ${timeoutMs}ms for ${record.posix}`));
+    }, timeoutMs);
+    proc.on("error", (error) => {
+      clearTimeout(timer);
+      reject(fileError(`WSL metadata spawn failed: ${error.message}`));
+    });
+    proc.stdin.on("error", () => {});
+    proc.stdin.end(`${script}\n`);
+    proc.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ status: Number.isInteger(code) ? code : 1, stdout, stderr });
+    });
+  });
+}
+
+async function inspectLinux(record) {
+  // Feed bash via stdin (`-s`). Windows spawn would wrap `bash -c` in double
+  // quotes and break inner `"$p"`. Keep this script free of `"` anyway.
+  const p = bashSingleQuote(record.posix);
+  const script = [
+    `if [ -L ${p} ]; then printf symlink; exit 0; fi`,
+    `if [ ! -e ${p} ]; then printf missing; exit 0; fi`,
+    `if [ -d ${p} ]; then printf dir; exit 0; fi`,
+    `stat -c 'file %a %s' -- ${p}`,
+  ].join("; ");
+  const result = await runWslScript(record, script);
+  if (result.status !== 0) {
+    throw fileError(
+      `WSL stat failed for ${record.posix}: ${(result.stderr || result.stdout || `exit ${result.status}`).trim()}`,
+    );
+  }
+  const line = result.stdout.trim().split(/\r?\n/).at(-1) || "";
+  if (line === "missing") return null;
+  if (line === "symlink") throw fileError(`symlink unsupported: ${record.posix}`);
+  if (line === "dir") throw fileError(`path is a directory: ${record.posix}`);
+  const match = line.match(/^file (\d+) (\d+)$/);
+  if (!match) throw fileError(`WSL stat returned ${JSON.stringify(line)} for ${record.posix}`);
+  return { mode: Number.parseInt(match[1], 8), size: Number.parseInt(match[2], 10) };
+}
+
+async function chmodLinux(record, mode) {
+  const octal = (mode & 0o777).toString(8).padStart(3, "0");
+  const script = `chmod ${octal} -- ${bashSingleQuote(record.posix)}`;
+  const result = await runWslScript(record, script);
+  if (result.status !== 0) {
+    throw fileError(
+      `WSL chmod ${octal} failed for ${record.posix}: ${(result.stderr || result.stdout || `exit ${result.status}`).trim()}`,
+    );
+  }
+}
+
+async function inspectPath(record) {
+  if (needsLinuxMeta(record)) return inspectLinux(record);
+  let stat;
+  try {
+    stat = await fs.lstat(record.native);
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    if (error?.code === "EISDIR") throw fileError(`symlink unsupported: ${record.native}`);
+    throw error;
+  }
+  if (stat.isSymbolicLink()) throw fileError(`symlink unsupported: ${record.native}`);
+  if (stat.isDirectory()) throw fileError(`path is a directory: ${record.native}`);
+  return stat;
+}
+
+async function atomicWriteFile(record, contents) {
+  const existing = await inspectPath(record);
+  const targetPath = record.native;
   const dir = path.dirname(targetPath);
   await fs.mkdir(dir, { recursive: true });
   const tmp = path.join(
@@ -215,11 +365,20 @@ async function atomicWriteFile(targetPath, contents) {
   );
   try {
     await fs.writeFile(tmp, contents, "utf8");
+    if (!needsLinuxMeta(record) && existing && Number.isInteger(existing.mode)) {
+      await fs.chmod(tmp, existing.mode & 0o777);
+    }
     try {
       await fs.rename(tmp, targetPath);
     } catch {
       await fs.copyFile(tmp, targetPath);
+      if (!needsLinuxMeta(record) && existing && Number.isInteger(existing.mode)) {
+        await fs.chmod(targetPath, existing.mode & 0o777).catch(() => {});
+      }
       await fs.unlink(tmp).catch(() => {});
+    }
+    if (needsLinuxMeta(record) && existing && Number.isInteger(existing.mode)) {
+      await chmodLinux(record, existing.mode);
     }
   } catch (error) {
     await fs.unlink(tmp).catch(() => {});
@@ -227,23 +386,75 @@ async function atomicWriteFile(targetPath, contents) {
   }
 }
 
-async function readTextFile(nativePath) {
-  let stat;
-  try {
-    stat = await fs.stat(nativePath);
-  } catch (error) {
-    if (error?.code === "ENOENT") throw fileError(`file not found: ${nativePath}`);
-    throw error;
+function splitFileLines(text) {
+  const lines = [];
+  let start = 0;
+  const source = String(text);
+  for (let i = 0; i < source.length; i += 1) {
+    if (source[i] === "\n") {
+      lines.push(source.slice(start, i + 1));
+      start = i + 1;
+    }
   }
-  if (stat.isDirectory()) throw fileError(`path is a directory: ${nativePath}`);
-  if (stat.size > MAX_READ_CHARS) {
-    throw fileError(`file exceeds ${MAX_READ_CHARS} characters (${stat.size} bytes): ${nativePath}`);
+  if (start < source.length || source.length === 0) lines.push(source.slice(start));
+  return lines;
+}
+
+export function sliceUtf8Bytes(text, offset, length) {
+  const buf = Buffer.from(String(text), "utf8");
+  if (!Number.isInteger(offset) || offset < 0) throw fileError("host.read offset must be a non-negative integer.");
+  if (length != null && (!Number.isInteger(length) || length < 0)) {
+    throw fileError("host.read length must be a non-negative integer.");
   }
-  const text = await fs.readFile(nativePath, "utf8");
-  if (text.length > MAX_READ_CHARS) {
-    throw fileError(`file exceeds ${MAX_READ_CHARS} characters: ${nativePath}`);
+  if (offset > buf.length) throw fileError(`host.read offset ${offset} is past ${buf.length} UTF-8 bytes`);
+  const end = length == null ? buf.length : offset + length;
+  if (end > buf.length) throw fileError(`host.read offset/length ${offset}+${length} exceeds ${buf.length} UTF-8 bytes`);
+  const isBoundary = (index) => index <= 0 || index >= buf.length || (buf[index] & 0xc0) !== 0x80;
+  if (!isBoundary(offset)) throw fileError("host.read offset splits a UTF-8 code point");
+  if (!isBoundary(end)) throw fileError("host.read length splits a UTF-8 code point");
+  return buf.subarray(offset, end).toString("utf8");
+}
+
+function sliceReadText(text, opts = {}) {
+  const hasLineRange = opts.startLine != null || opts.endLine != null;
+  const hasByteRange = opts.offset != null || opts.length != null;
+  if (hasLineRange && hasByteRange) {
+    throw fileError("host.read accepts either startLine/endLine or offset/length, not both.");
   }
-  return { text, bytes: byteLength(text) };
+  let slice = text;
+  if (hasLineRange) {
+    const startLine = opts.startLine == null ? 1 : Number(opts.startLine);
+    const endLine = opts.endLine == null ? Number.POSITIVE_INFINITY : Number(opts.endLine);
+    if (!Number.isInteger(startLine) || startLine < 1) {
+      throw fileError("host.read startLine must be a 1-based integer.");
+    }
+    if (opts.endLine != null && (!Number.isInteger(endLine) || endLine < startLine)) {
+      throw fileError("host.read endLine must be an integer >= startLine.");
+    }
+    const lines = splitFileLines(text);
+    slice = lines.slice(startLine - 1, Number.isFinite(endLine) ? endLine : undefined).join("");
+  } else if (hasByteRange) {
+    const offset = opts.offset == null ? 0 : Number(opts.offset);
+    const length = opts.length == null ? undefined : Number(opts.length);
+    slice = sliceUtf8Bytes(text, offset, length);
+  }
+  if (slice.length > MAX_READ_CHARS) {
+    throw fileError(`read result exceeds ${MAX_READ_CHARS} characters; pass a smaller startLine/endLine or offset/length`);
+  }
+  return slice;
+}
+
+async function loadFileText(record, { limit = MAX_FILE_CHARS } = {}) {
+  const stat = await inspectPath(record);
+  if (!stat) throw fileError(`file not found: ${record.native}`);
+  if (Number.isInteger(stat.size) && stat.size > limit) {
+    throw fileError(`file exceeds ${limit} characters (${stat.size} bytes): ${record.native}`);
+  }
+  const text = await fs.readFile(record.native, "utf8");
+  if (text.length > limit) {
+    throw fileError(`file exceeds ${limit} characters: ${record.native}`);
+  }
+  return { text, bytes: byteLength(text), stat };
 }
 
 function countExact(haystack, needle) {
@@ -267,6 +478,7 @@ export function createHostFsApi(slot) {
     resolveHostPath(filePath, {
       workspace: slot.workspace,
       distro: opts.distro,
+      user: opts.user,
       seenWslDistros: slot.seenWslDistros,
     });
 
@@ -282,6 +494,7 @@ export function createHostFsApi(slot) {
       slot.workspace = resolveHostPath(filePath, {
         workspace: null,
         distro: opts.distro,
+        user: opts.user,
         seenWslDistros: slot.seenWslDistros,
       });
       return slot.workspace.native;
@@ -292,14 +505,17 @@ export function createHostFsApi(slot) {
     workspace: workspaceApi,
     async read(filePath, opts = {}) {
       const resolved = resolve(filePath, opts);
-      const { text, bytes } = await readTextFile(resolved.native);
-      return { path: resolved.native, text, bytes };
+      const { text } = await loadFileText(resolved, { limit: MAX_FILE_CHARS });
+      const slice = sliceReadText(text, opts);
+      return { path: resolved.native, text: slice, bytes: byteLength(slice) };
     },
     async write(filePath, body, opts = {}) {
       if (typeof body !== "string") throw fileError("host.write body must be a string.");
       const resolved = resolve(filePath, opts);
-      await atomicWriteFile(resolved.native, body);
-      return { path: resolved.native, bytes: byteLength(body) };
+      return withPathLocks([resolved.native], async () => {
+        await atomicWriteFile(resolved, body);
+        return { path: resolved.native, bytes: byteLength(body) };
+      });
     },
     async replace(filePath, oldText, newText, opts = {}) {
       if (typeof oldText !== "string" || typeof newText !== "string") {
@@ -307,63 +523,104 @@ export function createHostFsApi(slot) {
       }
       if (oldText === "") throw fileError("host.replace old text must be non-empty.");
       const resolved = resolve(filePath, opts);
-      const { text } = await readTextFile(resolved.native);
-      const matches = countExact(text, oldText);
-      if (matches === 0) {
-        throw fileError(`host.replace found 0 matches in ${resolved.native}`);
-      }
-      const replaceAll = Boolean(opts.replaceAll);
-      if (matches > 1 && !replaceAll) {
-        throw fileError(
-          `host.replace found ${matches} matches in ${resolved.native}; pass { replaceAll: true } to replace every occurrence`,
-        );
-      }
-      const next = replaceAll
-        ? text.split(oldText).join(newText)
-        : text.slice(0, text.indexOf(oldText)) + newText + text.slice(text.indexOf(oldText) + oldText.length);
-      await atomicWriteFile(resolved.native, next);
-      return { path: resolved.native, bytes: byteLength(next), replaced: replaceAll ? matches : 1 };
+      return withPathLocks([resolved.native], async () => {
+        const { text } = await loadFileText(resolved);
+        const matches = countExact(text, oldText);
+        if (matches === 0) {
+          throw fileError(`host.replace found 0 matches in ${resolved.native}`);
+        }
+        const replaceAll = Boolean(opts.replaceAll);
+        if (matches > 1 && !replaceAll) {
+          throw fileError(
+            `host.replace found ${matches} matches in ${resolved.native}; pass { replaceAll: true } to replace every occurrence`,
+          );
+        }
+        const next = replaceAll
+          ? text.split(oldText).join(newText)
+          : text.slice(0, text.indexOf(oldText)) + newText + text.slice(text.indexOf(oldText) + oldText.length);
+        await atomicWriteFile(resolved, next);
+        return { path: resolved.native, bytes: byteLength(next), replaced: replaceAll ? matches : 1 };
+      });
     },
     async patch(v4aText, opts = {}) {
       const parsed = parsePatch(v4aText);
       if (parsed.hunks.length === 0) throw fileError("No files were modified.");
-      const added = [];
-      const modified = [];
-      const deleted = [];
-      for (const hunk of parsed.hunks) {
+      const planned = parsed.hunks.map((hunk) => {
         const resolved = resolve(hunk.path, opts);
-        if (hunk.type === "add") {
-          await atomicWriteFile(resolved.native, hunk.contents);
-          added.push({ path: resolved.native, bytes: byteLength(hunk.contents) });
-          continue;
-        }
-        if (hunk.type === "delete") {
-          try {
-            await fs.unlink(resolved.native);
-          } catch (error) {
-            if (error?.code === "ENOENT") throw fileError(`file not found: ${resolved.native}`);
-            throw error;
+        const dest = hunk.type === "update" && hunk.movePath ? resolve(hunk.movePath, opts) : null;
+        return { hunk, resolved, dest };
+      });
+      const lockPaths = planned.flatMap((item) =>
+        item.dest ? [item.resolved.native, item.dest.native] : [item.resolved.native],
+      );
+      return withPathLocks(lockPaths, async () => {
+        const files = new Map();
+        const moves = [];
+        const load = async (record) => {
+          const key = lockKeyForPath(record.native);
+          if (files.has(key)) return files.get(key);
+          const stat = await inspectPath(record);
+          const entry = {
+            record,
+            native: record.native,
+            onDisk: Boolean(stat),
+            text: stat ? (await loadFileText(record)).text : null,
+          };
+          files.set(key, entry);
+          return entry;
+        };
+        for (const { hunk, resolved, dest } of planned) {
+          const entry = await load(resolved);
+          if (hunk.type === "add") {
+            entry.text = hunk.contents;
+            continue;
           }
-          deleted.push({ path: resolved.native });
-          continue;
+          if (hunk.type === "delete") {
+            if (entry.text == null) throw fileError(`file not found: ${resolved.native}`);
+            entry.text = null;
+            continue;
+          }
+          if (entry.text == null) throw fileError(`file not found: ${resolved.native}`);
+          const next = applyChunksToText(entry.text, hunk.chunks, resolved.native);
+          if (dest) {
+            const target = await load(dest);
+            target.text = next;
+            entry.text = null;
+            moves.push({ from: resolved.native, to: dest.native });
+          } else {
+            entry.text = next;
+          }
         }
-        const { text } = await readTextFile(resolved.native);
-        const next = applyChunksToText(text, hunk.chunks, resolved.native);
-        if (hunk.movePath) {
-          const dest = resolve(hunk.movePath, opts);
-          await atomicWriteFile(dest.native, next);
-          await fs.unlink(resolved.native);
-          modified.push({
-            path: resolved.native,
-            bytes: byteLength(next),
-            movedTo: dest.native,
-          });
-        } else {
-          await atomicWriteFile(resolved.native, next);
-          modified.push({ path: resolved.native, bytes: byteLength(next) });
+        const added = [];
+        const modified = [];
+        const deleted = [];
+        for (const entry of files.values()) {
+          if (entry.text == null) {
+            if (entry.onDisk) {
+              await fs.unlink(entry.native);
+              deleted.push({ path: entry.native });
+            }
+            continue;
+          }
+          await atomicWriteFile(entry.record, entry.text);
+          const row = { path: entry.native, bytes: byteLength(entry.text) };
+          if (!entry.onDisk) added.push(row);
+          else modified.push(row);
         }
-      }
-      return { added, modified, deleted };
+        for (const move of moves) {
+          const fromKey = lockKeyForPath(move.from);
+          const toKey = lockKeyForPath(move.to);
+          const take = (list) => {
+            const index = list.findIndex((row) => lockKeyForPath(row.path) === toKey);
+            return index >= 0 ? list.splice(index, 1)[0] : null;
+          };
+          const row = take(added) || take(modified);
+          const fromIndex = deleted.findIndex((item) => lockKeyForPath(item.path) === fromKey);
+          if (fromIndex >= 0) deleted.splice(fromIndex, 1);
+          if (row) modified.push({ path: move.from, bytes: row.bytes, movedTo: move.to });
+        }
+        return { added, modified, deleted };
+      });
     },
   };
 }

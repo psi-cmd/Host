@@ -9,9 +9,12 @@ import {
   cwdForKind,
   DEFAULT_FILE_WSL_DISTRO,
   DEFAULT_FILE_WSL_USER,
+  pathMutexSize,
   resolveHostPath,
+  sliceUtf8Bytes,
+  withPathLocks,
 } from "../host-fs.mjs";
-import { applyChunksToText, parsePatch, PatchParseError, seekSequence } from "../host-v4a.mjs";
+import { applyChunksToText, detectNewline, parsePatch, PatchParseError, seekSequence } from "../host-v4a.mjs";
 
 async function withTempDir(fn) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "host-fs-"));
@@ -54,7 +57,7 @@ test("resolveHostPath relative requires workspace; rejects ..", () => {
   assert.throws(() => resolveHostPath("src/a.ts"), /workspace\.set/);
   const workspace = resolveHostPath("C:/tmp/app");
   const joined = resolveHostPath("src/a.ts", { workspace });
-  assert.equal(joined.native, path.win32.join("C:\\tmp\\app", "src", "a.ts"));
+  assert.equal(joined.native, path.join(workspace.native, "src", "a.ts"));
   assert.throws(() => resolveHostPath("../secret", { workspace }), /\.\./);
 });
 
@@ -202,6 +205,7 @@ test("host.patch add/update/delete V4A", async () => {
     const result = await runHostEdit(`
 host.workspace.set(${JSON.stringify(dir)});
 await host.write("keep.txt", "old\\n");
+await host.write("gone.txt", "x\\n");
 const patch = [
   "*** Begin Patch",
   "*** Add File: hello.txt",
@@ -210,7 +214,7 @@ const patch = [
   "@@",
   "-old",
   "+new",
-  "*** Delete File: hello.txt",
+  "*** Delete File: gone.txt",
   "*** End Patch",
 ].join("\\n");
 return await host.patch(patch);
@@ -219,7 +223,122 @@ return await host.patch(patch);
     assert.equal(result.value.modified.length, 1);
     assert.equal(result.value.deleted.length, 1);
     assert.equal(await fs.readFile(path.join(dir, "keep.txt"), "utf8"), "new\n");
-    await assert.rejects(() => fs.stat(path.join(dir, "hello.txt")));
+    assert.equal(await fs.readFile(path.join(dir, "hello.txt"), "utf8"), "Hello world\n");
+    await assert.rejects(() => fs.stat(path.join(dir, "gone.txt")));
+  });
+});
+
+test("applyChunksToText keeps CRLF on an existing file", () => {
+  const parsed = parsePatch(`*** Begin Patch
+*** Update File: file.txt
+@@
+-one
++ONE
+*** End Patch`);
+  const next = applyChunksToText("one\r\ntwo\r\nthree\r\n", parsed.hunks[0].chunks, "file.txt");
+  assert.equal(detectNewline(next), "\r\n");
+  assert.equal(next, "ONE\r\ntwo\r\nthree\r\n");
+});
+
+test("parallel replace on one file does not drop an update", async () => {
+  await withTempDir(async (dir) => {
+    const result = await runHostEdit(`
+host.workspace.set(${JSON.stringify(dir)});
+await host.write("t.txt", "a=0\\nb=0\\n");
+const [left, right] = await Promise.all([
+  host.replace("t.txt", "a=0", "a=1"),
+  host.replace("t.txt", "b=0", "b=1"),
+]);
+return { text: (await host.read("t.txt")).text, left: left.replaced, right: right.replaced };
+`);
+    assert.equal(result.value.left, 1);
+    assert.equal(result.value.right, 1);
+    assert.equal(result.value.text, "a=1\nb=1\n");
+  });
+});
+
+test("host.patch is failure-atomic across files", async () => {
+  await withTempDir(async (dir) => {
+    const result = await runHostEdit(`
+host.workspace.set(${JSON.stringify(dir)});
+await host.write("a.txt", "A0\\n");
+await host.write("b.txt", "B0\\n");
+const patch = [
+  "*** Begin Patch",
+  "*** Update File: a.txt",
+  "@@",
+  "-A0",
+  "+A1",
+  "*** Update File: b.txt",
+  "@@",
+  "-NOPE",
+  "+B1",
+  "*** End Patch",
+].join("\\n");
+let error = "";
+try { await host.patch(patch); } catch (err) { error = err.message; }
+return {
+  error,
+  a: (await host.read("a.txt")).text,
+  b: (await host.read("b.txt")).text,
+};
+`);
+    assert.match(result.value.error, /Failed to find expected lines/);
+    assert.equal(result.value.a, "A0\n");
+    assert.equal(result.value.b, "B0\n");
+  });
+});
+
+test("atomic write preserves posix mode when chmod works", async () => {
+  await withTempDir(async (dir) => {
+    const script = path.join(dir, "script.sh");
+    await fs.writeFile(script, "#!/bin/sh\necho hi\n", "utf8");
+    await fs.chmod(script, 0o755);
+    const before = (await fs.stat(script)).mode & 0o777;
+    await runHostEdit(`
+host.workspace.set(${JSON.stringify(dir)});
+await host.replace("script.sh", "hi", "ok");
+return 1;
+`);
+    const after = (await fs.stat(script)).mode & 0o777;
+    assert.equal(after, before);
+    assert.equal(await fs.readFile(script, "utf8"), "#!/bin/sh\necho ok\n");
+  });
+});
+
+test("host.read supports a line range on a file larger than the default cap", async () => {
+  await withTempDir(async (dir) => {
+    const lines = Array.from({ length: 20 }, (_, i) => `L${i + 1}`);
+    await fs.writeFile(path.join(dir, "big.txt"), `${lines.join("\n")}\n`, "utf8");
+    const result = await runHostEdit(`
+host.workspace.set(${JSON.stringify(dir)});
+const part = await host.read("big.txt", { startLine: 2, endLine: 3 });
+return { text: part.text, bytes: part.bytes };
+`);
+    assert.equal(result.value.text, "L2\nL3\n");
+  });
+});
+
+test("symlink is rejected without following", async () => {
+  await withTempDir(async (dir) => {
+    const target = path.join(dir, "target.txt");
+    const link = path.join(dir, "link.txt");
+    await fs.writeFile(target, "secret\n", "utf8");
+    try {
+      await fs.symlink(target, link);
+    } catch {
+      return;
+    }
+    await assert.rejects(
+      () =>
+        runHostEdit(`
+host.workspace.set(${JSON.stringify(dir)});
+await host.read("link.txt");
+return 1;
+`),
+      /symlink unsupported/,
+    );
+    assert.equal(await fs.readFile(target, "utf8"), "secret\n");
   });
 });
 
@@ -239,3 +358,146 @@ return { stdout: here.stdout, status: here.status };
     void marker;
   });
 });
+
+test("sliceUtf8Bytes is UTF-8 code-point aligned", () => {
+  const text = "A😀B";
+  assert.equal(Buffer.byteLength(text, "utf8"), 6);
+  assert.equal(sliceUtf8Bytes(text, 1, 4), "😀");
+  assert.equal(sliceUtf8Bytes(text, 0, 1), "A");
+  assert.equal(sliceUtf8Bytes(text, 5, 1), "B");
+  assert.throws(() => sliceUtf8Bytes(text, 1, 1), /splits a UTF-8 code point/);
+  assert.throws(() => sliceUtf8Bytes(text, 2, 1), /splits a UTF-8 code point/);
+});
+
+test("host.read offset/length uses UTF-8 bytes", async () => {
+  await withTempDir(async (dir) => {
+    const result = await runHostEdit(`
+host.workspace.set(${JSON.stringify(dir)});
+await host.write("emoji.txt", "A😀B");
+const ok = await host.read("emoji.txt", { offset: 1, length: 4 });
+let splitErr = "";
+try { await host.read("emoji.txt", { offset: 1, length: 1 }); } catch (error) { splitErr = error.message; }
+return { text: ok.text, bytes: ok.bytes, splitErr };
+`);
+    assert.equal(result.value.text, "😀");
+    assert.equal(result.value.bytes, 4);
+    assert.match(result.value.splitErr, /splits a UTF-8 code point/);
+  });
+});
+
+test("path mutex reclaims the map entry after the tail settles", async () => {
+  await withPathLocks(["C:\\tmp\\host-fs-mutex-reclaim"], async () => "ok");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pathMutexSize(), 0);
+});
+
+async function wslFileMetaAvailable() {
+  if (process.platform !== "win32") return false;
+  try {
+    const result = await runHostEdit(`
+const r = await host.run("echo ok", {
+  kind: "wsl",
+  distro: ${JSON.stringify(DEFAULT_FILE_WSL_DISTRO)},
+  user: ${JSON.stringify(DEFAULT_FILE_WSL_USER)},
+});
+return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+`);
+    return Number(result.value.status) === 0;
+  } catch {
+    return false;
+  } finally {
+    await closeAllHostSessions("wsl probe done");
+  }
+}
+
+async function withWslTempDir(fn) {
+  const posix = `/tmp/host-fs-${Date.now()}-${cryptoRandom()}`;
+  const distro = DEFAULT_FILE_WSL_DISTRO;
+  const user = DEFAULT_FILE_WSL_USER;
+  const wsl = { kind: "wsl", distro, user };
+  const setup = await runHostEdit(`
+const r = await host.run(${JSON.stringify(`mkdir -p ${posix}`)}, ${JSON.stringify(wsl)});
+return { status: r.status, stderr: r.stderr, stdout: r.stdout };
+`);
+  if (Number(setup.value.status) !== 0) {
+    throw new Error(`WSL mkdir failed: ${(setup.value.stderr || setup.value.stdout || "").trim()}`);
+  }
+  try {
+    return await fn({ posix, distro, user, wsl });
+  } finally {
+    await runHostEdit(
+      `await host.run(${JSON.stringify(`rm -rf ${posix}`)}, ${JSON.stringify(wsl)}); return 1;`,
+    ).catch(() => {});
+    await closeAllHostSessions("wsl test done");
+  }
+}
+
+function cryptoRandom() {
+  return Math.random().toString(16).slice(2, 10);
+}
+
+test("WSL UNC replace/write/patch keep linux mode 755", { timeout: 60_000 }, async (t) => {
+  if (!(await wslFileMetaAvailable())) {
+    t.skip("file WSL distro is not available");
+    return;
+  }
+  await withWslTempDir(async ({ posix, distro, user, wsl }) => {
+    const result = await runHostEdit(`
+host.workspace.set(${JSON.stringify(posix)}, { distro: ${JSON.stringify(distro)}, user: ${JSON.stringify(user)} });
+await host.write("script.sh", "#!/bin/sh\\necho hi\\n");
+const chmod = await host.run("chmod 755 script.sh && stat -c %a script.sh", ${JSON.stringify(wsl)});
+await host.replace("script.sh", "hi", "ok");
+const afterReplace = await host.run("stat -c %a script.sh", ${JSON.stringify(wsl)});
+await host.write("script.sh", "#!/bin/sh\\necho ok\\n");
+const afterWrite = await host.run("stat -c %a script.sh", ${JSON.stringify(wsl)});
+const patch = [
+  "*** Begin Patch",
+  "*** Update File: script.sh",
+  "@@",
+  "-echo ok",
+  "+echo patched",
+  "*** End Patch",
+].join("\\n");
+await host.patch(patch);
+const afterPatch = await host.run("stat -c %a script.sh", ${JSON.stringify(wsl)});
+const body = await host.read("script.sh");
+return {
+  chmodStatus: chmod.status,
+  before: String(chmod.stdout).trim(),
+  afterReplace: String(afterReplace.stdout).trim(),
+  afterWrite: String(afterWrite.stdout).trim(),
+  afterPatch: String(afterPatch.stdout).trim(),
+  text: body.text,
+};
+`, { timeoutMs: 30_000 });
+    assert.equal(result.value.chmodStatus, 0);
+    assert.equal(result.value.before, "755");
+    assert.equal(result.value.afterReplace, "755");
+    assert.equal(result.value.afterWrite, "755");
+    assert.equal(result.value.afterPatch, "755");
+    assert.match(result.value.text, /echo patched/);
+  });
+});
+
+test("WSL UNC symlink is rejected as symlink unsupported", { timeout: 60_000 }, async (t) => {
+  if (!(await wslFileMetaAvailable())) {
+    t.skip("file WSL distro is not available");
+    return;
+  }
+  await withWslTempDir(async ({ posix, distro, user, wsl }) => {
+    const result = await runHostEdit(`
+host.workspace.set(${JSON.stringify(posix)}, { distro: ${JSON.stringify(distro)}, user: ${JSON.stringify(user)} });
+await host.write("target.txt", "secret\\n");
+const link = await host.run("ln -s target.txt link.txt", ${JSON.stringify(wsl)});
+let error = "";
+try { await host.read("link.txt"); } catch (err) { error = err.message; }
+const target = await host.read("target.txt");
+return { linkStatus: link.status, error, target: target.text };
+`, { timeoutMs: 30_000 });
+    assert.equal(result.value.linkStatus, 0);
+    assert.match(result.value.error, /symlink unsupported/);
+    assert.equal(result.value.target, "secret\n");
+  });
+});
+
+

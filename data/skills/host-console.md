@@ -70,10 +70,11 @@ await host.patch(v4aText);                        // Codex V4A
 - Relative file paths, and `host.run` / `host.open` with no `cwd` after a set: use the workspace. Relative file paths throw if it is not set. Do not guess the gateway cwd.
 - Absolute paths: Windows drive (`C:\\`, `C:/`, `\\\\?\\C:\\`) stays on the Windows volume. `\\\\wsl$\\…` / `\\\\wsl.localhost\\…` keep their distro. POSIX `/home`, `/usr`, `/tmp`, `~/` map to `\\\\wsl$\\<default distro>`. `/mnt/c/…` becomes `C:\\…`. After a second WSL distro has been used on this id, POSIX paths without `{ distro }` or a UNC path throw.
 - Existing `host.ns.console` is not `cd`'d when you `set` workspace. A new default console or `host.open()` without `cwd` starts in the workspace.
-- `replace` is exact text. If `old` occurs more than once, throw unless `{ replaceAll: true }`. No fuzzy match.
-- `write` overwrites the whole file. Small edits should use `replace` or `patch`.
-- `read` / `write` / `replace` return `{ path, bytes, replaced? }` (read also has `text`). Do not round-trip the whole file back as the apply result unless you need it.
-- Newlines are stored as given. Do not convert CRLF.
+- `replace` is exact text. If `old` occurs more than once, throw unless `{ replaceAll: true }`. No fuzzy match. Same-path `replace` / `write` / `patch` are queued (parallel edits to one file do not drop updates).
+- `write` overwrites the whole file and keeps the existing POSIX mode. Small edits should use `replace` or `patch`. On Windows, `C:\\` / `/mnt/c` use Node `fs.chmod`. POSIX and `\\\\wsl$\\` content still go over UNC; mode restore and symlink checks run inside the distro (`stat` / `chmod` / `test -L`) so 755 survives replace/write/patch.
+- `host.patch` preflights every hunk; a context miss leaves **all** files unchanged. Existing files keep their newline convention (CRLF stays CRLF).
+- `read` / `write` / `replace` return `{ path, bytes, replaced? }` (read also has `text`). Full `read` is capped; pass `startLine`/`endLine` (1-based, inclusive) or `offset`/`length` for a slice. `offset`/`length` are UTF-8 byte indexes (same unit as `bytes`); they must land on code-point boundaries or the call throws. Do not round-trip the whole file back as the apply result unless you need it.
+- Newlines are stored as given. Do not convert CRLF. Symlinks are rejected (`symlink unsupported`); they are not followed and not replaced. On `\\\\wsl$\\`, that check is Linux `test -L`, not Windows `lstat`.
 
 V4A (`host.patch`) is Codex apply-patch:
 
