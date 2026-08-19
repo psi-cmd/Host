@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-export const DEFAULT_HOST_MCP_FILE = fileURLToPath(new URL("./host_mcp.json", import.meta.url));
+export const DEFAULT_HOST_MCP_FILE = fileURLToPath(new URL("../host_mcp.json", import.meta.url));
 
 const WIN_STDIO_COMMANDS = {
   npx: "npx.cmd",

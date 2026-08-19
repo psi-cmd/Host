@@ -9,7 +9,7 @@ import {
   WSL_MAX_COMMAND_TIMEOUT_MS,
   WSL_MAX_OUTPUT_CHARS,
   WSL_USER,
-} from "./config.mjs";
+} from "../config.mjs";
 import {
   attachHostCdp,
   closeAllHostCdpSessions,
@@ -17,10 +17,10 @@ import {
   isHostCdpHandle,
   listHostCdpTargets,
   openHostCdpPage,
-} from "./host-cdp.mjs";
-import { createHostMcpApi } from "./host-mcp.mjs";
-import { createHostFsApi, cwdForKind } from "./host-fs.mjs";
-import { decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./host-observe.mjs";
+} from "./cdp.mjs";
+import { createHostMcpApi } from "./ns-mcp.mjs";
+import { createHostFsApi, cwdForKind } from "./fs.mjs";
+import { decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
 
 export const HOST_KIND = IS_WINDOWS_SHELL_BACKEND ? "windows" : "wsl";
 export const HOST_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "Windows" : WSL_DISTRO;

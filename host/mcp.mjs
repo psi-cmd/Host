@@ -5,12 +5,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { closeAllHostMcpClients } from "./host-mcp.mjs";
-import { closeAllHostSessions, hostEditToMcpResult, MAX_EDIT_TIMEOUT_MS, runHostEdit } from "./js-shell-runtime.mjs";
+import { closeAllHostMcpClients } from "./ns-mcp.mjs";
+import { closeAllHostSessions, hostEditToMcpResult, MAX_EDIT_TIMEOUT_MS, runHostEdit } from "./runtime.mjs";
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
-const HOST_SKILL_PATH = fileURLToPath(new URL("./data/skills/host-console.md", import.meta.url));
+const HOST_SKILL_PATH = fileURLToPath(new URL("../data/skills/host-console.md", import.meta.url));
 
 export function createJsShellMcpServer() {
   const server = new McpServer({ name: "js-shell", version: "0.1.0" });

@@ -5,7 +5,7 @@ import {
   freezeJsonValue,
   mcpContentFromHostEdit,
   sniffImageMime,
-} from "../host-observe.mjs";
+} from "./observe.mjs";
 
 export const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",

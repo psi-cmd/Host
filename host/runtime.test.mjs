@@ -7,7 +7,7 @@ import {
   hostEditToMcpResult,
   normalizeSpawnProfile,
   runHostEdit,
-} from "../js-shell-runtime.mjs";
+} from "./runtime.mjs";
 
 function cdAndPwdLine(marker) {
   return HOST_KIND === "windows"

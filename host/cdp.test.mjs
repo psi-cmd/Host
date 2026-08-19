@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { closeAllHostSessions, runHostEdit } from "../js-shell-runtime.mjs";
-import { startFakeCdpServer } from "./fixtures/fake-cdp-server.mjs";
+import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
+import { startFakeCdpServer } from "../cursor_test/fixtures/fake-cdp-server.mjs";
 
 test("host.cdp lists, attaches, evals, and keeps hung sessions across applies", async () => {
   const fake = await startFakeCdpServer();

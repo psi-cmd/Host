@@ -457,7 +457,7 @@ test("gateway lists and calls a stdio upstream", async () => {
 });
 
 test("js-shell stdio mount lists host_apply and remaps edit to code", async () => {
-  const fixture = fileURLToPath(new URL("../js-shell-mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../host/mcp.mjs", import.meta.url));
   const source = {
     id: "js-shell",
     title: "Host Console",

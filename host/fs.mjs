@@ -2,8 +2,8 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { IS_WINDOWS_SHELL_BACKEND, WSL_DISTRO, WSL_USER } from "./config.mjs";
-import { applyChunksToText, parsePatch } from "./host-v4a.mjs";
+import { IS_WINDOWS_SHELL_BACKEND, WSL_DISTRO, WSL_USER } from "../config.mjs";
+import { applyChunksToText, parsePatch } from "./v4a.mjs";
 
 export const DEFAULT_FILE_WSL_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "debian" : WSL_DISTRO;
 export const DEFAULT_FILE_WSL_USER = IS_WINDOWS_SHELL_BACKEND ? "psi-cmd" : WSL_USER;

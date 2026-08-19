@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { closeAllHostSessions, HostEditError, HOST_KIND, runHostEdit } from "../js-shell-runtime.mjs";
+import { closeAllHostSessions, HostEditError, HOST_KIND, runHostEdit } from "./runtime.mjs";
 import {
   classifyHostPath,
   cwdForKind,
@@ -13,8 +13,8 @@ import {
   resolveHostPath,
   sliceUtf8Bytes,
   withPathLocks,
-} from "../host-fs.mjs";
-import { applyChunksToText, detectNewline, parsePatch, PatchParseError, seekSequence } from "../host-v4a.mjs";
+} from "./fs.mjs";
+import { applyChunksToText, detectNewline, parsePatch, PatchParseError, seekSequence } from "./v4a.mjs";
 
 async function withTempDir(fn) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "host-fs-"));

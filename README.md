@@ -19,7 +19,7 @@ The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextpro
 - `config.mjs` - environment-backed constants, scopes, tool metadata helpers.
 - `local_mcp.json` / `local-mcp-config.mjs` - declare and validate loopback MCP mounts by OAuth scope.
 - `mcp-gateway.mjs` - southbound MCP client, tool proxying, and ChatGPT-facing schema rewrite.
-- `js-shell-runtime.mjs` / `js-shell-mcp.mjs` / `host-mcp.mjs` / `host-cdp.mjs` / `host-fs.mjs` / `host-v4a.mjs` - experimental host-console MCP: JS `host` global, one-shot `host.run`, file APIs (`host.read` / `replace` / `write` / `patch`) with a flow-slot `host.workspace`, persistent state on `host.ns` (independent of `wsl-tools` / page-bridge). Optional `host_mcp.json` (`mcpServers`, Cursor/Codex spawn subset) mounts MCP clients on `host.ns.mcp`. Optional native `host.cdp.attach` holds a persistent Chrome DevTools WebSocket. Mounted as scope `host`.
+- `host/` - host-console MCP (`host/mcp.mjs` stdio entry): JS `host` global, one-shot `host.run`, file APIs (`host.read` / `replace` / `write` / `patch`) with a flow-slot `host.workspace`, persistent state on `host.ns` (independent of `wsl-tools` / page-bridge). Optional `host_mcp.json` (`mcpServers`, Cursor/Codex spawn subset) mounts MCP clients on `host.ns.mcp`. Optional native `host.cdp.attach` holds a persistent Chrome DevTools WebSocket. `host.observe.image` emits sibling MCP image content. Mounted as scope `host`.
 - `cdp-repl.mjs` - standalone Chrome DevTools Protocol REPL prototype, installed in WSL as `~/agent/bin/cdp-repl.mjs`.
 - `cdp-windows-proxy.mjs` - Windows-side TCP relay source, installed in WSL as `~/agent/bin/cdp-windows-proxy.mjs`.
 - `scholar-labs-flow.mjs` - Google Scholar Labs CDP workflow and session state.
@@ -281,7 +281,7 @@ Stdio example (Figma Console MCP):
 
 Omit `"type": "stdio"` if `command` is present; the gateway infers it. First `npx -y` download can exceed the default HTTP health timeout; stdio health waits 30s (`MCP_LOCAL_MCP_HEALTH_TIMEOUT_MS` still overrides).
 
-After editing `js-shell-mcp.mjs` or a stdio command, reload that mount instead of the whole process:
+After editing `host/mcp.mjs` or a stdio command, reload that mount instead of the whole process:
 
 ```bash
 curl -sS -X POST http://127.0.0.1:10820/v1/local-mcp/reload
@@ -297,7 +297,7 @@ Host console example (ChatGPT-facing `host_apply`, same name/schema rewrite as F
   "scope": "host",
   "upstream": {
     "command": "node",
-    "args": ["js-shell-mcp.mjs"],
+    "args": ["host/mcp.mjs"],
     "cwd": "."
   },
   "export": {

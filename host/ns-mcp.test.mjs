@@ -5,10 +5,10 @@ import {
   closeAllHostMcpClients,
   parseHostMcpConfig,
   setHostMcpConfigForTest,
-} from "../host-mcp.mjs";
-import { closeAllHostSessions, HostEditError, runHostEdit } from "../js-shell-runtime.mjs";
+} from "./ns-mcp.mjs";
+import { closeAllHostSessions, HostEditError, runHostEdit } from "./runtime.mjs";
 
-const fakeStdio = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+const fakeStdio = fileURLToPath(new URL("../cursor_test/fixtures/fake-stdio-mcp.mjs", import.meta.url));
 
 test("parseHostMcpConfig accepts Cursor stdio/url and Codex header aliases", () => {
   const parsed = parseHostMcpConfig(
