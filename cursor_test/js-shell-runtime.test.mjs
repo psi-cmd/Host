@@ -4,6 +4,7 @@ import {
   closeAllHostSessions,
   HOST_KIND,
   HostEditError,
+  hostEditToMcpResult,
   normalizeSpawnProfile,
   runHostEdit,
 } from "../js-shell-runtime.mjs";
@@ -214,3 +215,56 @@ test("normalizeSpawnProfile aliases kind and accepts nested profile", () => {
   assert.equal(normalizeSpawnProfile({ profile: { kind: "bash" } }).kind, "wsl");
   assert.equal(normalizeSpawnProfile({}).kind, HOST_KIND);
 });
+
+const PNG_1X1_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const PNG_1X1_BYTES = [...Buffer.from(PNG_1X1_B64, "base64")];
+
+test("host.observe.image registers a stub and sibling image for MCP", async () => {
+  try {
+    const result = await runHostEdit(`
+const png = Uint8Array.from(${JSON.stringify(PNG_1X1_BYTES)});
+const image = await host.observe.image(png);
+return { image, also: png };
+`);
+    assert.equal(result.value.image.observe, "image");
+    assert.equal(result.value.image.mimeType, "image/png");
+    assert.equal(result.value.also.type, "bytes");
+    assert.equal(result.observe.length, 1);
+    assert.equal(result.observe[0].mimeType, "image/png");
+    assert.doesNotMatch(JSON.stringify(result), /iVBORw0KGgo/);
+
+    const mcp = hostEditToMcpResult(result);
+    assert.equal(mcp.content[0].type, "text");
+    assert.equal(mcp.content[1].type, "image");
+    assert.equal(mcp.content[1].data, PNG_1X1_B64);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.observe.image reads a PNG path", async () => {
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "host-observe-"));
+  const file = path.join(dir, "shot.png");
+  await fs.writeFile(file, Buffer.from(PNG_1X1_B64, "base64"));
+  try {
+    const result = await runHostEdit(`return await host.observe.image(${JSON.stringify(file)});`);
+    assert.equal(result.value.observe, "image");
+    assert.equal(result.value.mimeType, "image/png");
+    assert.equal(result.observe[0].bytes, Buffer.from(PNG_1X1_B64, "base64").length);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.observe.image rejects non-image bytes", async () => {
+  await assert.rejects(
+    () => runHostEdit(`return await host.observe.image(Uint8Array.from([1, 2, 3, 4]));`),
+    /PNG, JPEG, and WebP/,
+  );
+});
+

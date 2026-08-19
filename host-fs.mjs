@@ -509,6 +509,12 @@ export function createHostFsApi(slot) {
       const slice = sliceReadText(text, opts);
       return { path: resolved.native, text: slice, bytes: byteLength(slice) };
     },
+    async readBytes(filePath, opts = {}) {
+      const resolved = resolve(filePath, opts);
+      const stat = await inspectPath(resolved);
+      if (!stat) throw fileError(`file not found: ${resolved.native}`);
+      return fs.readFile(resolved.native);
+    },
     async write(filePath, body, opts = {}) {
       if (typeof body !== "string") throw fileError("host.write body must be a string.");
       const resolved = resolve(filePath, opts);

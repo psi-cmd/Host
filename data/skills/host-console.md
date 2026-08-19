@@ -6,7 +6,7 @@ Call this skill once per agent flow, then use `host_apply`. Plugin arguments are
 
 `id` names this agent's namespace. It is **not** a live console by itself, and `host_apply` does not continue JavaScript across calls.
 
-- First `host_apply`: omit `id`. The result always includes `id` (`{ id, value }`). On failure the error JSON still includes `id` when a slot was allocated.
+- First `host_apply`: omit `id`. The result always includes `id` (`{ id, value }`). Image observations are sibling MCP image blocks; JSON `value` only has stubs. On failure the error JSON still includes `id` when a slot was allocated.
 - Every later `host_apply` in this same agent flow must pass that same `id`. Another agent that omits `id` gets a different namespace. Do not reuse an id from someone else's result.
 - `host.id` inside the edit equals this flow slot.
 
@@ -48,6 +48,20 @@ return { flag: host.ns.flag, here: here.stdout, dev: dev.stdout, unread: host.ns
 ```
 
 `host.ns.console.output` is the accumulated log (runs plus idle/background bytes). `host.ns.console.read()` returns `{ text, truncated }` and clears the unread log. Hung `host.open()` handles have the same `output` / `read`. `await host.ns.console.close()` or `await host.ns.dev.close()` drops only that console; other ns keys remain.
+
+## Observe
+
+`host.observe.image(...)` marks runtime bytes as **this apply's** vision observation. It is not a file write, and it does not hang on `host.ns`.
+
+```javascript
+const image = await host.observe.image("/tmp/shot.png");
+const shot = await page.screenshot(); // Uint8Array
+return { structure, image: await host.observe.image(shot) };
+```
+
+JSON `value` keeps a stub `{ observe: "image", mimeType, bytes }` (`bytes` is length). The PNG/JPEG/WebP itself is a sibling MCP `{ type: "image" }` block (same envelope as `figma_take_screenshot`: text metadata + image). Do not `return` raw buffers or base64 of the picture.
+
+Accepts a path, `Uint8Array` / `Buffer`, a `data:image/...;base64,...` URL, or `{ data }` (CDP `Page.captureScreenshot` shape). Magic bytes must be PNG, JPEG, or WebP.
 
 ## File edit
 
@@ -162,7 +176,7 @@ The edit is host-console statements (`host` is in scope). File bodies belong in 
 
 `host.run` / `host.ns.console.run` then feed a **short** line to the host (`host.kind` is `windows` or `wsl`). That is a second language. Nested quotes break in the **outer** edit before any line runs (for example a JS template literal that contains shell backticks).
 
-Do not base64 a short command. Do not base64 a file body to pipe through the shell; use the file APIs. Keep run lines short. Return a JSON-serializable value from the edit.
+Do not base64 a short command. Do not base64 a file body to pipe through the shell; use the file APIs. Keep run lines short. Return a JSON-serializable value from the edit. Pictures go through `host.observe.image`, not that JSON value.
 
 ## Deadline vs stopping a process
 

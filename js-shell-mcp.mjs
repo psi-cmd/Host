@@ -6,7 +6,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { closeAllHostMcpClients } from "./host-mcp.mjs";
-import { closeAllHostSessions, MAX_EDIT_TIMEOUT_MS, runHostEdit } from "./js-shell-runtime.mjs";
+import { closeAllHostSessions, hostEditToMcpResult, MAX_EDIT_TIMEOUT_MS, runHostEdit } from "./js-shell-runtime.mjs";
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
@@ -63,9 +63,7 @@ export function createJsShellMcpServer() {
     async ({ code, timeout, id }) => {
       try {
         const result = await runHostEdit(code, { timeoutMs: timeout, id });
-        return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-        };
+        return hostEditToMcpResult(result);
       } catch (error) {
         const sessionId = error?.sessionId || id || null;
         return {

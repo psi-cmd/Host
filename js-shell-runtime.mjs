@@ -20,6 +20,7 @@ import {
 } from "./host-cdp.mjs";
 import { createHostMcpApi } from "./host-mcp.mjs";
 import { createHostFsApi, cwdForKind } from "./host-fs.mjs";
+import { decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./host-observe.mjs";
 
 export const HOST_KIND = IS_WINDOWS_SHELL_BACKEND ? "windows" : "wsl";
 export const HOST_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "Windows" : WSL_DISTRO;
@@ -666,8 +667,9 @@ function runOneShot(line, opts = {}) {
   });
 }
 
-export function createHostApi(flowId, applyGate = { active: true, extraIds: new Set() }) {
+export function createHostApi(flowId, applyGate = { active: true, extraIds: new Set(), observations: [] }) {
   if (!flowId) throw new HostEditError("flow id is required");
+  if (!applyGate.observations) applyGate.observations = [];
   const fsFor = () => hostFs(flowId);
   return {
     id: flowId,
@@ -689,6 +691,34 @@ export function createHostApi(flowId, applyGate = { active: true, extraIds: new 
     },
     patch(v4aText, opts) {
       return fsFor().patch(v4aText, opts);
+    },
+    observe: {
+      async image(input, opts = {}) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.observe.image is only valid during this apply", flowId);
+        }
+        let decoded;
+        try {
+          decoded = decodeObservedImage(input);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+        if (decoded.path) {
+          let bytes;
+          try {
+            bytes = await fsFor().readBytes(decoded.path, opts);
+          } catch (error) {
+            throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          }
+          try {
+            decoded = decodeObservedImage(bytes);
+          } catch (error) {
+            throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          }
+        }
+        applyGate.observations.push({ mimeType: decoded.mimeType, bytes: decoded.bytes });
+        return decoded.stub;
+      },
     },
     async open(opts = {}) {
       if (!applyGate.active) {
@@ -733,12 +763,7 @@ export function createHostApi(flowId, applyGate = { active: true, extraIds: new 
 }
 
 function freezeResult(value) {
-  if (value === undefined) return null;
-  try {
-    return JSON.parse(JSON.stringify(value));
-  } catch {
-    return { text: String(value) };
-  }
+  return freezeJsonValue(value);
 }
 
 function normalizeEditTimeoutMs(timeoutMs) {
@@ -775,11 +800,28 @@ async function runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId)
   }
 }
 
-function wrapEditResult(sessionId, value, logs) {
+const observedImages = new WeakMap();
+
+function wrapEditResult(sessionId, value, logs, observations = []) {
   const frozen = freezeResult(value);
   const payload = { id: sessionId, value: frozen };
   if (logs.length > 0) payload.logs = logs;
+  if (observations.length > 0) {
+    payload.observe = observations.map((item) => ({
+      observe: "image",
+      mimeType: item.mimeType,
+      bytes: item.bytes.length,
+    }));
+    observedImages.set(
+      payload,
+      observations.map((item) => ({ mimeType: item.mimeType, bytes: item.bytes })),
+    );
+  }
   return payload;
+}
+
+export function hostEditToMcpResult(result) {
+  return mcpContentFromHostEdit(result, observedImages.get(result) || []);
 }
 
 function failWithSession(sessionId, error) {
@@ -807,7 +849,7 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
   const sessionId = normalizeFlowId(id) || allocateFlowId();
   const deadlineMs = normalizeEditTimeoutMs(timeoutMs);
   const logs = [];
-  const applyGate = { active: true, extraIds: new Set() };
+  const applyGate = { active: true, extraIds: new Set(), observations: [] };
   const host = createHostApi(sessionId, applyGate);
   const consoleProxy = {
     log: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
@@ -826,5 +868,5 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
     const bag = namespaces.get(sessionId)?.bag;
     await closeUnretainedExtras(applyGate.extraIds, bag);
   }
-  return wrapEditResult(sessionId, value, logs);
+  return wrapEditResult(sessionId, value, logs, applyGate.observations);
 }

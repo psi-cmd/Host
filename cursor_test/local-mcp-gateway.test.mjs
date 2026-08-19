@@ -504,6 +504,7 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     assert.match(skillText, /Flow id/);
     assert.match(skillText, /Each apply is new JS/);
     assert.match(skillText, /Namespace \(`host\.ns`\)/);
+    assert.match(skillText, /host\.observe\.image/);
     assert.doesNotMatch(skillText, /Write tools \(live catalog\)/);
     assert.doesNotMatch(skillText, /persistent realm/);
     assert.doesNotMatch(skillText, /persist \(opt-in\)/);
@@ -523,6 +524,22 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     const resumed = JSON.parse(again.content[0].text);
     assert.equal(resumed.id, payload.id);
     assert.equal(resumed.value.flow, payload.id);
+
+    const pngBytes = [
+      ...Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    ];
+    const pictured = await callGatewayTool("host", "host_apply", {
+      edit: `return await host.observe.image(Uint8Array.from(${JSON.stringify(pngBytes)}));`,
+    });
+    assert.equal(pictured.content[0].type, "text");
+    assert.equal(pictured.content[1].type, "image");
+    assert.equal(pictured.content[1].mimeType, "image/png");
+    const picturedPayload = JSON.parse(pictured.content[0].text);
+    assert.equal(picturedPayload.value.observe, "image");
+    assert.doesNotMatch(pictured.content[0].text, /iVBORw0KGgo/);
   } finally {
     await closeAllGatewaySessions();
     setLocalMcpSources([]);
