@@ -45,6 +45,7 @@ import {
   formatLocalMcpHealthLog,
   getSourceByScope,
   probeAllLocalMcpHealth,
+  reloadLocalMcpConfig,
   setLocalMcpSources,
 } from "./mcp-gateway.mjs";
 
@@ -379,11 +380,43 @@ app.post("/oauth-passcode", (req, res) => {
   res.redirect(302, returnTo);
 });
 
+function isLoopbackRemoteAddress(addr) {
+  const text = String(addr || "").trim().toLowerCase();
+  return text === "127.0.0.1" || text === "::1" || text === ":ffff:127.0.0.1" || text.endsWith(":127.0.0.1");
+}
+
+function requireLoopback(req, res, next) {
+  if (isLoopbackRemoteAddress(req.socket?.remoteAddress)) {
+    next();
+    return;
+  }
+  res.status(403).type("text/plain").send("loopback only");
+}
+
+async function handleLocalMcpReload(req, res) {
+  try {
+    const scopes = req.query.scope ?? req.query.scopes ?? req.body?.scope ?? req.body?.scopes;
+    const result = await reloadLocalMcpConfig({ scopes });
+    for (const row of result.health) {
+      console.log(formatLocalMcpHealthLog(row));
+    }
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 app.get(["/", "/healthz"], (_req, res) => {
   res.type("text/plain").send(
     `${APP_NAME} ${APP_VERSION}\nMCP endpoint: ${MCP_PATH}\nOAuth: ${authEnabled ? "enabled" : "disabled"}\nWSL full access: ${WSL_FULL_ACCESS ? "enabled" : "disabled"}\nPage bridge: ${PAGE_BRIDGE_ENABLED ? `http://${PAGE_BRIDGE_HOST}:${PAGE_BRIDGE_PORT}` : "disabled"}\n`,
   );
 });
+
+app.get("/v1/local-mcp/reload", requireLoopback, handleLocalMcpReload);
+app.post("/v1/local-mcp/reload", requireLoopback, express.json({ limit: "32kb" }), handleLocalMcpReload);
 
 if (authEnabled) {
   // OpenAI/MCP clients try RFC 8414 path insertion and path-append, not only the origin well-known.
@@ -487,4 +520,20 @@ process.once("SIGINT", () => {
 });
 process.once("SIGTERM", () => {
   void shutdown("SIGTERM");
+});
+process.on("SIGHUP", () => {
+  void (async () => {
+    console.log("Received SIGHUP; reloading local_mcp.json mounts.");
+    try {
+      const result = await reloadLocalMcpConfig();
+      for (const row of result.health) {
+        console.log(formatLocalMcpHealthLog(row));
+      }
+      if (result.missing) {
+        console.log(`local MCP config not found at ${result.filePath}; mounts cleared.`);
+      }
+    } catch (error) {
+      console.error(`local MCP reload failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  })();
 });

@@ -41,9 +41,54 @@ return { flag: host.ns.flag, here: here.stdout, dev: dev.stdout, unread: host.ns
 
 `host.ns.console.output` is the accumulated log (runs plus idle/background bytes). `host.ns.console.read()` returns `{ text, truncated }` and clears the unread log. Hung `host.open()` handles have the same `output` / `read`.
 
-`await host.close()` drops this id's whole namespace (bag + default console + hung consoles). `await host.ns.console.close()` or `await host.ns.dev.close()` drops only that console; other ns keys remain.
+`await host.close()` drops this id's whole namespace (bag + workspace + default console + hung consoles + hung CDP handles). `await host.ns.console.close()` or `await host.ns.dev.close()` drops only that console; other ns keys remain.
 
 There is no TTL. Forgotten consoles live until `host.close()` or MCP process restart. That leftover is expected.
+
+## File edit
+
+Do **not** create or edit files through `host.run` / `tee` / `echo` / `base64 -d`. The edit string is already a JSON/JS channel; disk writes go through Node `fs`.
+
+Set a workspace before any **relative** path. It lives on this flow slot (same `id`) until `host.close()` or process restart. Absolute paths do not need it.
+
+```javascript
+host.workspace.set("/home/psi-cmd/work/app");
+host.workspace.get();
+const src = await host.read("src/a.ts");          // { path, text, bytes } — no line numbers
+await host.replace("src/a.ts", "old", "new");     // old must match exactly once
+await host.replace("src/a.ts", "x", "y", { replaceAll: true });
+await host.write("src/b.ts", body);               // whole file, atomic
+await host.patch(v4aText);                        // Codex V4A
+```
+
+`workspace` is reserved (`host.workspace` / `host.ns.workspace`). Do not assign over it.
+
+- Relative file paths, and `host.run` / `host.open` with no `cwd` after a set: use the workspace. Relative file paths throw if it is not set. Do not guess the gateway cwd.
+- Absolute paths: Windows drive (`C:\\`, `C:/`, `\\\\?\\C:\\`) stays on the Windows volume. `\\\\wsl$\\…` / `\\\\wsl.localhost\\…` keep their distro. POSIX `/home`, `/usr`, `/tmp`, `~/` map to `\\\\wsl$\\<default distro>`. `/mnt/c/…` becomes `C:\\…`. After a second WSL distro has been used on this id, POSIX paths without `{ distro }` or a UNC path throw.
+- Existing `host.ns.console` is not `cd`'d when you `set` workspace. A new default console or `host.open()` without `cwd` starts in the workspace.
+- `replace` is exact text. If `old` occurs more than once, throw unless `{ replaceAll: true }`. No fuzzy match.
+- `write` overwrites the whole file. Small edits should use `replace` or `patch`.
+- `read` / `write` / `replace` return `{ path, bytes, replaced? }` (read also has `text`). Do not round-trip the whole file back as the apply result unless you need it.
+- Newlines are stored as given. Do not convert CRLF.
+
+V4A (`host.patch`) is Codex apply-patch:
+
+```text
+*** Begin Patch
+*** Add File: hello.txt
++Hello world
+*** Delete File: gone.txt
+*** Update File: src/a.ts
+*** Move to: src/b.ts
+@@
+-old
++new
+*** End Patch
+```
+
+Add File lines must start with `+`. Hunk lines start with ` `, `-`, or `+`. Do not invent unified-diff line numbers.
+
+`host.run` is for processes, git, and package managers — not file bodies.
 
 ## Extra consoles
 
@@ -54,6 +99,22 @@ host.ns.dev = sh;
 ```
 
 Unhung `host.open()` handles are closed when this apply returns. Do not mint a new MCP `id` for them.
+
+## CDP (optional)
+
+Talks to Chrome remote debugging (default `http://127.0.0.1:9222`, or pass `httpUrl` / `port`). This is a **persistent WebSocket**, not the one-shot MCP `cdp_call_current` wrapper.
+
+`host.cdp.attach` / `host.cdp.newPage` are like `host.open()`: hang the handle on `host.ns` or it closes when this apply returns. `host.close()` drops hung CDP handles on this id. There is no default `host.ns.cdp` singleton.
+
+```javascript
+const tabs = await host.cdp.list();
+host.ns.page = await host.cdp.attach({ index: 0 });
+const href = await host.ns.page.eval("location.href");
+await host.ns.page.send("Page.reload", {});
+return { tabs, href: href.result?.value, unread: host.ns.page.readEvents() };
+```
+
+`attach` needs `index`, `pageId`, or a URL substring (`url`). `page.on("Runtime.consoleAPICalled", handler)` persists with the handle. `page.events` / `readEvents()` are a tail of CDP events.
 
 ## Spawn profile (optional)
 
@@ -92,17 +153,11 @@ Helpers and assignments from a previous apply are gone unless you stored them on
 
 ## edit quoting
 
-The edit is host-console statements (`host` is in scope). `host.run` / `host.ns.console.run` then feed a line to the host (`host.kind` is `windows` or `wsl`).
+The edit is host-console statements (`host` is in scope). File bodies belong in JS strings passed to `host.write` / `host.replace` / `host.patch`, not in a shell line.
 
-That is two languages. Nested quotes break in the **outer** edit before any line runs (for example a JS template literal that contains shell backticks).
+`host.run` / `host.ns.console.run` then feed a **short** line to the host (`host.kind` is `windows` or `wsl`). That is a second language. Nested quotes break in the **outer** edit before any line runs (for example a JS template literal that contains shell backticks).
 
-For anything larger than a short line — especially file bodies — do **not** embed the payload in nested quotes. Prefer:
-
-- a helper such as `python3` / `tee` writing a path
-- base64 (or similar) then decode on the host
-- write a temp path, then `mv`
-
-Keep run lines short. Return a JSON-serializable value from the edit.
+Do not base64 a short command. Do not base64 a file body to pipe through the shell; use the file APIs. Keep run lines short. Return a JSON-serializable value from the edit.
 
 ## Deadline vs stopping a process
 

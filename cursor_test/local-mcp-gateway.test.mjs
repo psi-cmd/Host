@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import test from "node:test";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -14,6 +16,8 @@ import {
   probeAllLocalMcpHealth,
   probeLocalMcpSourceHealth,
   registerGatewayTools,
+  reloadLocalMcpConfig,
+  restartLocalMcpSessions,
   setLocalMcpSources,
 } from "../mcp-gateway.mjs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -523,6 +527,78 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     await closeAllGatewaySessions();
     setLocalMcpSources([]);
     registerMountScopes([]);
+  }
+});
+
+test("restartLocalMcpSessions respawns a stdio upstream without dropping the catalog", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const source = {
+    id: "fake-stdio",
+    title: "FakeStdio",
+    scope: "local.stdio",
+    README_FIRST: "",
+    upstream: {
+      type: "stdio",
+      command: process.execPath,
+      args: [fixture],
+      env: {},
+      cwd: "",
+    },
+    upstreamAuth: { type: "none" },
+    export: { allowTools: ["echo_stdio"], serverInstructions: "stdio echo", toolOverrides: {} },
+  };
+  registerMountScopes([source.scope]);
+  setLocalMcpSources([source]);
+  try {
+    const first = await callGatewayTool("local.stdio", "echo_stdio", { text: "one" });
+    assert.match(JSON.stringify(first), /stdio:one/);
+    const restarted = await restartLocalMcpSessions({ scopes: "local.stdio" });
+    assert.equal(restarted.ok, true);
+    assert.equal(restarted.reloaded[0].scope, "local.stdio");
+    const second = await callGatewayTool("local.stdio", "echo_stdio", { text: "two" });
+    assert.match(JSON.stringify(second), /stdio:two/);
+  } finally {
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+  }
+});
+
+test("reloadLocalMcpConfig rereads a file and keeps mounts on invalid JSON", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-reload-"));
+  const filePath = path.join(dir, "local_mcp.json");
+  fs.writeFileSync(
+    filePath,
+    JSON.stringify({
+      sources: [
+        {
+          id: "fake-stdio",
+          scope: "local.stdio",
+          upstream: { command: process.execPath, args: [fixture] },
+          export: { allowTools: ["echo_stdio"] },
+        },
+      ],
+    }),
+  );
+  try {
+    const loaded = await reloadLocalMcpConfig({ filePath });
+    assert.equal(loaded.ok, true);
+    assert.equal(loaded.reloaded[0].scope, "local.stdio");
+    const echoed = await callGatewayTool("local.stdio", "echo_stdio", { text: "file" });
+    assert.match(JSON.stringify(echoed), /stdio:file/);
+
+    await assert.rejects(() => reloadLocalMcpConfig({ filePath, scopes: "nope" }), /Unknown local MCP mount/);
+
+    fs.writeFileSync(filePath, "{ not json");
+    await assert.rejects(() => reloadLocalMcpConfig({ filePath }), /Kept existing local MCP mounts/);
+    const still = await callGatewayTool("local.stdio", "echo_stdio", { text: "still" });
+    assert.match(JSON.stringify(still), /stdio:still/);
+  } finally {
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -10,10 +10,13 @@ import {
   APP_VERSION,
   authEnabled,
   describeError,
+  registerMountScopes,
+  splitScopeValues,
   toolMetaForScopes,
 } from "./config.mjs";
 import {
   describeUpstream,
+  loadLocalMcpConfigFile,
   northboundToolName,
   readReadmeFirstFile,
   remapToolArguments,
@@ -95,13 +98,28 @@ function upstreamRequestHeaders(upstreamAuth) {
   return headers;
 }
 
+function upstreamFingerprint(source) {
+  const upstream = source?.upstream || {};
+  return JSON.stringify({
+    type: upstream.type || "",
+    command: upstream.command || "",
+    args: upstream.args ?? [],
+    cwd: upstream.cwd || "",
+    env: upstream.env ?? {},
+    url: upstream.url || "",
+  });
+}
+
 export function setLocalMcpSources(sources = []) {
   configuredSources = Array.isArray(sources) ? [...sources] : [];
-  const keep = new Set(configuredSources.map((source) => source.scope));
-  for (const scope of [...sessionsByScope.keys()]) {
-    if (!keep.has(scope)) {
+  const byScope = new Map(configuredSources.map((source) => [source.scope, source]));
+  for (const [scope, session] of sessionsByScope) {
+    const next = byScope.get(scope);
+    if (!next || upstreamFingerprint(next) !== upstreamFingerprint(session.source)) {
       void closeSession(scope);
+      continue;
     }
+    session.source = next;
   }
   rebuildToolScopeIndex();
 }
@@ -151,6 +169,92 @@ async function closeSession(scope) {
 
 export async function closeAllGatewaySessions() {
   await Promise.allSettled([...sessionsByScope.keys()].map((scope) => closeSession(scope)));
+}
+
+function normalizeReloadScopes(scopes) {
+  if (scopes == null || scopes === "") return [];
+  return splitScopeValues(Array.isArray(scopes) ? scopes : [scopes]);
+}
+
+function selectSourcesForReload(sources, scopes) {
+  const want = normalizeReloadScopes(scopes);
+  if (want.length === 0) return [...sources];
+  const selected = [];
+  const missing = [];
+  for (const name of want) {
+    const source = sources.find((entry) => entry.scope === name || entry.id === name);
+    if (!source) missing.push(name);
+    else if (!selected.some((entry) => entry.scope === source.scope)) selected.push(source);
+  }
+  if (missing.length) {
+    throw new Error(`Unknown local MCP mount: ${missing.join(", ")}`);
+  }
+  return selected;
+}
+
+function summarizeReloadSource(source) {
+  return {
+    id: source.id,
+    scope: source.scope,
+    type: source.upstream?.type || "",
+    url: describeUpstream(source.upstream),
+  };
+}
+
+async function reloadLocalMcpConfigUnlocked({ scopes, probe = true, filePath } = {}) {
+  let config;
+  try {
+    config = loadLocalMcpConfigFile(filePath);
+  } catch (error) {
+    throw new Error(
+      `Kept existing local MCP mounts; failed to reload config: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  registerMountScopes(config.sources.map((source) => source.scope));
+  setLocalMcpSources(config.sources);
+  const selected = config.missing ? [] : selectSourcesForReload(config.sources, scopes);
+  await Promise.all(selected.map((source) => closeSession(source.scope)));
+  const health = probe === false ? [] : await Promise.all(selected.map((source) => probeLocalMcpSourceHealth(source)));
+  return {
+    ok: health.every((row) => row.ok),
+    missing: Boolean(config.missing),
+    filePath: config.filePath,
+    reloaded: selected.map(summarizeReloadSource),
+    health,
+  };
+}
+
+let reloadChain = Promise.resolve();
+
+/**
+ * Re-read local_mcp.json, replace the mount catalog, and respawn selected
+ * upstreams (stdio children are killed and started again). Omit scopes to reload every source.
+ */
+export function reloadLocalMcpConfig(opts = {}) {
+  const run = reloadChain.then(
+    () => reloadLocalMcpConfigUnlocked(opts),
+    () => reloadLocalMcpConfigUnlocked(opts),
+  );
+  reloadChain = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+}
+
+/**
+ * Kill and respawn currently configured mounts without re-reading the file.
+ * Used by tests and by reload after the catalog is already updated.
+ */
+export async function restartLocalMcpSessions({ scopes, probe = true } = {}) {
+  const selected = selectSourcesForReload(configuredSources, scopes);
+  await Promise.all(selected.map((source) => closeSession(source.scope)));
+  const health = probe === false ? [] : await Promise.all(selected.map((source) => probeLocalMcpSourceHealth(source)));
+  return {
+    ok: health.every((row) => row.ok),
+    reloaded: selected.map(summarizeReloadSource),
+    health,
+  };
 }
 
 const DEFAULT_HEALTH_TIMEOUT_MS = Number(process.env.MCP_LOCAL_MCP_HEALTH_TIMEOUT_MS ?? 8000);

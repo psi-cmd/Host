@@ -1,0 +1,456 @@
+/**
+ * Codex apply-patch (V4A) parser and in-memory chunk apply.
+ * Ported from openai/codex `codex-rs/apply-patch` (parser.rs, streaming_parser.rs,
+ * seek_sequence.rs, lib.rs compute_replacements / apply_replacements).
+ */
+
+export const BEGIN_PATCH_MARKER = "*** Begin Patch";
+export const END_PATCH_MARKER = "*** End Patch";
+const ADD_FILE_MARKER = "*** Add File: ";
+const DELETE_FILE_MARKER = "*** Delete File: ";
+const UPDATE_FILE_MARKER = "*** Update File: ";
+const MOVE_TO_MARKER = "*** Move to: ";
+const EOF_MARKER = "*** End of File";
+const CHANGE_CONTEXT_MARKER = "@@ ";
+const EMPTY_CHANGE_CONTEXT_MARKER = "@@";
+const ENVIRONMENT_ID_MARKER = "*** Environment ID:";
+
+export class PatchParseError extends Error {
+  constructor(message, lineNumber) {
+    super(
+      lineNumber != null
+        ? `invalid hunk at line ${lineNumber}, ${message}`
+        : `invalid patch: ${message}`,
+    );
+    this.name = "PatchParseError";
+    this.lineNumber = lineNumber;
+  }
+}
+
+export class PatchApplyError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "PatchApplyError";
+  }
+}
+
+const MODE = {
+  NOT_STARTED: "not_started",
+  STARTED: "started",
+  ADD: "add",
+  DELETE: "delete",
+  UPDATE: "update",
+  ENDED: "ended",
+};
+
+function lastChunk(hunks) {
+  const hunk = hunks.at(-1);
+  return hunk?.type === "update" ? hunk.chunks.at(-1) : undefined;
+}
+
+class StreamingPatchParser {
+  constructor() {
+    this.lineBuffer = "";
+    this.lineNumber = 0;
+    this.mode = MODE.NOT_STARTED;
+    this.hunks = [];
+    this.environmentId = undefined;
+    this.updateHunkLine = 0;
+  }
+
+  ensureUpdateHunkIsNotEmpty(line) {
+    const hunk = this.hunks.at(-1);
+    if (hunk?.type !== "update") return;
+    if (hunk.chunks.length === 0 && this.mode === MODE.UPDATE) {
+      throw new PatchParseError(`Update file hunk for path '${hunk.path}' is empty`, this.updateHunkLine);
+    }
+    const chunk = hunk.chunks.at(-1);
+    if (chunk && chunk.oldLines.length === 0 && chunk.newLines.length === 0) {
+      if (line === END_PATCH_MARKER) {
+        throw new PatchParseError("Update hunk does not contain any lines", this.lineNumber);
+      }
+      throw new PatchParseError(
+        `Unexpected line found in update hunk: '${line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)`,
+        this.lineNumber,
+      );
+    }
+  }
+
+  handleHunkHeadersAndEndPatch(trimmed) {
+    if (this.mode === MODE.STARTED && trimmed.startsWith(ENVIRONMENT_ID_MARKER)) {
+      if (this.environmentId != null) {
+        throw new PatchParseError("apply_patch environment_id cannot be specified more than once");
+      }
+      const environmentId = trimmed.slice(ENVIRONMENT_ID_MARKER.length).trim();
+      if (!environmentId) {
+        throw new PatchParseError("apply_patch environment_id cannot be empty");
+      }
+      this.environmentId = environmentId;
+      return true;
+    }
+    if (trimmed === END_PATCH_MARKER) {
+      this.ensureUpdateHunkIsNotEmpty(trimmed);
+      this.mode = MODE.ENDED;
+      return true;
+    }
+    if (trimmed.startsWith(ADD_FILE_MARKER)) {
+      this.ensureUpdateHunkIsNotEmpty(trimmed);
+      this.hunks.push({ type: "add", path: trimmed.slice(ADD_FILE_MARKER.length), contents: "" });
+      this.mode = MODE.ADD;
+      return true;
+    }
+    if (trimmed.startsWith(DELETE_FILE_MARKER)) {
+      this.ensureUpdateHunkIsNotEmpty(trimmed);
+      this.hunks.push({ type: "delete", path: trimmed.slice(DELETE_FILE_MARKER.length) });
+      this.mode = MODE.DELETE;
+      return true;
+    }
+    if (trimmed.startsWith(UPDATE_FILE_MARKER)) {
+      this.ensureUpdateHunkIsNotEmpty(trimmed);
+      this.hunks.push({
+        type: "update",
+        path: trimmed.slice(UPDATE_FILE_MARKER.length),
+        movePath: undefined,
+        chunks: [],
+      });
+      this.mode = MODE.UPDATE;
+      this.updateHunkLine = this.lineNumber;
+      return true;
+    }
+    return false;
+  }
+
+  pushDelta(delta) {
+    for (const ch of delta) {
+      if (ch === "\n") {
+        let line = this.lineBuffer;
+        this.lineBuffer = "";
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        this.lineNumber += 1;
+        this.processLine(line);
+      } else {
+        this.lineBuffer += ch;
+      }
+    }
+  }
+
+  finish() {
+    if (this.lineBuffer !== "") {
+      let line = this.lineBuffer;
+      this.lineBuffer = "";
+      this.lineNumber += 1;
+      if (line.trim() === END_PATCH_MARKER) {
+        this.ensureUpdateHunkIsNotEmpty(line.trim());
+        this.mode = MODE.ENDED;
+      } else {
+        this.processLine(line);
+      }
+    }
+    if (this.mode !== MODE.ENDED) {
+      throw new PatchParseError("The last line of the patch must be '*** End Patch'");
+    }
+    return { hunks: this.hunks, environmentId: this.environmentId };
+  }
+
+  processLine(line) {
+    const trimmed = line.trim();
+    switch (this.mode) {
+      case MODE.NOT_STARTED:
+        if (trimmed === BEGIN_PATCH_MARKER) {
+          this.mode = MODE.STARTED;
+          return;
+        }
+        throw new PatchParseError("The first line of the patch must be '*** Begin Patch'");
+      case MODE.STARTED:
+        if (this.handleHunkHeadersAndEndPatch(trimmed)) return;
+        throw new PatchParseError(
+          `'${trimmed}' is not a valid hunk header. Valid hunk headers: '*** Add File: {path}', '*** Delete File: {path}', '*** Update File: {path}'`,
+          this.lineNumber,
+        );
+      case MODE.ADD:
+        if (this.handleHunkHeadersAndEndPatch(trimmed)) return;
+        if (line.startsWith("+")) {
+          const hunk = this.hunks.at(-1);
+          hunk.contents += `${line.slice(1)}\n`;
+          return;
+        }
+        throw new PatchParseError(
+          `'${trimmed}' is not a valid hunk header. Valid hunk headers: '*** Add File: {path}', '*** Delete File: {path}', '*** Update File: {path}'`,
+          this.lineNumber,
+        );
+      case MODE.DELETE:
+        if (this.handleHunkHeadersAndEndPatch(trimmed)) return;
+        throw new PatchParseError(
+          `'${trimmed}' is not a valid hunk header. Valid hunk headers: '*** Add File: {path}', '*** Delete File: {path}', '*** Update File: {path}'`,
+          this.lineNumber,
+        );
+      case MODE.UPDATE: {
+        const updateLine = line.trimEnd();
+        if (this.handleHunkHeadersAndEndPatch(updateLine)) return;
+        const hunk = this.hunks.at(-1);
+        if (!hunk || hunk.type !== "update") {
+          throw new PatchParseError(
+            `Unexpected line found in update hunk: '${line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)`,
+            this.lineNumber,
+          );
+        }
+        const { chunks } = hunk;
+        if (lastChunk(this.hunks)?.isEndOfFile) {
+          if (updateLine === "") return;
+          if (updateLine !== EMPTY_CHANGE_CONTEXT_MARKER && !updateLine.startsWith(CHANGE_CONTEXT_MARKER)) {
+            throw new PatchParseError(
+              `Expected update hunk to start with a @@ context marker, got: '${line}'`,
+              this.lineNumber,
+            );
+          }
+        }
+        if (chunks.length === 0 && hunk.movePath == null && updateLine.startsWith(MOVE_TO_MARKER)) {
+          hunk.movePath = updateLine.slice(MOVE_TO_MARKER.length);
+          return;
+        }
+        const last = chunks.at(-1);
+        if (
+          (updateLine === EMPTY_CHANGE_CONTEXT_MARKER || updateLine.startsWith(CHANGE_CONTEXT_MARKER)) &&
+          last &&
+          last.oldLines.length === 0 &&
+          last.newLines.length === 0
+        ) {
+          throw new PatchParseError(
+            `Unexpected line found in update hunk: '${line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)`,
+            this.lineNumber,
+          );
+        }
+        if (updateLine === EMPTY_CHANGE_CONTEXT_MARKER) {
+          chunks.push({ changeContext: undefined, oldLines: [], newLines: [], isEndOfFile: false });
+          return;
+        }
+        if (updateLine.startsWith(CHANGE_CONTEXT_MARKER)) {
+          chunks.push({
+            changeContext: updateLine.slice(CHANGE_CONTEXT_MARKER.length),
+            oldLines: [],
+            newLines: [],
+            isEndOfFile: false,
+          });
+          return;
+        }
+        if (updateLine === EOF_MARKER) {
+          if (last && last.oldLines.length === 0 && last.newLines.length === 0) {
+            throw new PatchParseError("Update hunk does not contain any lines", this.lineNumber);
+          }
+          if (last) last.isEndOfFile = true;
+          return;
+        }
+        if (line === "") {
+          if (chunks.length === 0) {
+            chunks.push({ changeContext: undefined, oldLines: [], newLines: [], isEndOfFile: false });
+          }
+          const chunk = chunks.at(-1);
+          chunk.oldLines.push("");
+          chunk.newLines.push("");
+          return;
+        }
+        if (line.startsWith(" ")) {
+          if (chunks.length === 0) {
+            chunks.push({ changeContext: undefined, oldLines: [], newLines: [], isEndOfFile: false });
+          }
+          const text = line.slice(1);
+          const chunk = chunks.at(-1);
+          chunk.oldLines.push(text);
+          chunk.newLines.push(text);
+          return;
+        }
+        if (line.startsWith("+")) {
+          if (chunks.length === 0) {
+            chunks.push({ changeContext: undefined, oldLines: [], newLines: [], isEndOfFile: false });
+          }
+          chunks.at(-1).newLines.push(line.slice(1));
+          return;
+        }
+        if (line.startsWith("-")) {
+          if (chunks.length === 0) {
+            chunks.push({ changeContext: undefined, oldLines: [], newLines: [], isEndOfFile: false });
+          }
+          chunks.at(-1).oldLines.push(line.slice(1));
+          return;
+        }
+        if (last && (last.oldLines.length > 0 || last.newLines.length > 0)) {
+          throw new PatchParseError(
+            `Expected update hunk to start with a @@ context marker, got: '${line}'`,
+            this.lineNumber,
+          );
+        }
+        throw new PatchParseError(
+          `Unexpected line found in update hunk: '${line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)`,
+          this.lineNumber,
+        );
+      }
+      case MODE.ENDED:
+        if (trimmed === "") return;
+        throw new PatchParseError("The last line of the patch must be '*** End Patch'");
+      default:
+        throw new PatchParseError("The first line of the patch must be '*** Begin Patch'");
+    }
+  }
+}
+
+function checkStartAndEndLinesStrict(firstLine, lastLine) {
+  const first = firstLine?.trim();
+  const last = lastLine?.trim();
+  if (first === BEGIN_PATCH_MARKER && last === END_PATCH_MARKER) return;
+  if (first !== BEGIN_PATCH_MARKER) {
+    throw new PatchParseError("The first line of the patch must be '*** Begin Patch'");
+  }
+  throw new PatchParseError("The last line of the patch must be '*** End Patch'");
+}
+
+function checkPatchBoundariesStrict(lines) {
+  const first = lines[0];
+  const last = lines.at(-1);
+  checkStartAndEndLinesStrict(first, last);
+  return lines;
+}
+
+function isHeredocOpen(line) {
+  return line === "<<EOF" || line === "<<'EOF'" || line === '<<"EOF"';
+}
+
+function checkPatchBoundariesLenient(originalLines) {
+  try {
+    return checkPatchBoundariesStrict(originalLines);
+  } catch (strictError) {
+    if (
+      originalLines.length >= 4 &&
+      isHeredocOpen(originalLines[0]) &&
+      originalLines.at(-1).endsWith("EOF")
+    ) {
+      return checkPatchBoundariesStrict(originalLines.slice(1, -1));
+    }
+    throw strictError;
+  }
+}
+
+/**
+ * Parse a V4A patch. Lenient mode strips a GPT-4.1-style `<<EOF` wrapper.
+ * @returns {{ hunks: object[], patch: string, environmentId?: string }}
+ */
+export function parsePatch(patch) {
+  const lines = String(patch ?? "").trim().split(/\r?\n/);
+  const patchLines = checkPatchBoundariesLenient(lines);
+  const text = patchLines.join("\n");
+  const parser = new StreamingPatchParser();
+  parser.pushDelta(text);
+  const { hunks, environmentId } = parser.finish();
+  return { hunks, patch: text, environmentId };
+}
+
+function normalise(value) {
+  return value
+    .trim()
+    .replace(/[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]/g, "-")
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u00A0\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u202F\u205F\u3000]/g, " ");
+}
+
+/** Find `pattern` in `lines` at or after `start`. Decreasing strictness, matching Codex. */
+export function seekSequence(lines, pattern, start, eof) {
+  if (pattern.length === 0) return start;
+  if (pattern.length > lines.length) return -1;
+  const searchStart = eof && lines.length >= pattern.length ? lines.length - pattern.length : start;
+  const last = lines.length - pattern.length;
+  for (let i = searchStart; i <= last; i += 1) {
+    let ok = true;
+    for (let p = 0; p < pattern.length; p += 1) {
+      if (lines[i + p] !== pattern[p]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  for (let i = searchStart; i <= last; i += 1) {
+    let ok = true;
+    for (let p = 0; p < pattern.length; p += 1) {
+      if (lines[i + p].trimEnd() !== pattern[p].trimEnd()) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  for (let i = searchStart; i <= last; i += 1) {
+    let ok = true;
+    for (let p = 0; p < pattern.length; p += 1) {
+      if (lines[i + p].trim() !== pattern[p].trim()) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  for (let i = searchStart; i <= last; i += 1) {
+    let ok = true;
+    for (let p = 0; p < pattern.length; p += 1) {
+      if (normalise(lines[i + p]) !== normalise(pattern[p])) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
+function computeReplacements(originalLines, filePath, chunks) {
+  const replacements = [];
+  let lineIndex = 0;
+  for (const chunk of chunks) {
+    if (chunk.changeContext != null) {
+      const idx = seekSequence(originalLines, [chunk.changeContext], lineIndex, false);
+      if (idx < 0) {
+        throw new PatchApplyError(`Failed to find context '${chunk.changeContext}' in ${filePath}`);
+      }
+      lineIndex = idx + 1;
+    }
+    if (chunk.oldLines.length === 0) {
+      const insertionIdx =
+        originalLines.at(-1) === "" ? originalLines.length - 1 : originalLines.length;
+      replacements.push([insertionIdx, 0, [...chunk.newLines]]);
+      continue;
+    }
+    let pattern = chunk.oldLines;
+    let found = seekSequence(originalLines, pattern, lineIndex, Boolean(chunk.isEndOfFile));
+    let newSlice = chunk.newLines;
+    if (found < 0 && pattern.at(-1) === "") {
+      pattern = pattern.slice(0, -1);
+      if (newSlice.at(-1) === "") newSlice = newSlice.slice(0, -1);
+      found = seekSequence(originalLines, pattern, lineIndex, Boolean(chunk.isEndOfFile));
+    }
+    if (found < 0) {
+      throw new PatchApplyError(`Failed to find expected lines in ${filePath}:\n${chunk.oldLines.join("\n")}`);
+    }
+    replacements.push([found, pattern.length, [...newSlice]]);
+    lineIndex = found + pattern.length;
+  }
+  replacements.sort((a, b) => a[0] - b[0]);
+  return replacements;
+}
+
+function applyReplacements(lines, replacements) {
+  const next = [...lines];
+  for (let i = replacements.length - 1; i >= 0; i -= 1) {
+    const [startIdx, oldLen, newSegment] = replacements[i];
+    next.splice(startIdx, oldLen, ...newSegment);
+  }
+  return next;
+}
+
+/** Apply Update File chunks to existing file text. Always joins with `\\n` (Codex). */
+export function applyChunksToText(originalContents, chunks, filePath = "file") {
+  let originalLines = String(originalContents).split("\n");
+  if (originalLines.at(-1) === "") originalLines = originalLines.slice(0, -1);
+  const replacements = computeReplacements(originalLines, filePath, chunks);
+  const newLines = applyReplacements(originalLines, replacements);
+  if (newLines.at(-1) !== "") newLines.push("");
+  return newLines.join("\n");
+}

@@ -10,7 +10,16 @@ import {
   WSL_MAX_OUTPUT_CHARS,
   WSL_USER,
 } from "./config.mjs";
+import {
+  attachHostCdp,
+  closeAllHostCdpSessions,
+  closeHostCdpSession,
+  isHostCdpHandle,
+  listHostCdpTargets,
+  openHostCdpPage,
+} from "./host-cdp.mjs";
 import { createHostMcpApi } from "./host-mcp.mjs";
+import { createHostFsApi, cwdForKind } from "./host-fs.mjs";
 
 export const HOST_KIND = IS_WINDOWS_SHELL_BACKEND ? "windows" : "wsl";
 export const HOST_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "Windows" : WSL_DISTRO;
@@ -427,7 +436,7 @@ function collectRetainedSessionIds(bag) {
   if (!bag || typeof bag !== "object") return ids;
   for (const key of Object.keys(bag)) {
     const value = bag[key];
-    if (consoleHandles.has(value) && typeof value.id === "string") ids.add(value.id);
+    if ((consoleHandles.has(value) || isHostCdpHandle(value)) && typeof value.id === "string") ids.add(value.id);
   }
   return ids;
 }
@@ -440,7 +449,7 @@ function ensureNamespace(flowId) {
   const key = String(flowId);
   let slot = namespaces.get(key);
   if (!slot) {
-    slot = { bag: Object.create(null), consoleSession: null };
+    slot = { bag: Object.create(null), consoleSession: null, workspace: null, seenWslDistros: new Set() };
     namespaces.set(key, slot);
   }
   return slot;
@@ -466,7 +475,7 @@ async function ensureSession(id, opts = {}) {
 
 async function closeSessionById(id) {
   const session = sessions.get(String(id));
-  if (!session) return { id: String(id), closed: true };
+  if (!session) return closeHostCdpSession(id);
   await session.close();
   sessions.delete(session.id);
   detachConsoleFromNamespaces(session);
@@ -491,10 +500,22 @@ async function clearNamespace(flowId) {
   return { id: String(flowId), closed: true };
 }
 
+function withWorkspaceCwd(flowId, opts = {}) {
+  const profile = normalizeSpawnProfile(opts);
+  if (profile.cwd) return opts;
+  const workspace = ensureNamespace(flowId).workspace;
+  if (!workspace) return opts;
+  return { ...opts, cwd: cwdForKind(workspace, profile.kind) };
+}
+
+function hostFs(flowId) {
+  return createHostFsApi(ensureNamespace(flowId));
+}
+
 async function ensureNamespaceConsole(flowId) {
   const slot = ensureNamespace(flowId);
   if (slot.consoleSession && !slot.consoleSession.closed) return slot.consoleSession;
-  const session = await ensureSession(namespaceConsoleId(flowId));
+  const session = await ensureSession(namespaceConsoleId(flowId), withWorkspaceCwd(flowId, {}));
   slot.consoleSession = session;
   return session;
 }
@@ -545,23 +566,25 @@ function createNamespaceApi(flowId) {
     get(target, prop, receiver) {
       if (prop === "console") return namespaceConsoleHandle(flowId);
       if (prop === "mcp") return createHostMcpApi();
+      if (prop === "workspace") return hostFs(flowId).workspace;
       return Reflect.get(target, prop, receiver);
     },
     set(target, prop, value) {
-      if (prop === "console" || prop === "mcp") return false;
+      if (prop === "console" || prop === "mcp" || prop === "workspace") return false;
       target[prop] = value;
       return true;
     },
     has(target, prop) {
-      if (prop === "console" || prop === "mcp") return true;
+      if (prop === "console" || prop === "mcp" || prop === "workspace") return true;
       return Reflect.has(target, prop);
     },
     ownKeys(target) {
-      return [...Reflect.ownKeys(target), "console", "mcp"];
+      return [...Reflect.ownKeys(target), "console", "mcp", "workspace"];
     },
     getOwnPropertyDescriptor(target, prop) {
       if (prop === "console") return { configurable: true, enumerable: true, value: namespaceConsoleHandle(flowId) };
       if (prop === "mcp") return { configurable: true, enumerable: true, value: createHostMcpApi() };
+      if (prop === "workspace") return { configurable: true, enumerable: true, value: hostFs(flowId).workspace };
       return Reflect.getOwnPropertyDescriptor(target, prop);
     },
   });
@@ -645,23 +668,60 @@ function runOneShot(line, opts = {}) {
 
 export function createHostApi(flowId, applyGate = { active: true, extraIds: new Set() }) {
   if (!flowId) throw new HostEditError("flow id is required");
+  const fsFor = () => hostFs(flowId);
   return {
     id: flowId,
     kind: HOST_KIND,
     distro: HOST_DISTRO,
     user: WSL_USER,
     ns: createNamespaceApi(flowId),
+    get workspace() {
+      return fsFor().workspace;
+    },
+    read(filePath, opts) {
+      return fsFor().read(filePath, opts);
+    },
+    write(filePath, body, opts) {
+      return fsFor().write(filePath, body, opts);
+    },
+    replace(filePath, oldText, newText, opts) {
+      return fsFor().replace(filePath, oldText, newText, opts);
+    },
+    patch(v4aText, opts) {
+      return fsFor().patch(v4aText, opts);
+    },
     async open(opts = {}) {
       if (!applyGate.active) {
         throw new HostEditError("host.open is only valid during this apply", flowId);
       }
       const id = allocateInternalSessionId();
       applyGate.extraIds.add(id);
-      const session = await ensureSession(id, opts);
+      const session = await ensureSession(id, withWorkspaceCwd(flowId, opts));
       return sessionHandle(session);
     },
+    cdp: {
+      async list(opts = {}) {
+        return listHostCdpTargets(opts);
+      },
+      async attach(opts = {}) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.cdp.attach is only valid during this apply", flowId);
+        }
+        const handle = await attachHostCdp(opts);
+        applyGate.extraIds.add(handle.id);
+        return handle;
+      },
+      async newPage(url, opts = {}) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.cdp.newPage is only valid during this apply", flowId);
+        }
+        const handle = await openHostCdpPage(url, opts);
+        applyGate.extraIds.add(handle.id);
+        return handle;
+      },
+    },
     async run(line, opts = {}) {
-      return runOneShot(line, opts);
+      return runOneShot(line, withWorkspaceCwd(flowId, opts));
     },
     async close() {
       return clearNamespace(flowId);
@@ -692,6 +752,7 @@ export async function closeAllHostSessions(reason = "runtime shutdown") {
   sessions.clear();
   namespaces.clear();
   await Promise.all(open.map((session) => session.close(reason).catch(() => {})));
+  await closeAllHostCdpSessions();
 }
 
 async function runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId) {
