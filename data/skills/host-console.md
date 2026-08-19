@@ -20,7 +20,7 @@ Parallel one-shots: `Promise.all([host.run("…"), host.run("…")])`.
 
 Same `id` gives the same `host.ns` object. It is this agent's persistent runtime surface, not only a bag.
 
-**User-mounted keys** (`host.ns.foo = …` at the **top level**): custody. Handles, functions, and values persist. JS locals (`const` / `n = …`) do **not**. Nested `host.ns.meta.shell = sh` does **not** keep the process. An unhung `host.open()` / `host.cdp.attach` / `host.cdp.newPage` handle is closed when this apply returns.
+**User-mounted keys** (`host.ns.foo = …` at the **top level**): custody. Handles, functions, and values persist. JS locals (`const` / `n = …`) do **not**. Nested `host.ns.meta.shell = sh` does **not** keep the process. An unhung `host.open()` / `host.cdp.attach` / `host.cdp.newPage` / `host.browser.launch` handle is closed when this apply returns.
 
 **Reserved keys** are provided by the runtime; do not assign over them:
 
@@ -28,7 +28,7 @@ Same `id` gives the same `host.ns` object. It is this agent's persistent runtime
 - `host.ns.workspace` — alias of `host.workspace` (this flow's tree). Cleared by `host.close()`.
 - `host.ns.mcp` — process-wide MCP client registry (operator `host_mcp.json`). Survives `host.close()`.
 
-`await host.close()` drops this id's whole namespace (user keys + workspace + default console + hung consoles + hung CDP **handles**). MCP clients stay up. There is no TTL. Forgotten consoles live until `host.close()` or MCP process restart. That leftover is expected.
+`await host.close()` drops this id's whole namespace (user keys + workspace + default console + hung consoles + hung CDP **handles** + hung browser sessions). MCP clients stay up. There is no TTL. Forgotten consoles live until `host.close()` or MCP process restart. That leftover is expected.
 
 ```javascript
 await host.ns.console.run("cd ~/work");
@@ -135,6 +135,23 @@ return { tabs, href: href.result?.value, unread: host.ns.page.readEvents() };
 
 `attach` takes `index`, `pageId`, or a URL substring (`url`). `url` must match exactly one target (0 or many throws; pass `pageId` or `index` to disambiguate). Do not pass a bare string. `page.on("Runtime.consoleAPICalled", handler)` persists with the handle. `page.events` / `readEvents()` are a tail of CDP events. This edit has no `setTimeout`; wait by reading events or on the next apply.
 
+## Browser (Camoufox / Playwright)
+
+`host.browser.launch({ engine: "camoufox" })` starts an in-process Camoufox (Firefox) via Playwright **persistent profile**. Default dir is `%USERPROFILE%\.cache\camoufox-profiles\main` (`CAMOUFOX_USER_DATA_DIR` or `user_data_dir` overrides). Cookies and logins survive `browser.close()` / MCP restart. Only one process may use that profile at a time.
+
+Hang the **session** on `host.ns` or the browser is closed when this apply returns. Hanging only a `Page` (`host.ns.paper = page`) does **not** keep the process; hang `host.ns.web` (the session). There is no `host.browser.click()` — use native Playwright `Page` / `Locator`.
+
+```javascript
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+const page = await host.ns.web.newPage();
+await page.goto(url);
+return { title: await page.title(), image: await host.observe.image(await page.screenshot()) };
+```
+
+Playwright's default timeout is this apply's deadline minus 3s, so locator waits fail before the apply deadline. `page.on` closures belong to this apply's vm; do not rely on them across applies. Use `waitForEvent` only in this apply.
+
+`host.cdp` is the Chrome DevTools escape hatch. Do not `host.cdp.attach` and Playwright-CDP the same Chrome target. Returning a Page from the edit freezes to `{ type: "playwright.Page", url }`; screenshots go through `host.observe.image`.
+
 ## Spawn profile (optional)
 
 `host.kind` is the process default (`windows` or `wsl`). It does not change. `host.run(line)` and `host.open()` / `host.ns.console` use that default.
@@ -165,6 +182,28 @@ return { names, tools: tools.map((t) => t.name), digest };
 ```
 
 Do not add servers from the edit. Do not wrap CDP-style session tools here when a native handle exists.
+
+## Using Host as an environment
+
+The examples in this skill demonstrate mechanics; they are **not** prescribed workflows. Direct primitive use is valid during exploration.
+
+One successful trace is not enough reason to create a wrapper. If repeated interaction exposes stable mechanics, this flow may keep them as a local executable abstraction on `host.ns`; keep task-dependent judgment outside it. If the abstraction stops matching the world, return to the primitives and revise or discard it.
+
+If the world continues beyond one `host_apply`, it can continue running and be observed on a later apply rather than being forced to finish inside one call. A `start`/`poll` interface is one possible shape, not a required API.
+
+```javascript
+// Early exploration: a coarse observation can be reasonable.
+const text = await page.locator("body").innerText();
+return { text };
+
+// Later, if repeated use has exposed stable mechanics, this flow might keep:
+// host.ns.lab = { start, poll };
+// const ticket = await host.ns.lab.start(question);
+// ...on a later apply...
+// return await host.ns.lab.poll(ticket);
+```
+
+Both forms are valid; the second is useful only when the repeated structure is worth keeping.
 
 ## Each apply is new JS
 

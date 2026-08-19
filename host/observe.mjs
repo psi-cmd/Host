@@ -1,3 +1,5 @@
+import { playwrightJsonStub } from "./browser.mjs";
+
 export function sniffImageMime(bytes) {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
   if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
@@ -62,6 +64,8 @@ function replaceBinary(value, seen) {
   if (Buffer.isBuffer(value)) return { type: "bytes", bytes: value.length };
   if (value instanceof ArrayBuffer) return { type: "bytes", bytes: value.byteLength };
   if (ArrayBuffer.isView(value)) return { type: "bytes", bytes: value.byteLength };
+  const playwright = playwrightJsonStub(value);
+  if (playwright) return playwright;
   if (seen.has(value)) return null;
   seen.add(value);
   if (Array.isArray(value)) return value.map((item) => replaceBinary(item, seen));

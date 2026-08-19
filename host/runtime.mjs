@@ -11,6 +11,12 @@ import {
   WSL_USER,
 } from "../config.mjs";
 import {
+  closeAllHostBrowserSessions,
+  closeHostBrowserSession,
+  isHostBrowserSession,
+  launchHostBrowser,
+} from "./browser.mjs";
+import {
   attachHostCdp,
   closeAllHostCdpSessions,
   closeHostCdpSession,
@@ -437,7 +443,12 @@ function collectRetainedSessionIds(bag) {
   if (!bag || typeof bag !== "object") return ids;
   for (const key of Object.keys(bag)) {
     const value = bag[key];
-    if ((consoleHandles.has(value) || isHostCdpHandle(value)) && typeof value.id === "string") ids.add(value.id);
+    if (
+      (consoleHandles.has(value) || isHostCdpHandle(value) || isHostBrowserSession(value)) &&
+      typeof value.id === "string"
+    ) {
+      ids.add(value.id);
+    }
   }
   return ids;
 }
@@ -476,11 +487,15 @@ async function ensureSession(id, opts = {}) {
 
 async function closeSessionById(id) {
   const session = sessions.get(String(id));
-  if (!session) return closeHostCdpSession(id);
-  await session.close();
-  sessions.delete(session.id);
-  detachConsoleFromNamespaces(session);
-  return { id: session.id, closed: true };
+  if (session) {
+    await session.close();
+    sessions.delete(session.id);
+    detachConsoleFromNamespaces(session);
+    return { id: session.id, closed: true };
+  }
+  await closeHostCdpSession(id);
+  await closeHostBrowserSession(id);
+  return { id: String(id), closed: true };
 }
 
 async function closeUnretainedExtras(extraIds, bag) {
@@ -667,7 +682,10 @@ function runOneShot(line, opts = {}) {
   });
 }
 
-export function createHostApi(flowId, applyGate = { active: true, extraIds: new Set(), observations: [] }) {
+export function createHostApi(
+  flowId,
+  applyGate = { active: true, extraIds: new Set(), observations: [], deadlineMs: DEFAULT_EDIT_TIMEOUT_MS },
+) {
   if (!flowId) throw new HostEditError("flow id is required");
   if (!applyGate.observations) applyGate.observations = [];
   const fsFor = () => hostFs(flowId);
@@ -750,6 +768,16 @@ export function createHostApi(flowId, applyGate = { active: true, extraIds: new 
         return handle;
       },
     },
+    browser: {
+      async launch(opts = {}) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.browser.launch is only valid during this apply", flowId);
+        }
+        const handle = await launchHostBrowser(opts, { timeoutMs: applyGate.deadlineMs });
+        applyGate.extraIds.add(handle.id);
+        return handle;
+      },
+    },
     async run(line, opts = {}) {
       return runOneShot(line, withWorkspaceCwd(flowId, opts));
     },
@@ -778,6 +806,7 @@ export async function closeAllHostSessions(reason = "runtime shutdown") {
   namespaces.clear();
   await Promise.all(open.map((session) => session.close(reason).catch(() => {})));
   await closeAllHostCdpSessions();
+  await closeAllHostBrowserSessions();
 }
 
 async function runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId) {
@@ -849,7 +878,7 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
   const sessionId = normalizeFlowId(id) || allocateFlowId();
   const deadlineMs = normalizeEditTimeoutMs(timeoutMs);
   const logs = [];
-  const applyGate = { active: true, extraIds: new Set(), observations: [] };
+  const applyGate = { active: true, extraIds: new Set(), observations: [], deadlineMs };
   const host = createHostApi(sessionId, applyGate);
   const consoleProxy = {
     log: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
