@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { installTurnstileGuard } from "./turnstile.mjs";
 
 export const DEFAULT_CAMOUFOX_INSTALL_DIR = path.join(os.homedir(), ".cache", "camoufox");
 export const DEFAULT_CAMOUFOX_PROFILE_DIR = path.join(os.homedir(), ".cache", "camoufox-profiles", "main");
@@ -39,8 +42,57 @@ const PLAYWRIGHT_OBJECT_TYPES = new Set([
 ]);
 
 const sessions = new Map();
+const leases = new Map();
+const byUserDataDir = new Map();
 const browserHandles = new WeakSet();
+const wslLaunchChildren = new WeakMap();
+const persistentContextByBrowser = new WeakMap();
 let launchFirefoxImpl = null;
+
+export function useWslCamoufoxBackend() {
+  if (process.platform !== "win32") return false;
+  const raw = String(process.env.CAMOUFOX_BACKEND || "windows").trim().toLowerCase();
+  return raw === "wsl" || raw === "linux";
+}
+
+export function camoufoxWslDistro() {
+  return String(process.env.CAMOUFOX_WSL_DISTRO || "debian").trim() || "debian";
+}
+
+export function camoufoxWslUser() {
+  return String(process.env.CAMOUFOX_WSL_USER || "psi-cmd").trim() || "psi-cmd";
+}
+
+export function wslCamoufoxEnvFromLaunchOpts(launchOpts = {}) {
+  const bag = launchOpts && typeof launchOpts === "object" && !Array.isArray(launchOpts) ? launchOpts : {};
+  const env = {};
+  if (bag.disable_coop === true || bag.disableCoop === true) env.CAMOUFOX_DISABLE_COOP = "1";
+  if (bag.main_world_eval === true || bag.mainWorldEval === true) env.CAMOUFOX_MAIN_WORLD_EVAL = "1";
+  if (bag.humanize === true) env.CAMOUFOX_HUMANIZE = "1";
+  const osOpt = bag.os;
+  if (typeof osOpt === "string" && osOpt.trim()) env.CAMOUFOX_OS = osOpt.trim();
+  else if (Array.isArray(osOpt) && osOpt.length > 0) env.CAMOUFOX_OS = JSON.stringify(osOpt.map((item) => String(item)));
+  if (bag.fingerprint && typeof bag.fingerprint === "object") env.CAMOUFOX_FINGERPRINT = JSON.stringify(bag.fingerprint);
+  const locale = bag.locale;
+  if (typeof locale === "string" && locale.trim()) env.CAMOUFOX_LOCALE = locale.trim();
+  const addons = bag.addons;
+  if (Array.isArray(addons) && addons.length > 0) {
+    env.CAMOUFOX_ADDONS = JSON.stringify(
+      addons.map((item) => {
+        const text = String(item);
+        return /^[A-Za-z]:[\\/]/.test(text) ? windowsPathToWsl(text) : text;
+      }),
+    );
+  }
+  return env;
+}
+
+export function windowsPathToWsl(winPath) {
+  const resolved = path.resolve(winPath);
+  const match = /^([A-Za-z]):[\\/](.*)$/.exec(resolved);
+  if (!match) return resolved.replaceAll("\\", "/");
+  return `/mnt/${match[1].toLowerCase()}/${match[2].replaceAll("\\", "/")}`;
+}
 
 export function ensureCamoufoxInstallDir() {
   if (!process.env.CAMOUFOX_INSTALL_DIR || !String(process.env.CAMOUFOX_INSTALL_DIR).trim()) {
@@ -50,6 +102,15 @@ export function ensureCamoufoxInstallDir() {
 }
 
 export function isCamoufoxInstalled() {
+  if (useWslCamoufoxBackend()) {
+    const distro = camoufoxWslDistro();
+    const user = camoufoxWslUser();
+    const rel = `.cache\\camoufox\\config.json`;
+    return [
+      `\\\\wsl$\\${distro}\\home\\${user}\\${rel}`,
+      `\\\\wsl.localhost\\${distro}\\home\\${user}\\${rel}`,
+    ].some((candidate) => fs.existsSync(candidate));
+  }
   return fs.existsSync(path.join(ensureCamoufoxInstallDir(), "version.json"));
 }
 
@@ -58,6 +119,18 @@ export function resolveCamoufoxProfileDir(opts = {}) {
   const raw = bag.user_data_dir ?? bag.userDataDir ?? process.env.CAMOUFOX_USER_DATA_DIR;
   const text = raw == null || String(raw).trim() === "" ? DEFAULT_CAMOUFOX_PROFILE_DIR : String(raw).trim();
   return path.resolve(text);
+}
+
+export function camoufoxHeadless(opts = {}) {
+  const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
+  return bag.headless !== false;
+}
+
+export function camoufoxLaunchHeadless(opts = {}) {
+  const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
+  if (bag.headless === false) return false;
+  if (bag.headless === "virtual") return "virtual";
+  return true;
 }
 
 export function isHostBrowserSession(value) {
@@ -113,13 +186,14 @@ function applyPlaywrightTimeouts(target, timeoutMs) {
 }
 
 async function defaultLaunchFirefox(launchOpts, pwTimeout) {
+  if (useWslCamoufoxBackend()) return launchFirefoxViaWsl(launchOpts, pwTimeout);
   ensureCamoufoxInstallDir();
   const { launchOptions } = await import("camoufox-js");
   const { firefox } = await import("playwright-core");
   const { user_data_dir: _userDataDir, userDataDir: _userDataDirCamel, ...rest } = launchOpts;
   const profileDir = resolveCamoufoxProfileDir(launchOpts);
   fs.mkdirSync(profileDir, { recursive: true });
-  const fromOptions = await launchOptions(rest);
+  const fromOptions = await launchOptions({ ...rest, headless: camoufoxLaunchHeadless(rest) });
   const context = await firefox.launchPersistentContext(profileDir, {
     ...fromOptions,
     timeout: pwTimeout,
@@ -127,15 +201,96 @@ async function defaultLaunchFirefox(launchOpts, pwTimeout) {
   });
   const browser = context.browser();
   if (!browser) throw new Error("Camoufox persistent context has no browser.");
+  persistentContextByBrowser.set(browser, context);
   return browser;
 }
 
-function createBrowserHandle(session) {
+function waitForCamoufoxWs(child, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (error, endpoint) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdout?.off("data", onStdout);
+      if (error) reject(error);
+      else resolve(endpoint);
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(new Error(`WSL Camoufox launch timed out after ${timeoutMs}ms\n${stderr || stdout}`));
+    }, timeoutMs);
+    const onStdout = (chunk) => {
+      stdout += String(chunk);
+      const match = stdout.match(/^CAMOUFOX_WS=(\S+)/m);
+      if (match) finish(null, match[1]);
+    };
+    child.stdout?.on("data", onStdout);
+    child.stderr?.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on("error", (error) => finish(error));
+    child.on("exit", (code) => {
+      if (!/^CAMOUFOX_WS=/m.test(stdout)) {
+        finish(new Error(`WSL Camoufox exited ${code ?? "?"}: ${stderr || stdout}`));
+      }
+    });
+  });
+}
+
+async function launchFirefoxViaWsl(launchOpts, pwTimeout) {
+  const distro = camoufoxWslDistro();
+  const user = camoufoxWslUser();
+  const scriptWsl = windowsPathToWsl(fileURLToPath(new URL("./wsl-camoufox-server.mjs", import.meta.url)));
+  const explicit = launchOpts.user_data_dir ?? launchOpts.userDataDir;
+  const profileWsl =
+    explicit == null || String(explicit).trim() === ""
+      ? `/home/${user}/.cache/camoufox-profiles/main`
+      : path.isAbsolute(String(explicit).trim()) && /^[A-Za-z]:[\\/]/.test(String(explicit).trim())
+        ? windowsPathToWsl(String(explicit).trim())
+        : String(explicit).trim();
+  const headless = camoufoxHeadless(launchOpts) ? "1" : "0";
+  const extraEnv = wslCamoufoxEnvFromLaunchOpts(launchOpts);
+  const extraAssigns = Object.entries(extraEnv)
+    .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+    .join(" ");
+  const inner = `export DISPLAY="\${DISPLAY:-:0}"; CAMOUFOX_LAUNCH_TIMEOUT_MS=${Number(pwTimeout)} CAMOUFOX_HEADLESS=${headless}${extraAssigns ? ` ${extraAssigns}` : ""} node ${JSON.stringify(scriptWsl)} --profile ${JSON.stringify(profileWsl)}`;
+  const child = spawn("wsl.exe", ["-d", distro, "-u", user, "--", "bash", "-c", inner], {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  let endpoint;
+  try {
+    endpoint = await waitForCamoufoxWs(child, pwTimeout);
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
+  endpoint = endpoint.replace(/^ws:\/\/localhost/i, "ws://127.0.0.1").replace(/^ws:\/\/\[::1\]/i, "ws://127.0.0.1");
+  const { firefox } = await import("playwright-core");
+  try {
+    const browser = await firefox.connect(endpoint, { timeout: pwTimeout });
+    wslLaunchChildren.set(browser, child);
+    return browser;
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
+}
+
+function createBrowserHandle(session, mode) {
+  const id = allocateBrowserId();
+  const lease = { session, released: false };
+  leases.set(id, lease);
+  session.leaseIds.add(id);
   const handle = {
-    id: session.id,
+    id,
     engine: session.engine,
+    mode,
     get closed() {
-      return session.closed;
+      return lease.released || session.closed;
     },
     get browser() {
       return session.browser;
@@ -146,6 +301,9 @@ function createBrowserHandle(session) {
     get userDataDir() {
       return session.userDataDir;
     },
+    get headless() {
+      return session.headless;
+    },
     newPage() {
       return session.context.newPage();
     },
@@ -153,11 +311,54 @@ function createBrowserHandle(session) {
       return session.context.pages();
     },
     close() {
-      return closeHostBrowserSession(session.id);
+      return closeHostBrowserSession(id);
     },
   };
   browserHandles.add(handle);
   return handle;
+}
+
+function lookupLiveSession(profileDir) {
+  const existing = byUserDataDir.get(profileDir);
+  if (existing && !existing.closed) return existing;
+  if (existing) byUserDataDir.delete(profileDir);
+  return null;
+}
+
+function createBrowserSession({ engine, userDataDir, browser, context, headless }) {
+  const session = {
+    id: allocateBrowserId(),
+    engine,
+    userDataDir,
+    browser,
+    context,
+    headless: headless !== false,
+    closed: false,
+    leaseIds: new Set(),
+    async close() {
+      if (this.closed) return { id: this.id, closed: true };
+      this.closed = true;
+      sessions.delete(this.id);
+      if (byUserDataDir.get(this.userDataDir) === this) byUserDataDir.delete(this.userDataDir);
+      for (const leaseId of this.leaseIds) {
+        const lease = leases.get(leaseId);
+        if (lease) lease.released = true;
+        leases.delete(leaseId);
+      }
+      this.leaseIds.clear();
+      const wslChild = wslLaunchChildren.get(this.browser);
+      try {
+        await this.browser.close();
+      } catch {
+        // ignore
+      }
+      wslChild?.kill();
+      return { id: this.id, closed: true };
+    },
+  };
+  sessions.set(session.id, session);
+  byUserDataDir.set(userDataDir, session);
+  return session;
 }
 
 export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
@@ -169,48 +370,52 @@ export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
   const { engine: _engine, ...launchOpts } = bag;
   const pwTimeout = playwrightTimeoutForDeadline(timeoutMs);
   const profileDir = resolveCamoufoxProfileDir(launchOpts);
+  const headless = camoufoxHeadless(launchOpts);
+  const live = lookupLiveSession(profileDir);
+  if (live) {
+    if (live.headless !== headless) {
+      throw new Error(
+        `host.browser.launch headless ${headless} conflicts with live session headless ${live.headless} for ${JSON.stringify(profileDir)}. Close that browser or use a different userDataDir.`,
+      );
+    }
+    return createBrowserHandle(live, "shared");
+  }
+
   const launch = launchFirefoxImpl || defaultLaunchFirefox;
-  const browser = await launch(launchOpts, pwTimeout);
+  const browser = await launch({ ...launchOpts, headless: camoufoxLaunchHeadless(launchOpts) }, pwTimeout);
   let context;
   try {
     const existing = typeof browser.contexts === "function" ? browser.contexts() : [];
-    context = existing[0] ?? (await browser.newContext({ viewport: null }));
+    context = persistentContextByBrowser.get(browser) ?? existing[0];
+    if (!context) {
+      context = await browser.newContext({ viewport: null });
+    }
     applyPlaywrightTimeouts(context, pwTimeout);
+    installTurnstileGuard(context, { headless });
   } catch (error) {
     await browser.close?.().catch(() => {});
     throw error;
   }
-  const session = {
-    id: allocateBrowserId(),
-    engine,
-    userDataDir: profileDir,
-    browser,
-    context,
-    closed: false,
-    async close() {
-      if (this.closed) return { id: this.id, closed: true };
-      this.closed = true;
-      sessions.delete(this.id);
-      try {
-        await this.browser.close();
-      } catch {
-        // ignore
-      }
-      return { id: this.id, closed: true };
-    },
-  };
-  sessions.set(session.id, session);
-  return createBrowserHandle(session);
+  const session = createBrowserSession({ engine, userDataDir: profileDir, browser, context, headless });
+  return createBrowserHandle(session, "persistent");
 }
 
 export async function closeHostBrowserSession(id) {
-  const session = sessions.get(String(id));
-  if (!session) return { id: String(id), closed: true };
-  return session.close();
+  const key = String(id);
+  const lease = leases.get(key);
+  if (!lease) return { id: key, closed: true };
+  if (lease.released) return { id: key, closed: true };
+  lease.released = true;
+  leases.delete(key);
+  lease.session.leaseIds.delete(key);
+  if (lease.session.leaseIds.size === 0) await lease.session.close();
+  return { id: key, closed: true };
 }
 
 export async function closeAllHostBrowserSessions() {
   const open = [...sessions.values()];
-  sessions.clear();
   await Promise.all(open.map((session) => session.close().catch(() => {})));
+  sessions.clear();
+  byUserDataDir.clear();
+  leases.clear();
 }

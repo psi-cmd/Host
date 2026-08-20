@@ -10,7 +10,11 @@ import {
   playwrightJsonStub,
   playwrightTimeoutForDeadline,
   resolveCamoufoxProfileDir,
+  camoufoxHeadless,
+  useWslCamoufoxBackend,
   setHostBrowserLaunchForTest,
+  windowsPathToWsl,
+  wslCamoufoxEnvFromLaunchOpts,
 } from "./browser.mjs";
 import { freezeJsonValue } from "./observe.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
@@ -94,6 +98,64 @@ test("resolveCamoufoxProfileDir defaults to the fixed main profile", () => {
   assert.equal(resolveCamoufoxProfileDir({ user_data_dir: custom }), path.resolve(custom));
 });
 
+test("camoufoxHeadless defaults true unless headless is false", () => {
+  assert.equal(camoufoxHeadless(), true);
+  assert.equal(camoufoxHeadless({}), true);
+  assert.equal(camoufoxHeadless({ headless: true }), true);
+  assert.equal(camoufoxHeadless({ headless: "virtual" }), true);
+  assert.equal(camoufoxHeadless({ headless: false }), false);
+});
+
+test("useWslCamoufoxBackend is opt-in; Windows defaults to native", () => {
+  if (process.platform !== "win32") {
+    assert.equal(useWslCamoufoxBackend(), false);
+    return;
+  }
+  const prev = process.env.CAMOUFOX_BACKEND;
+  try {
+    delete process.env.CAMOUFOX_BACKEND;
+    assert.equal(useWslCamoufoxBackend(), false);
+    process.env.CAMOUFOX_BACKEND = "windows";
+    assert.equal(useWslCamoufoxBackend(), false);
+    process.env.CAMOUFOX_BACKEND = "wsl";
+    assert.equal(useWslCamoufoxBackend(), true);
+    process.env.CAMOUFOX_BACKEND = "linux";
+    assert.equal(useWslCamoufoxBackend(), true);
+  } finally {
+    if (prev === undefined) delete process.env.CAMOUFOX_BACKEND;
+    else process.env.CAMOUFOX_BACKEND = prev;
+  }
+});
+
+test("wslCamoufoxEnvFromLaunchOpts forwards coop, addon, and eval flags", () => {
+  assert.deepEqual(wslCamoufoxEnvFromLaunchOpts({}), {});
+  const addon = "C:/Users/me/.cache/host-elevated/doi-article/playwright-captcha-addon";
+  assert.deepEqual(
+    wslCamoufoxEnvFromLaunchOpts({
+      disable_coop: true,
+      mainWorldEval: true,
+      humanize: true,
+      addons: [addon],
+    }),
+    {
+      CAMOUFOX_DISABLE_COOP: "1",
+      CAMOUFOX_MAIN_WORLD_EVAL: "1",
+      CAMOUFOX_HUMANIZE: "1",
+      CAMOUFOX_ADDONS: JSON.stringify([windowsPathToWsl(addon)]),
+    },
+  );
+});
+
+test("wslCamoufoxEnvFromLaunchOpts forwards os, locale, and fingerprint", () => {
+  assert.equal(wslCamoufoxEnvFromLaunchOpts({ os: "windows" }).CAMOUFOX_OS, "windows");
+  assert.equal(wslCamoufoxEnvFromLaunchOpts({ os: ["windows", "macos"] }).CAMOUFOX_OS, JSON.stringify(["windows", "macos"]));
+  assert.equal(wslCamoufoxEnvFromLaunchOpts({ locale: "en-US" }).CAMOUFOX_LOCALE, "en-US");
+  assert.equal(
+    wslCamoufoxEnvFromLaunchOpts({ fingerprint: { navigator: { userAgent: "Mozilla/5.0" } } }).CAMOUFOX_FINGERPRINT,
+    JSON.stringify({ navigator: { userAgent: "Mozilla/5.0" } }),
+  );
+});
+
 test("playwrightJsonStub and freezeJsonValue do not dump a Page graph", () => {
   const page = new Page("https://example.com/");
   assert.deepEqual(playwrightJsonStub(page), { type: "playwright.Page", url: "https://example.com/" });
@@ -114,6 +176,7 @@ return {
   id: host.ns.web.id,
   engine: host.ns.web.engine,
   userDataDir: host.ns.web.userDataDir,
+  headless: host.ns.web.headless,
   timeout: host.ns.web.context.defaultTimeout,
   navTimeout: host.ns.web.context.defaultNavigationTimeout,
 };
@@ -121,6 +184,7 @@ return {
   assert.match(hung.value.id, /^b[0-9a-f]{8}$/);
   assert.equal(hung.value.engine, "camoufox");
   assert.equal(hung.value.userDataDir, DEFAULT_CAMOUFOX_PROFILE_DIR);
+  assert.equal(hung.value.headless, true);
   assert.equal(hung.value.timeout, 22_000);
   assert.equal(hung.value.navTimeout, 22_000);
   assert.equal(hostBrowserSessionCount(), 1);
@@ -163,6 +227,111 @@ return { id: host.ns.web.id };
   assert.equal(hostBrowserSessionCount(), 1);
   await runHostEdit("return await host.close();", { id: first.id });
   assert.equal(hostBrowserSessionCount(), 0);
+});
+
+test("unhung launch with no other lease is closed when the apply returns", async () => {
+  setHostBrowserLaunchForTest(mockLaunch);
+  const result = await runHostEdit(`
+const web = await host.browser.launch({ engine: "camoufox" });
+return { id: web.id, mode: web.mode };
+`);
+  assert.match(result.value.id, /^b[0-9a-f]{8}$/);
+  assert.equal(result.value.mode, "persistent");
+  assert.equal(hostBrowserSessionCount(), 0);
+});
+
+test("two flows reuse one Camoufox; host.close of one keeps the other", async () => {
+  let launches = 0;
+  setHostBrowserLaunchForTest((opts, pwTimeout) => {
+    launches += 1;
+    return mockLaunch(opts, pwTimeout);
+  });
+  const first = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+const page = await host.ns.web.newPage();
+await page.goto("about:blank");
+return { id: host.ns.web.id, mode: host.ns.web.mode };
+`);
+  assert.equal(first.value.mode, "persistent");
+  assert.equal(hostBrowserSessionCount(), 1);
+  assert.equal(launches, 1);
+
+  const second = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+return {
+  id: host.ns.web.id,
+  mode: host.ns.web.mode,
+  pages: host.ns.web.pages().map((page) => page.url()),
+};
+`);
+  assert.equal(second.value.mode, "shared");
+  assert.notEqual(second.value.id, first.value.id);
+  assert.deepEqual(second.value.pages, ["about:blank"]);
+  assert.equal(hostBrowserSessionCount(), 1);
+  assert.equal(launches, 1);
+
+  await runHostEdit("return await host.close();", { id: first.id });
+  assert.equal(hostBrowserSessionCount(), 1);
+  const after = await runHostEdit(
+    `
+const page = await host.ns.web.newPage();
+await page.goto("about:second");
+return { closed: host.ns.web.closed, urls: host.ns.web.pages().map((page) => page.url()) };
+`,
+    { id: second.id },
+  );
+  assert.equal(after.value.closed, false);
+  assert.equal(after.value.urls.includes("about:second"), true);
+
+  await runHostEdit("return await host.close();", { id: second.id });
+  assert.equal(hostBrowserSessionCount(), 0);
+});
+
+test("shared launch rejects opposite headless on the same profile", async () => {
+  setHostBrowserLaunchForTest(mockLaunch);
+  const first = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+return { headless: host.ns.web.headless, mode: host.ns.web.mode };
+`);
+  assert.equal(first.value.headless, true);
+  await assert.rejects(
+    () =>
+      runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox", headless: false });
+return host.ns.web.headless;
+`),
+    /headless false conflicts with live session headless true/,
+  );
+  const headed = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox", headless: false, user_data_dir: ${JSON.stringify(path.join(os.tmpdir(), "camoufox-headed"))} });
+return { headless: host.ns.web.headless, mode: host.ns.web.mode };
+`);
+  assert.equal(headed.value.headless, false);
+  assert.equal(headed.value.mode, "persistent");
+});
+
+test("distinct user_data_dir values get separate sessions", async () => {
+  let launches = 0;
+  setHostBrowserLaunchForTest((opts, pwTimeout) => {
+    launches += 1;
+    return mockLaunch(opts, pwTimeout);
+  });
+  const dirA = path.join(os.tmpdir(), "camoufox-reuse-a");
+  const dirB = path.join(os.tmpdir(), "camoufox-reuse-b");
+  const first = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox", user_data_dir: ${JSON.stringify(dirA)} });
+return { mode: host.ns.web.mode, dir: host.ns.web.userDataDir };
+`);
+  const second = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox", user_data_dir: ${JSON.stringify(dirB)} });
+return { mode: host.ns.web.mode, dir: host.ns.web.userDataDir };
+`);
+  assert.equal(first.value.mode, "persistent");
+  assert.equal(second.value.mode, "persistent");
+  assert.equal(first.value.dir, path.resolve(dirA));
+  assert.equal(second.value.dir, path.resolve(dirB));
+  assert.equal(hostBrowserSessionCount(), 2);
+  assert.equal(launches, 2);
 });
 
 test("host.browser.launch rejects unknown engines", async () => {

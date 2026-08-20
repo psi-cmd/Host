@@ -16,6 +16,7 @@ import {
   isHostBrowserSession,
   launchHostBrowser,
 } from "./browser.mjs";
+import { turnstileApplyGate } from "./turnstile.mjs";
 import {
   attachHostCdp,
   closeAllHostCdpSessions,
@@ -27,6 +28,14 @@ import {
 import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForKind } from "./fs.mjs";
 import { decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
+import {
+  listElevatedCapabilities,
+  loadElevatedCapability,
+  readElevatedDoc,
+  readElevatedSource,
+  registerElevatedCapability,
+  removeElevatedCapability,
+} from "./elevated.mjs";
 
 export const HOST_KIND = IS_WINDOWS_SHELL_BACKEND ? "windows" : "wsl";
 export const HOST_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "Windows" : WSL_DISTRO;
@@ -689,7 +698,7 @@ export function createHostApi(
   if (!flowId) throw new HostEditError("flow id is required");
   if (!applyGate.observations) applyGate.observations = [];
   const fsFor = () => hostFs(flowId);
-  return {
+  const hostApi = {
     id: flowId,
     kind: HOST_KIND,
     distro: HOST_DISTRO,
@@ -778,6 +787,70 @@ export function createHostApi(
         return handle;
       },
     },
+    elevated: {
+      list() {
+        if (!applyGate.active) {
+          throw new HostEditError("host.elevated.list is only valid during this apply", flowId);
+        }
+        return listElevatedCapabilities();
+      },
+      doc(name) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.elevated.doc is only valid during this apply", flowId);
+        }
+        try {
+          return readElevatedDoc(name);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      source(name) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.elevated.source is only valid during this apply", flowId);
+        }
+        try {
+          return readElevatedSource(name);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      register(input) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.elevated.register is only valid during this apply", flowId);
+        }
+        if (!applyGate.sandbox) {
+          throw new HostEditError("host.elevated.register requires the apply sandbox", flowId);
+        }
+        try {
+          return registerElevatedCapability(input, applyGate.sandbox);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      async load(name, opts) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.elevated.load is only valid during this apply", flowId);
+        }
+        if (!applyGate.sandbox) {
+          throw new HostEditError("host.elevated.load requires the apply sandbox", flowId);
+        }
+        try {
+          return await loadElevatedCapability(name, hostApi, opts, applyGate.sandbox);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      remove(name) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.elevated.remove is only valid during this apply", flowId);
+        }
+        try {
+          return removeElevatedCapability(name);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+    },
     async run(line, opts = {}) {
       return runOneShot(line, withWorkspaceCwd(flowId, opts));
     },
@@ -788,6 +861,7 @@ export function createHostApi(
       return [...sessions.values()].filter((session) => !session.closed).map((session) => session.info());
     },
   };
+  return hostApi;
 }
 
 function freezeResult(value) {
@@ -809,23 +883,85 @@ export async function closeAllHostSessions(reason = "runtime shutdown") {
   await closeAllHostBrowserSessions();
 }
 
-async function runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId) {
+function createDeadlineControl(deadlineMs, sessionId) {
+  let remaining = deadlineMs;
+  let timer = null;
+  let rejectExpired = null;
+  let pauseCount = 0;
+  let sliceStarted = Date.now();
+  let settled = false;
+  const expired = new Promise((_, reject) => {
+    rejectExpired = reject;
+  });
+  function fail() {
+    if (settled) return;
+    settled = true;
+    rejectExpired(new HostEditError(`host apply deadline exceeded after ${deadlineMs}ms`, sessionId));
+  }
+  function clearTimer() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+  function arm() {
+    clearTimer();
+    if (pauseCount > 0 || settled) return;
+    remaining = Math.max(0, remaining);
+    if (remaining === 0) {
+      fail();
+      return;
+    }
+    sliceStarted = Date.now();
+    timer = setTimeout(fail, remaining);
+  }
+  function pause() {
+    if (settled) return;
+    if (pauseCount === 0 && timer) {
+      remaining -= Date.now() - sliceStarted;
+      remaining = Math.max(0, remaining);
+      clearTimer();
+    }
+    pauseCount += 1;
+  }
+  function resume() {
+    if (settled) return;
+    if (pauseCount === 0) return;
+    pauseCount -= 1;
+    if (pauseCount === 0) arm();
+  }
+  arm();
+  return {
+    expired,
+    pause,
+    resume,
+    dispose() {
+      settled = true;
+      clearTimer();
+    },
+  };
+}
+
+async function runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId, applyGate) {
   const sandbox = { host, console: consoleProxy };
   vm.createContext(sandbox, { name: `host-js:${sessionId}` });
-  const pending = vm.runInContext(`(async () => {\n${source}\n})()`, sandbox);
-  let timer;
+  const deadline = createDeadlineControl(deadlineMs, sessionId);
+  const gateStore = {
+    pauseDeadline: () => deadline.pause(),
+    resumeDeadline: () => deadline.resume(),
+  };
+  if (applyGate) {
+    applyGate.sandbox = sandbox;
+    applyGate.pauseDeadline = gateStore.pauseDeadline;
+    applyGate.resumeDeadline = gateStore.resumeDeadline;
+  }
   try {
-    return await Promise.race([
-      pending,
-      new Promise((_, reject) => {
-        timer = setTimeout(
-          () => reject(new HostEditError(`host apply deadline exceeded after ${deadlineMs}ms`, sessionId)),
-          deadlineMs,
-        );
-      }),
-    ]);
+    return await turnstileApplyGate.run(gateStore, () => {
+      const pending = vm.runInContext(`(async () => {\n${source}\n})()`, sandbox);
+      return Promise.race([pending, deadline.expired]);
+    });
   } finally {
-    clearTimeout(timer);
+    deadline.dispose();
   }
 }
 
@@ -889,7 +1025,7 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
 
   let value;
   try {
-    value = await runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId);
+    value = await runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId, applyGate);
   } catch (error) {
     failWithSession(sessionId, error);
   } finally {

@@ -137,9 +137,9 @@ return { tabs, href: href.result?.value, unread: host.ns.page.readEvents() };
 
 ## Browser (Camoufox / Playwright)
 
-`host.browser.launch({ engine: "camoufox" })` starts an in-process Camoufox (Firefox) via Playwright **persistent profile**. Default dir is `%USERPROFILE%\.cache\camoufox-profiles\main` (`CAMOUFOX_USER_DATA_DIR` or `user_data_dir` overrides). Cookies and logins survive `browser.close()` / MCP restart. Only one process may use that profile at a time.
+`host.browser.launch({ engine: "camoufox" })` starts Camoufox (Firefox) via Playwright **persistent profile**, **headless by default**. Pass `headless: false` only when the operator asked for a visible window. Headless is process-wide: a live session for that `userDataDir` is all headed or all headless; a second `launch` with the opposite value throws (close it or use another dir). On Windows the default backend is native `%USERPROFILE%\.cache\camoufox\camoufox.exe` (profile `%USERPROFILE%\.cache\camoufox-profiles\main`). `CAMOUFOX_BACKEND=wsl` uses the WSL Linux binary under `~/.cache/camoufox/browsers/official/…` (profile `~/.cache/camoufox-profiles/main`). Cookies and logins survive `browser.close()` / MCP restart for that profile. In this Host process, a second `launch` of the same `userDataDir` **reuses** the live browser (`mode: "shared"`) instead of starting another; a new process is `mode: "persistent"`. Another OS process using that directory still fails.
 
-Hang the **session** on `host.ns` or the browser is closed when this apply returns. Hanging only a `Page` (`host.ns.paper = page`) does **not** keep the process; hang `host.ns.web` (the session). There is no `host.browser.click()` — use native Playwright `Page` / `Locator`.
+Hang **this flow's lease handle** on `host.ns` or only that lease is dropped when this apply returns (the process stays if another flow still holds a lease). `handle.close()` / `host.close()` drop this flow's lease; the last lease closes the browser. Hanging only a `Page` (`host.ns.paper = page`) does **not** keep the lease; hang `host.ns.web` (the handle). Shared sessions see the same tabs. There is no `host.browser.click()` — use native Playwright `Page` / `Locator`.
 
 ```javascript
 host.ns.web = await host.browser.launch({ engine: "camoufox" });
@@ -204,6 +204,27 @@ return { text };
 ```
 
 Both forms are valid; the second is useful only when the repeated structure is worth keeping.
+
+`host.elevated` is a later, **user-requested** library of factories (`create : Host → Capability`), not a serialization of a live `host.ns` closure. Examples in this skill are not a procedure; **`host.elevated.list()`** is the discovery surface (name + summary only). After the user asks to elevate, this flow may `register` factory source; another flow `list`s / `doc`s, then `load`s `create({ host })` in **that** apply and hangs the return value itself. `host.close()` does not remove library entries.
+
+`doc(name)` is the semantic interface (no source). `source(name)` is the maintainer interface: factory text you can pass back to `register`. Do not call `source` while browsing `list`, and do not `return` the source from an apply unless this apply is revising it.
+
+```javascript
+// After the user asked to elevate: rewrite as a factory, then register.
+host.elevated.register({
+  name: "lab",
+  summary: "search a site this operator already uses",
+  doc: "Guarantees: { search(question) }. Does not keep a live page across host.close().",
+  source: `async ({ host }) => ({
+    search: async (question) => ({ question }),
+  })`,
+});
+
+// A later flow (possibly a new id): list is how you find it.
+const found = host.elevated.list();
+host.ns.lab = await host.elevated.load("lab");
+return await host.ns.lab.search("b");
+```
 
 ## Each apply is new JS
 
