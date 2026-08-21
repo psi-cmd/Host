@@ -1,10 +1,39 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { register } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import vm from "node:vm";
+import { pathToFileURL } from "node:url";
 
 export const DEFAULT_HOST_ELEVATED_DIR = path.join(os.homedir(), ".cache", "host-elevated");
+export const ELEVATED_CATALOG_TOKEN = "{{elevated_catalog}}";
+export const MAX_USAGE_LINE_CHARS = 240;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+let factoryHookRegistered = false;
+
+export function npmGlobalRoot() {
+  try {
+    return execFileSync("npm", ["root", "-g"], {
+      encoding: "utf8",
+      windowsHide: true,
+      shell: true,
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
+export function ensureFactoryModuleHook() {
+  if (factoryHookRegistered) return;
+  factoryHookRegistered = true;
+  const globalRoot = npmGlobalRoot();
+  register(new URL("./factory-resolve-hook.mjs", import.meta.url), import.meta.url, {
+    data: { globalRoot },
+  });
+}
+
+ensureFactoryModuleHook();
 
 export function elevatedLibraryDir() {
   const raw = process.env.HOST_ELEVATED_DIR;
@@ -56,19 +85,48 @@ function normalizeRequires(requires) {
   });
 }
 
+export function normalizeUsageLine(value) {
+  const text = String(value ?? "").trim();
+  if (!text) throw new Error("elevated usageLine must be a non-empty string.");
+  if (/[\r\n]/.test(text)) throw new Error("elevated usageLine must be a single line.");
+  if (text.length > MAX_USAGE_LINE_CHARS) {
+    throw new Error(`elevated usageLine exceeds ${MAX_USAGE_LINE_CHARS} characters.`);
+  }
+  return text;
+}
+
+export function renderElevatedCatalog(items = []) {
+  const lines = [];
+  for (const item of items) {
+    const name = String(item?.name || "").trim();
+    const usageLine = String(item?.usageLine || "").trim();
+    if (!name || !usageLine) continue;
+    lines.push(`- \`${name}\` — ${usageLine}`);
+  }
+  return lines.length > 0 ? lines.join("\n") : "*(none)*";
+}
+
+export function applyElevatedCatalogToSkill(skillText, items = listElevatedCapabilities()) {
+  const text = String(skillText ?? "");
+  if (!text.includes(ELEVATED_CATALOG_TOKEN)) return text;
+  return text.split(ELEVATED_CATALOG_TOKEN).join(renderElevatedCatalog(items));
+}
+
 export function storedSourceToRegisterable(source) {
   const text = String(source ?? "").trim();
   if (!text) throw new Error("elevated source must be a non-empty function expression.");
   return text.replace(/^export\s+default\s+/, "").trim();
 }
 
-export function sourceToExpression(source) {
-  return `(${storedSourceToRegisterable(source)})`;
+function factoryModuleHref(file) {
+  const resolved = path.resolve(file);
+  const stat = fs.statSync(resolved);
+  return `${pathToFileURL(resolved).href}?v=${stat.mtimeMs}-${stat.size}`;
 }
 
-export function compileElevatedFactory(source, sandbox) {
-  const expr = sourceToExpression(source);
-  const factory = vm.runInContext(expr, sandbox);
+export async function importElevatedFactory(file) {
+  const mod = await import(factoryModuleHref(file));
+  const factory = mod?.default;
   if (typeof factory !== "function") {
     throw new Error("elevated source must evaluate to a function.");
   }
@@ -83,7 +141,11 @@ export function listElevatedCapabilities() {
   for (const name of names.sort()) {
     try {
       const meta = readMeta(name);
-      out.push({ name: meta.name || name, summary: String(meta.summary || "") });
+      out.push({
+        name: meta.name || name,
+        summary: String(meta.summary || ""),
+        usageLine: String(meta.usageLine || "").trim(),
+      });
     } catch {
       // skip corrupt entries
     }
@@ -95,7 +157,12 @@ export function readElevatedDoc(name) {
   const key = normalizeElevatedName(name);
   const meta = readMeta(key);
   const doc = fs.existsSync(docPath(key)) ? fs.readFileSync(docPath(key), "utf8") : "";
-  const payload = { name: meta.name || key, summary: String(meta.summary || ""), doc };
+  const payload = {
+    name: meta.name || key,
+    summary: String(meta.summary || ""),
+    usageLine: String(meta.usageLine || "").trim(),
+    doc,
+  };
   if (Array.isArray(meta.requires) && meta.requires.length > 0) payload.requires = meta.requires;
   return payload;
 }
@@ -110,28 +177,42 @@ export function readElevatedSource(name) {
   return { name: meta.name || key, source: storedSourceToRegisterable(fs.readFileSync(file, "utf8")) };
 }
 
-export function registerElevatedCapability(input = {}, sandbox) {
+export async function registerElevatedCapability(input = {}) {
   const bag = input && typeof input === "object" && !Array.isArray(input) ? input : {};
   const name = normalizeElevatedName(bag.name);
   const summary = String(bag.summary ?? "").trim();
   if (!summary) throw new Error("elevated summary must be a non-empty string.");
+  const usageLine = normalizeUsageLine(bag.usageLine);
   const doc = String(bag.doc ?? "");
   const source = String(bag.source ?? "").trim();
-  compileElevatedFactory(source, sandbox);
+  if (!source) throw new Error("elevated source must be a non-empty function expression.");
   const requires = normalizeRequires(bag.requires);
   const dir = itemDir(name);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(metaPath(name), `${JSON.stringify({ name, summary, requires }, null, 2)}\n`);
-  fs.writeFileSync(docPath(name), doc.endsWith("\n") || doc === "" ? doc : `${doc}\n`);
   const body = source.startsWith("export default") ? source : `export default ${source}`;
-  fs.writeFileSync(sourcePath(name), body.endsWith("\n") ? body : `${body}\n`);
-  return { name, summary };
+  const text = body.endsWith("\n") ? body : `${body}\n`;
+  const tmp = path.join(dir, `.create.${process.pid}.${Date.now()}.mjs`);
+  fs.writeFileSync(tmp, text);
+  try {
+    await importElevatedFactory(tmp);
+  } catch (error) {
+    fs.rmSync(tmp, { force: true });
+    throw error;
+  }
+  fs.writeFileSync(sourcePath(name), text);
+  fs.rmSync(tmp, { force: true });
+  fs.writeFileSync(metaPath(name), `${JSON.stringify({ name, summary, usageLine, requires }, null, 2)}\n`);
+  fs.writeFileSync(docPath(name), doc.endsWith("\n") || doc === "" ? doc : `${doc}\n`);
+  return { name, summary, usageLine };
 }
 
-export async function loadElevatedCapability(name, host, opts, sandbox) {
+export async function loadElevatedCapability(name, host, opts) {
   const key = normalizeElevatedName(name);
-  const source = fs.readFileSync(sourcePath(key), "utf8");
-  const factory = compileElevatedFactory(source, sandbox);
+  const file = sourcePath(key);
+  if (!fs.existsSync(file)) {
+    throw new Error(`elevated capability ${JSON.stringify(key)} is not registered.`);
+  }
+  const factory = await importElevatedFactory(file);
   return factory({ host }, opts);
 }
 

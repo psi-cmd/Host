@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated.mjs";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
 import { logHostApply } from "./apply-log.mjs";
 import { closeAllHostSessions, hostEditToMcpResult, MAX_EDIT_TIMEOUT_MS, runHostEdit } from "./runtime.mjs";
@@ -69,7 +70,12 @@ export function createJsShellMcpServer() {
       },
     },
     async () => ({
-      content: [{ type: "text", text: fs.readFileSync(HOST_SKILL_PATH, "utf8") }],
+      content: [
+        {
+          type: "text",
+          text: applyElevatedCatalogToSkill(fs.readFileSync(HOST_SKILL_PATH, "utf8"), listElevatedCapabilities()),
+        },
+      ],
     }),
   );
   server.registerTool(

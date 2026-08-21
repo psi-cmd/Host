@@ -205,23 +205,34 @@ return { text };
 
 Both forms are valid; the second is useful only when the repeated structure is worth keeping.
 
-`host.elevated` is a later, **user-requested** library of factories (`create : Host → Capability`), not a serialization of a live `host.ns` closure. Examples in this skill are not a procedure; **`host.elevated.list()`** is the discovery surface (name + summary only). After the user asks to elevate, this flow may `register` factory source; another flow `list`s / `doc`s, then `load`s `create({ host })` in **that** apply and hangs the return value itself. `host.close()` does not remove library entries.
+`host.elevated` is an operator-requested library of Node factories (`create : Host → Capability`), not a serialization of a live `host.ns` closure and not the apply sandbox. Apply stays `{ host, console }` (no `fetch` / `fs` / `setTimeout`). `load` compiles `create.mjs` as a Host-process ESM module: `fetch`, `import` of `npm -g` packages, and `process.env` (including `secrets.env`) are available there. Bare imports resolve against Host `node.exe`'s `npm root -g` — install `sharp`, `mediabunny`, and `@mediabunny/server` on that Node, not WSL. `host` is still this apply's object (`attach` / `launch` / `load` stay apply-gated). **Prefer a matching line below over `host.browser.launch` / `host.cdp` / scraping.** `load` in this apply and hang the return on `host.ns`. `host.close()` does not remove library entries.
 
-`doc(name)` is the semantic interface (no source). `source(name)` is the maintainer interface: factory text you can pass back to `register`. Do not call `source` while browsing `list`, and do not `return` the source from an apply unless this apply is revising it.
+### Available
+
+{{elevated_catalog}}
+
+`list()` returns `{ name, summary, usageLine }`. `doc(name)` is the semantic interface (those fields plus `doc`; no source). `source(name)` is the maintainer interface: factory text you can pass back to `register`. Do not call `source` while browsing `list`, and do not `return` the source from an apply unless this apply is revising it.
+
+After the user asked for a library entry: write a factory, then `await register`. Match an existing capability's field roles — `list()` plus `doc(name)` on **one** peer. Copy the contract, not the implementation. Do not `return` that peer's `doc` or `source`. `usageLine` values are already in **Available** above. A debug factory may use only `host`; a fuller factory may `fetch` / `import` global packages. Both `load` in the same Node factory runtime.
+
+- `summary` — when to reach for it (no call, no substrate)
+- `usageLine` — the one happy-path call; anything else says `doc()`
+- `doc` — full methods, returns, apply/lifetime boundaries
+- `source` — `async ({ host }, opts) => …` only
 
 ```javascript
-// After the user asked to elevate: rewrite as a factory, then register.
-host.elevated.register({
+// After the user asked for a library entry: rewrite as a factory, then register.
+await host.elevated.register({
   name: "lab",
   summary: "search a site this operator already uses",
+  usageLine: "load then search(question) → {hits}; ranking stays with you.",
   doc: "Guarantees: { search(question) }. Does not keep a live page across host.close().",
   source: `async ({ host }) => ({
     search: async (question) => ({ question }),
   })`,
 });
 
-// A later flow (possibly a new id): list is how you find it.
-const found = host.elevated.list();
+// A later flow (possibly a new id): load is how you use it.
 host.ns.lab = await host.elevated.load("lab");
 return await host.ns.lab.search("b");
 ```

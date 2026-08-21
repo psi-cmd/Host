@@ -814,15 +814,12 @@ export function createHostApi(
           throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
         }
       },
-      register(input) {
+      async register(input) {
         if (!applyGate.active) {
           throw new HostEditError("host.elevated.register is only valid during this apply", flowId);
         }
-        if (!applyGate.sandbox) {
-          throw new HostEditError("host.elevated.register requires the apply sandbox", flowId);
-        }
         try {
-          return registerElevatedCapability(input, applyGate.sandbox);
+          return await registerElevatedCapability(input);
         } catch (error) {
           throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
         }
@@ -831,11 +828,8 @@ export function createHostApi(
         if (!applyGate.active) {
           throw new HostEditError("host.elevated.load is only valid during this apply", flowId);
         }
-        if (!applyGate.sandbox) {
-          throw new HostEditError("host.elevated.load requires the apply sandbox", flowId);
-        }
         try {
-          return await loadElevatedCapability(name, hostApi, opts, applyGate.sandbox);
+          return await loadElevatedCapability(name, hostApi, opts);
         } catch (error) {
           throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
         }

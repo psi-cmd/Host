@@ -1,5 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { ARTICLE_CONTENT_SCOPE, ARTICLE_PDF_SCOPE } from "zotero-pdf-downloader";
+import { loadLocalSecrets } from "./load-secrets.mjs";
+
+loadLocalSecrets();
 
 export { ARTICLE_CONTENT_SCOPE, ARTICLE_PDF_SCOPE };
 
@@ -91,8 +94,7 @@ export function normalizeScopeList(scopes, { knownOnly = true } = {}) {
   return [...new Set(filteredScopes)];
 }
 
-export const DEFAULT_AUTH_PASSCODE = "ctapp-2026-05-private-passcode-8f43c4b7348d4f1db6323b2a6d68d63a";
-export const AUTH_PASSCODE = process.env.MCP_AUTH_PASSCODE ?? DEFAULT_AUTH_PASSCODE;
+export const AUTH_PASSCODE = process.env.MCP_AUTH_PASSCODE ?? "";
 export const AUTH_COOKIE_NAME = "mcp_oauth_ok";
 export const AUTH_COOKIE_TTL_MS = 10 * 60 * 1000;
 export const NON_EXPIRING_TOKEN_EXPIRES_AT = 253402300799;

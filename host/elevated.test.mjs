@@ -3,6 +3,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import {
+  applyElevatedCatalogToSkill,
+  ELEVATED_CATALOG_TOKEN,
+  MAX_USAGE_LINE_CHARS,
+  normalizeUsageLine,
+  renderElevatedCatalog,
+} from "./elevated.mjs";
 import { closeAllHostSessions, HostEditError, runHostEdit } from "./runtime.mjs";
 
 const SEARCH_FACTORY = `async ({ host }) => {
@@ -24,6 +31,8 @@ const PAGE_FACTORY = `async ({ host }) => {
   return { search: async (question) => ({ question, url }) };
 }`;
 
+const USAGE_LINE = "load then search(question) → {question, label}.";
+
 let libraryDir = "";
 let previousLibraryDir;
 
@@ -41,12 +50,48 @@ test.afterEach(async () => {
   else process.env.HOST_ELEVATED_DIR = previousLibraryDir;
 });
 
-test("register lists summary only, doc omits source, load search uses the question", async () => {
+test("usageLine must be a single non-empty line", () => {
+  assert.equal(normalizeUsageLine("  load then search(q).  "), "load then search(q).");
+  assert.throws(() => normalizeUsageLine(""), /usageLine must be a non-empty string/);
+  assert.throws(() => normalizeUsageLine("a\nb"), /single line/);
+  assert.throws(() => normalizeUsageLine("x".repeat(MAX_USAGE_LINE_CHARS + 1)), /exceeds/);
+});
+
+test("renderElevatedCatalog skips entries without usageLine", () => {
+  assert.equal(renderElevatedCatalog([]), "*(none)*");
+  assert.equal(
+    renderElevatedCatalog([
+      { name: "lab", summary: "x", usageLine: "load then search(q)." },
+      { name: "old", summary: "y", usageLine: "" },
+    ]),
+    "- `lab` — load then search(q).",
+  );
+});
+
+test("applyElevatedCatalogToSkill replaces the skill token", () => {
+  const skill = `intro\n${ELEVATED_CATALOG_TOKEN}\noutro`;
+  const text = applyElevatedCatalogToSkill(skill, [{ name: "lab", usageLine: "load then search(q)." }]);
+  assert.equal(text, "intro\n- `lab` — load then search(q).\noutro");
+  assert.equal(applyElevatedCatalogToSkill("no token", [{ name: "lab", usageLine: "x" }]), "no token");
+});
+
+test("host-console skill has the elevated catalog token", () => {
+  const skill = fs.readFileSync(new URL("../data/skills/host-console.md", import.meta.url), "utf8");
+  assert.equal(skill.includes(ELEVATED_CATALOG_TOKEN), true);
+  assert.match(skill, /### Available/);
+  assert.match(skill, /Match an existing capability's field roles/);
+  assert.match(skill, /await host\.elevated\.register/);
+  assert.match(skill, /Host-process ESM module/);
+  assert.match(skill, /npm root -g/);
+});
+
+test("register lists summary and usageLine; doc omits source", async () => {
   const result = await runHostEdit(`
 host.ns.lab = { marker: 1 };
-host.elevated.register({
+await host.elevated.register({
   name: "lab",
   summary: "query a prepared lab",
+  usageLine: ${JSON.stringify(USAGE_LINE)},
   doc: "Guarantees search(question). Does not keep a browser.",
   source: ${JSON.stringify(SEARCH_FACTORY)},
 });
@@ -66,11 +111,15 @@ return {
 };
 `);
   assert.equal(result.value.marker, 1);
-  assert.deepEqual(result.value.listed, [{ name: "lab", summary: "query a prepared lab" }]);
-  assert.deepEqual(result.value.listedKeys, ["name", "summary"]);
+  assert.deepEqual(result.value.listed, [
+    { name: "lab", summary: "query a prepared lab", usageLine: USAGE_LINE },
+  ]);
+  assert.deepEqual(result.value.listedKeys, ["name", "summary", "usageLine"]);
+  assert.deepEqual(result.value.docKeys, ["doc", "name", "summary", "usageLine"]);
   assert.equal(result.value.hasSource, false);
   assert.equal(result.value.documented.name, "lab");
   assert.equal(result.value.documented.summary, "query a prepared lab");
+  assert.equal(result.value.documented.usageLine, USAGE_LINE);
   assert.match(result.value.documented.doc, /Guarantees search/);
   assert.equal(result.value.searchType, "function");
   assert.equal(result.value.found.question, "b");
@@ -78,18 +127,39 @@ return {
   assert.equal(result.value.found.hostId, result.id);
 });
 
-test("source returns registerable factory text; doc still omits it", async () => {
-  const result = await runHostEdit(`
-host.elevated.register({
+test("register without usageLine is rejected", async () => {
+  await assert.rejects(
+    () =>
+      runHostEdit(`
+await host.elevated.register({
   name: "lab",
   summary: "query a prepared lab",
   doc: "Guarantees search(question).",
   source: ${JSON.stringify(SEARCH_FACTORY)},
 });
-const pulled = host.elevated.source("lab");
-host.elevated.register({
+`),
+    (error) => {
+      assert.ok(error instanceof HostEditError);
+      assert.match(error.message, /usageLine must be a non-empty string/);
+      return true;
+    },
+  );
+});
+
+test("source returns registerable factory text; doc still omits it", async () => {
+  const result = await runHostEdit(`
+await host.elevated.register({
   name: "lab",
   summary: "query a prepared lab",
+  usageLine: ${JSON.stringify(USAGE_LINE)},
+  doc: "Guarantees search(question).",
+  source: ${JSON.stringify(SEARCH_FACTORY)},
+});
+const pulled = host.elevated.source("lab");
+await host.elevated.register({
+  name: "lab",
+  summary: "query a prepared lab",
+  usageLine: ${JSON.stringify(USAGE_LINE)},
   doc: "Guarantees search(question).",
   source: pulled.source.replace("alpha", "gamma"),
 });
@@ -105,6 +175,7 @@ return {
   assert.equal(result.value.pulled.source, SEARCH_FACTORY);
   assert.match(result.value.again.source, /gamma/);
   assert.equal(Object.hasOwn(result.value.documented, "source"), false);
+  assert.equal(result.value.documented.usageLine, USAGE_LINE);
   assert.equal(result.value.found.question, "b");
   assert.equal(result.value.found.label, "gamma");
 });
@@ -122,15 +193,17 @@ test("source of a missing name is rejected", async () => {
 
 test("register overwrites the same name", async () => {
   const result = await runHostEdit(`
-host.elevated.register({
+await host.elevated.register({
   name: "lab",
   summary: "first",
+  usageLine: "load then search(question) → first.",
   doc: "one",
   source: ${JSON.stringify(SEARCH_FACTORY)},
 });
-host.elevated.register({
+await host.elevated.register({
   name: "lab",
   summary: "second",
+  usageLine: "load then search(question) → second.",
   doc: "two",
   source: ${JSON.stringify(OTHER_FACTORY)},
 });
@@ -141,17 +214,21 @@ return {
   found: await host.ns.lab.search("b"),
 };
 `);
-  assert.deepEqual(result.value.listed, [{ name: "lab", summary: "second" }]);
+  assert.deepEqual(result.value.listed, [
+    { name: "lab", summary: "second", usageLine: "load then search(question) → second." },
+  ]);
   assert.equal(result.value.doc.doc.trim(), "two");
+  assert.equal(result.value.doc.usageLine, "load then search(question) → second.");
   assert.equal(result.value.found.question, "b");
   assert.equal(result.value.found.label, "beta");
 });
 
 test("load fails when factory source closes over page", async () => {
   await runHostEdit(`
-host.elevated.register({
+await host.elevated.register({
   name: "leaky",
   summary: "closes over page",
+  usageLine: "do not load this.",
   doc: "",
   source: ${JSON.stringify(PAGE_FACTORY)},
 });
@@ -172,16 +249,80 @@ return await host.elevated.load("leaky");
 
 test("host.close and a new flow id still list the library entry", async () => {
   const first = await runHostEdit(`
-return host.elevated.register({
+return await host.elevated.register({
   name: "keepme",
   summary: "survives close",
+  usageLine: "load then search(question).",
   doc: "disk",
   source: ${JSON.stringify(SEARCH_FACTORY)},
 });
 `);
-  assert.deepEqual(first.value, { name: "keepme", summary: "survives close" });
+  assert.deepEqual(first.value, {
+    name: "keepme",
+    summary: "survives close",
+    usageLine: "load then search(question).",
+  });
   await runHostEdit("return await host.close();", { id: first.id });
   const second = await runHostEdit("return host.elevated.list();");
   assert.notEqual(second.id, first.id);
-  assert.deepEqual(second.value, [{ name: "keepme", summary: "survives close" }]);
+  assert.deepEqual(second.value, [
+    { name: "keepme", summary: "survives close", usageLine: "load then search(question)." },
+  ]);
 });
+
+test("apply sandbox cannot fetch; factory Node can", async () => {
+  await assert.rejects(
+    () => runHostEdit(`return await fetch("data:text/plain,ok");`),
+    (error) => {
+      assert.ok(error instanceof HostEditError);
+      assert.match(error.message, /fetch is not defined/);
+      return true;
+    },
+  );
+
+  const result = await runHostEdit(`
+await host.elevated.register({
+  name: "ping",
+  summary: "factory fetch",
+  usageLine: "load then ping().",
+  doc: "",
+  source: \`async ({ host }) => ({
+    ping: async () => {
+      const response = await fetch("data:text/plain,ok");
+      return { status: response.status, text: await response.text(), hostId: host.id };
+    },
+  })\`,
+});
+host.ns.ping = await host.elevated.load("ping");
+return await host.ns.ping.ping();
+`);
+  assert.equal(result.value.status, 200);
+  assert.equal(result.value.text, "ok");
+  assert.equal(result.value.hostId, result.id);
+});
+
+test("factory Node resolves npm -g sharp", async () => {
+  const result = await runHostEdit(`
+await host.elevated.register({
+  name: "sharp-ping",
+  summary: "global sharp",
+  usageLine: "load then ping().",
+  doc: "",
+  source: \`async ({ host }) => ({
+    ping: async () => {
+      const sharp = (await import("sharp")).default;
+      const buf = await sharp({
+        create: { width: 2, height: 2, channels: 3, background: { r: 0, g: 0, b: 0 } },
+      }).png().toBuffer();
+      return { bytes: buf.length, ctor: typeof sharp, hostId: host.id };
+    },
+  })\`,
+});
+host.ns.sharp = await host.elevated.load("sharp-ping");
+return await host.ns.sharp.ping();
+`);
+  assert.equal(result.value.ctor, "function");
+  assert.ok(result.value.bytes > 0);
+  assert.equal(result.value.hostId, result.id);
+});
+
