@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  buildHostApplyEntry,
+  flushHostApplyLog,
+  listHostApis,
+  logHostApply,
+  previewText,
+  sourceSha256,
+} from "./apply-log.mjs";
+import { handleHostEvalTool } from "./mcp.mjs";
+import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
+
+const PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+function readJsonl(file) {
+  if (!fs.existsSync(file)) return [];
+  const text = fs.readFileSync(file, "utf8").trim();
+  if (!text) return [];
+  return text.split(/\n/).map((line) => JSON.parse(line));
+}
+
+let logDir = "";
+let logFile = "";
+let prevFile;
+let prevEnabled;
+let prevChars;
+
+test.beforeEach(() => {
+  prevFile = process.env.HOST_APPLY_LOG_FILE;
+  prevEnabled = process.env.HOST_APPLY_LOG_ENABLED;
+  prevChars = process.env.HOST_APPLY_LOG_VALUE_CHARS;
+  logDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-apply-"));
+  logFile = path.join(logDir, "history.jsonl");
+  process.env.HOST_APPLY_LOG_FILE = logFile;
+  delete process.env.HOST_APPLY_LOG_ENABLED;
+  delete process.env.HOST_APPLY_LOG_VALUE_CHARS;
+});
+
+test.afterEach(async () => {
+  await flushHostApplyLog();
+  await closeAllHostSessions("test done");
+  if (logDir) fs.rmSync(logDir, { recursive: true, force: true });
+  logDir = "";
+  logFile = "";
+  if (prevFile === undefined) delete process.env.HOST_APPLY_LOG_FILE;
+  else process.env.HOST_APPLY_LOG_FILE = prevFile;
+  if (prevEnabled === undefined) delete process.env.HOST_APPLY_LOG_ENABLED;
+  else process.env.HOST_APPLY_LOG_ENABLED = prevEnabled;
+  if (prevChars === undefined) delete process.env.HOST_APPLY_LOG_VALUE_CHARS;
+  else process.env.HOST_APPLY_LOG_VALUE_CHARS = prevChars;
+});
+
+test("listHostApis tags cheap host surfaces without parsing JS", () => {
+  assert.deepEqual(
+    listHostApis(`
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+await host.run("echo hi");
+return await host.observe.image(buf);
+`),
+    ["run", "browser", "observe", "ns"],
+  );
+});
+
+test("previewText truncates and keeps the original char count", () => {
+  assert.deepEqual(previewText("abcd", 3), { chars: 4, truncated: true, text: "abc" });
+  assert.deepEqual(previewText("ab", 8), { chars: 2, truncated: false, text: "ab" });
+});
+
+test("buildHostApplyEntry keeps full source and truncates value", () => {
+  const source = "return { n: 1 };";
+  const entry = buildHostApplyEntry({
+    source,
+    idAllocated: true,
+    timeoutMs: 25_000,
+    ms: 12,
+    result: {
+      id: "hdeadbeef",
+      value: { blob: "x".repeat(50) },
+      logs: ["hello"],
+      observe: [{ mimeType: "image/png", bytes: 67 }],
+    },
+    valueChars: 20,
+  });
+  assert.equal(entry.event, "host_apply");
+  assert.equal(entry.ok, true);
+  assert.equal(entry.error, null);
+  assert.equal(entry.source, source);
+  assert.equal(entry.sourceSha256, sourceSha256(source));
+  assert.equal(entry.sourceSha256, crypto.createHash("sha256").update(source, "utf8").digest("hex"));
+  assert.equal(entry.value.truncated, true);
+  assert.equal(entry.value.text.length, 20);
+  assert.ok(entry.value.chars > 20);
+  assert.equal(entry.logs.text, "hello");
+  assert.deepEqual(entry.observe, [{ mimeType: "image/png", bytes: 67 }]);
+  assert.equal(JSON.stringify(entry).includes("iVBORw0KGgo"), false);
+});
+
+test("buildHostApplyEntry records failures without a value", () => {
+  const error = new Error("host apply deadline exceeded after 200ms");
+  error.sessionId = "hdeadbeef";
+  const entry = buildHostApplyEntry({
+    source: "await host.run('sleep 5')",
+    idAllocated: false,
+    ms: 201,
+    error,
+  });
+  assert.equal(entry.ok, false);
+  assert.equal(entry.id, "hdeadbeef");
+  assert.match(entry.error, /deadline exceeded/);
+  assert.equal(entry.value, undefined);
+  assert.deepEqual(entry.apis, ["run"]);
+});
+
+test("logHostApply appends success and error lines to a temp JSONL file", async () => {
+  await logHostApply({
+    source: "return 1;",
+    idAllocated: true,
+    ms: 3,
+    result: { id: "h1", value: 1 },
+  });
+  await logHostApply({
+    source: "throw new Error('nope');",
+    idAllocated: false,
+    ms: 4,
+    error: Object.assign(new Error("nope"), { sessionId: "h1" }),
+  });
+  const rows = readJsonl(logFile);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].ok, true);
+  assert.equal(rows[0].value.text, "1");
+  assert.equal(rows[1].ok, false);
+  assert.equal(rows[1].error, "nope");
+});
+
+test("HOST_APPLY_LOG_ENABLED=false does not write", async () => {
+  process.env.HOST_APPLY_LOG_ENABLED = "false";
+  await logHostApply({ source: "return 1;", result: { id: "h1", value: 1 } });
+  assert.equal(fs.existsSync(logFile), false);
+});
+
+test("handleHostEvalTool records a successful apply; runHostEdit does not", async () => {
+  const mcp = await handleHostEvalTool({ code: "console.log('hi'); return { ping: true };" });
+  await flushHostApplyLog();
+  const payload = JSON.parse(mcp.content[0].text);
+  assert.equal(payload.value.ping, true);
+  const rows = readJsonl(logFile);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].ok, true);
+  assert.equal(rows[0].idAllocated, true);
+  assert.equal(rows[0].id, payload.id);
+  assert.equal(rows[0].source, "console.log('hi'); return { ping: true };");
+  assert.match(rows[0].logs.text, /hi/);
+  assert.deepEqual(rows[0].apis, []);
+
+  await runHostEdit("return { skipped: true };");
+  await flushHostApplyLog();
+  assert.equal(readJsonl(logFile).length, 1);
+});
+
+test("handleHostEvalTool records errors and observe stubs without image bytes", async () => {
+  const failed = await handleHostEvalTool({ code: "throw new Error('boom');" });
+  assert.equal(failed.isError, true);
+  const png = await handleHostEvalTool({
+    code: `return await host.observe.image(Uint8Array.from(${JSON.stringify([...PNG_1X1])}));`,
+  });
+  await flushHostApplyLog();
+  const pictured = JSON.parse(png.content[0].text);
+  assert.equal(pictured.value.observe, "image");
+  const rows = readJsonl(logFile);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].ok, false);
+  assert.match(rows[0].error, /boom/);
+  assert.equal(rows[1].ok, true);
+  assert.deepEqual(rows[1].observe, [{ mimeType: "image/png", bytes: PNG_1X1.length }]);
+  assert.equal(JSON.stringify(rows[1]).includes(PNG_1X1.toString("base64")), false);
+  assert.ok(rows[1].apis.includes("observe"));
+});

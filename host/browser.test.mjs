@@ -9,6 +9,8 @@ import {
   isCamoufoxInstalled,
   playwrightJsonStub,
   playwrightTimeoutForDeadline,
+  playwrightLaunchTimeoutForDeadline,
+  MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS,
   resolveCamoufoxProfileDir,
   camoufoxHeadless,
   useWslCamoufoxBackend,
@@ -90,6 +92,12 @@ test("playwrightTimeoutForDeadline stays under the apply deadline", () => {
   assert.equal(playwrightTimeoutForDeadline(25_000), 22_000);
   assert.equal(playwrightTimeoutForDeadline(10_000), 7_000);
   assert.equal(playwrightTimeoutForDeadline(2_000), 1_000);
+});
+
+test("playwrightLaunchTimeoutForDeadline does not squeeze Camoufox under 20s", () => {
+  assert.equal(playwrightLaunchTimeoutForDeadline(25_000), 22_000);
+  assert.equal(playwrightLaunchTimeoutForDeadline(5_000), MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS);
+  assert.equal(playwrightLaunchTimeoutForDeadline(2_000), MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS);
 });
 
 test("resolveCamoufoxProfileDir defaults to the fixed main profile", () => {
@@ -206,6 +214,22 @@ return { id: web.id };
 `);
   assert.match(dropped.value.id, /^b[0-9a-f]{8}$/);
   assert.equal(hostBrowserSessionCount(), 1);
+});
+
+test("short apply deadline still gives Camoufox a 20s launch window", async () => {
+  setHostBrowserLaunchForTest(mockLaunch);
+  const result = await runHostEdit(
+    `
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+return {
+  timeout: host.ns.web.context.defaultTimeout,
+  navTimeout: host.ns.web.context.defaultNavigationTimeout,
+};
+`,
+    { timeoutMs: 5_000 },
+  );
+  assert.equal(result.value.timeout, MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS);
+  assert.equal(result.value.navTimeout, MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS);
 });
 
 test("returning a Page freezes to a playwright stub", async () => {

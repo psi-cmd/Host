@@ -9,6 +9,7 @@ import { installTurnstileGuard } from "./turnstile.mjs";
 export const DEFAULT_CAMOUFOX_INSTALL_DIR = path.join(os.homedir(), ".cache", "camoufox");
 export const DEFAULT_CAMOUFOX_PROFILE_DIR = path.join(os.homedir(), ".cache", "camoufox-profiles", "main");
 export const PLAYWRIGHT_TIMEOUT_SLACK_MS = 3_000;
+export const MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS = 20_000;
 
 const PLAYWRIGHT_OBJECT_TYPES = new Set([
   "APIRequestContext",
@@ -149,6 +150,10 @@ export function playwrightTimeoutForDeadline(deadlineMs) {
   const deadline = Number(deadlineMs);
   if (!Number.isFinite(deadline) || deadline <= 0) return 22_000;
   return Math.max(1_000, Math.floor(deadline) - PLAYWRIGHT_TIMEOUT_SLACK_MS);
+}
+
+export function playwrightLaunchTimeoutForDeadline(deadlineMs) {
+  return Math.max(MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS, playwrightTimeoutForDeadline(deadlineMs));
 }
 
 function playwrightTypeName(value) {
@@ -368,7 +373,7 @@ export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
     throw new Error(`host.browser.launch engine ${JSON.stringify(engine)} is not supported.`);
   }
   const { engine: _engine, ...launchOpts } = bag;
-  const pwTimeout = playwrightTimeoutForDeadline(timeoutMs);
+  const pwTimeout = playwrightLaunchTimeoutForDeadline(timeoutMs);
   const profileDir = resolveCamoufoxProfileDir(launchOpts);
   const headless = camoufoxHeadless(launchOpts);
   const live = lookupLiveSession(profileDir);

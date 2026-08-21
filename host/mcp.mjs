@@ -6,11 +6,52 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
+import { logHostApply } from "./apply-log.mjs";
 import { closeAllHostSessions, hostEditToMcpResult, MAX_EDIT_TIMEOUT_MS, runHostEdit } from "./runtime.mjs";
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
 const HOST_SKILL_PATH = fileURLToPath(new URL("../data/skills/host-console.md", import.meta.url));
+
+export async function handleHostEvalTool({ code, timeout, id }) {
+  const started = Date.now();
+  const idAllocated = id == null || String(id).trim() === "";
+  try {
+    const result = await runHostEdit(code, { timeoutMs: timeout, id });
+    void logHostApply({
+      source: code,
+      idAllocated,
+      timeoutMs: timeout ?? null,
+      ms: Date.now() - started,
+      result,
+      error: null,
+    });
+    return hostEditToMcpResult(result);
+  } catch (error) {
+    const sessionId = error?.sessionId || id || null;
+    void logHostApply({
+      source: code,
+      idAllocated,
+      timeoutMs: timeout ?? null,
+      ms: Date.now() - started,
+      result: null,
+      error,
+    });
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            { id: sessionId, error: error instanceof Error ? error.message : String(error) },
+            null,
+            2,
+          ),
+        },
+      ],
+    };
+  }
+}
 
 export function createJsShellMcpServer() {
   const server = new McpServer({ name: "js-shell", version: "0.1.0" });
@@ -60,32 +101,28 @@ export function createJsShellMcpServer() {
           ),
       },
     },
-    async ({ code, timeout, id }) => {
-      try {
-        const result = await runHostEdit(code, { timeoutMs: timeout, id });
-        return hostEditToMcpResult(result);
-      } catch (error) {
-        const sessionId = error?.sessionId || id || null;
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(
-                { id: sessionId, error: error instanceof Error ? error.message : String(error) },
-                null,
-                2,
-              ),
-            },
-          ],
-        };
-      }
-    },
+    handleHostEvalTool,
   );
   return server;
 }
 
+export function logHostMcpUnhandled(kind, reason) {
+  const text = reason instanceof Error ? reason.stack || reason.message : String(reason);
+  process.stderr.write(`[mcp:js-shell] ${kind}: ${text}\n`);
+}
+
+let processGuardsInstalled = false;
+
+export function installHostMcpProcessGuards() {
+  if (processGuardsInstalled) return;
+  processGuardsInstalled = true;
+  process.on("unhandledRejection", (reason) => {
+    logHostMcpUnhandled("unhandledRejection", reason);
+  });
+}
+
 async function startStdio() {
+  installHostMcpProcessGuards();
   const server = createJsShellMcpServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);
