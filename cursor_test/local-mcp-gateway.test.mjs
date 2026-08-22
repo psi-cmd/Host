@@ -19,6 +19,7 @@ import {
   reloadLocalMcpConfig,
   restartLocalMcpSessions,
   setLocalMcpSources,
+  stdioTransportEnv,
 } from "../mcp-gateway.mjs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -152,6 +153,32 @@ test("parseLocalMcpConfig accepts stdio command/args/env like Cursor mcp.json", 
       }),
     /stdio upstream does not use upstreamAuth/,
   );
+});
+
+test("stdioTransportEnv restores Windows command-resolution variables", () => {
+  const env = stdioTransportEnv(
+    { CUSTOM: "yes" },
+    { platform: "win32", env: { SystemRoot: "C:\Windows" } },
+  );
+  assert.equal(env.ComSpec, "C:\Windows\System32\cmd.exe");
+  assert.match(env.PATHEXT, /\.EXE/);
+  assert.match(env.PATHEXT, /\.CMD/);
+  assert.equal(env.CUSTOM, "yes");
+});
+
+test("stdioTransportEnv preserves explicit Windows upstream overrides", () => {
+  const env = stdioTransportEnv(
+    { ComSpec: "D:\custom\cmd.exe", PATHEXT: ".EXE;.CMD;.FOO" },
+    { platform: "win32", env: { ComSpec: "C:\Windows\System32\cmd.exe", PATHEXT: ".EXE;.CMD" } },
+  );
+  assert.equal(env.ComSpec, "D:\custom\cmd.exe");
+  assert.equal(env.PATHEXT, ".EXE;.CMD;.FOO");
+});
+
+test("stdioTransportEnv leaves non-Windows stdio env untouched", () => {
+  assert.deepEqual(stdioTransportEnv({ ONLY: "upstream" }, { platform: "linux", env: {} }), {
+    ONLY: "upstream",
+  });
 });
 
 test("toolAllowedByExport respects allowlist", () => {
@@ -620,4 +647,3 @@ test("reloadLocalMcpConfig rereads a file and keeps mounts on invalid JSON", asy
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-

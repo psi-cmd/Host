@@ -367,6 +367,18 @@ const WIN_STDIO_COMMANDS = {
   yarn: "yarn.cmd",
 };
 
+const DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
+
+export function stdioTransportEnv(extra = {}, { platform = process.platform, env = process.env } = {}) {
+  if (platform !== "win32") return { ...extra };
+  const systemRoot = env.SystemRoot || env.SYSTEMROOT || "C:\Windows";
+  return {
+    ComSpec: env.ComSpec || env.COMSPEC || systemRoot + "\System32\cmd.exe",
+    PATHEXT: env.PATHEXT || DEFAULT_WINDOWS_PATHEXT,
+    ...extra,
+  };
+}
+
 function resolveStdioCommand(command) {
   if (process.platform !== "win32") return command;
   return WIN_STDIO_COMMANDS[command] ?? command;
@@ -378,7 +390,7 @@ function createUpstreamTransport(source) {
     const transport = new StdioClientTransport({
       command: resolveStdioCommand(upstream.command),
       args: upstream.args ?? [],
-      env: upstream.env ?? {},
+      env: stdioTransportEnv(upstream.env ?? {}),
       cwd: upstream.cwd || undefined,
       stderr: "pipe",
     });
