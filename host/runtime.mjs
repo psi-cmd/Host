@@ -2,14 +2,13 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import vm from "node:vm";
 import {
-  IS_WINDOWS_SHELL_BACKEND,
-  POWERSHELL_EXE,
   WSL_COMMAND_TIMEOUT_MS,
   WSL_DISTRO,
   WSL_MAX_COMMAND_TIMEOUT_MS,
   WSL_MAX_OUTPUT_CHARS,
   WSL_USER,
 } from "../config.mjs";
+import { listHostEnvironments, requireProfileLine, resolveHostEnvironment } from "./environments.mjs";
 import {
   closeAllHostBrowserSessions,
   closeHostBrowserSession,
@@ -37,17 +36,11 @@ import {
   removeElevatedCapability,
 } from "./elevated.mjs";
 
-export const HOST_KIND = IS_WINDOWS_SHELL_BACKEND ? "windows" : "wsl";
-export const HOST_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "Windows" : WSL_DISTRO;
+export const HOST_KIND = process.platform === "win32" ? "windows" : "wsl";
+export const HOST_DISTRO = process.platform === "win32" ? "Windows" : WSL_DISTRO;
 export const DEFAULT_EDIT_TIMEOUT_MS = 25_000;
 export const MAX_EDIT_TIMEOUT_MS = 30_000;
 export const MAX_EDIT_CHARS = 100_000;
-
-const WINDOWS_KIND_RE = /^(windows|win32|powershell|pwsh)$/i;
-const WSL_KIND_RE = /^(wsl|linux|bash)$/i;
-const DEFAULT_WSL_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "debian" : WSL_DISTRO;
-const DEFAULT_WSL_USER = IS_WINDOWS_SHELL_BACKEND ? "psi-cmd" : WSL_USER;
-const DEFAULT_WINDOWS_USER = process.env.USERNAME || process.env.USER || "Windows";
 
 const FLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const sessions = new Map();
@@ -83,34 +76,13 @@ function allocateInternalSessionId() {
 }
 
 export function normalizeSpawnProfile(opts = {}) {
-  const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
-  const nested = bag.profile && typeof bag.profile === "object" && !Array.isArray(bag.profile) ? bag.profile : {};
-  const kindRaw = bag.kind ?? nested.kind;
-  let kind = HOST_KIND;
-  if (kindRaw != null && String(kindRaw).trim() !== "") {
-    const text = String(kindRaw).trim();
-    if (WINDOWS_KIND_RE.test(text)) kind = "windows";
-    else if (WSL_KIND_RE.test(text)) kind = "wsl";
-    else {
-      throw new HostEditError(`host profile kind must be windows or wsl; got ${JSON.stringify(text)}`);
-    }
+  try {
+    const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
+    const env = resolveHostEnvironment(bag);
+    return { ...env, cwd: String(bag.cwd ?? "").trim() };
+  } catch (error) {
+    throw new HostEditError(error instanceof Error ? error.message : String(error));
   }
-  const distroRaw = bag.distro ?? nested.distro;
-  const userRaw = bag.user ?? nested.user;
-  const cwd = String(bag.cwd ?? nested.cwd ?? "").trim();
-  const distro =
-    distroRaw != null && String(distroRaw).trim()
-      ? String(distroRaw).trim()
-      : kind === "windows"
-        ? "Windows"
-        : DEFAULT_WSL_DISTRO;
-  const user =
-    userRaw != null && String(userRaw).trim()
-      ? String(userRaw).trim()
-      : kind === "windows"
-        ? DEFAULT_WINDOWS_USER
-        : DEFAULT_WSL_USER;
-  return { kind, distro, user, cwd };
 }
 
 function wrapCommandWithCwd(command, cwd, kind) {
@@ -173,9 +145,9 @@ function buildWindowsPowerShellHostCommand() {
   ].join("\n");
 }
 
-function spawnWindowsPowerShellHost() {
+function spawnWindowsPowerShellHost(exe) {
   return spawn(
-    POWERSHELL_EXE,
+    exe,
     [
       "-NoLogo",
       "-NoProfile",
@@ -221,7 +193,7 @@ function normalizeTimeoutMs(timeoutMs) {
   return Math.min(Math.floor(value), WSL_MAX_COMMAND_TIMEOUT_MS);
 }
 
-function publicRunResult(result) {
+function publicRunResult(result, env = {}) {
   return {
     id: result.id,
     stdout: result.stdout ?? "",
@@ -231,12 +203,17 @@ function publicRunResult(result) {
     durationMs: result.durationMs,
     stdoutTruncated: Boolean(result.stdoutTruncated),
     stderrTruncated: Boolean(result.stderrTruncated),
+    ...(env.on ? { on: env.on, via: env.via } : {}),
   };
 }
 
 class HostShellSession {
-  constructor({ id, cwd = "", kind = HOST_KIND, distro = HOST_DISTRO, user = WSL_USER }) {
+  constructor({ id, cwd = "", kind, distro, user, on, via, shell, exe }) {
     this.id = String(id);
+    this.on = on;
+    this.via = via;
+    this.shell = shell;
+    this.exe = exe || "";
     this.kind = kind === "windows" ? "windows" : "wsl";
     this.distro = this.kind === "windows" ? "Windows" : distro;
     this.user = user;
@@ -247,8 +224,8 @@ class HostShellSession {
     this.queue = Promise.resolve();
     this.proc =
       this.kind === "windows"
-        ? spawnWindowsPowerShellHost()
-        : spawn("wsl.exe", ["-d", this.distro, "-u", this.user, "--", "bash", "--noprofile", "--norc"], {
+        ? spawnWindowsPowerShellHost(this.exe)
+        : spawn("wsl.exe", ["-d", this.distro, "-u", this.user, "--", "env", "AGENT_HARNESS=host", "bash", "--login"], {
             stdio: ["pipe", "pipe", "pipe"],
             windowsHide: true,
           });
@@ -412,8 +389,11 @@ class HostShellSession {
   info() {
     return {
       id: this.id,
+      on: this.on,
+      via: this.via,
       kind: this.kind,
       distro: this.distro,
+      shell: this.shell,
       user: this.user,
       running: !this.closed,
       closeReason: this.closeReason,
@@ -424,8 +404,11 @@ class HostShellSession {
 function sessionHandle(session) {
   const handle = {
     id: session.id,
+    on: session.on,
+    via: session.via,
     kind: session.kind,
     distro: session.distro,
+    shell: session.shell,
     user: session.user,
     get output() {
       return session.outputLog;
@@ -440,7 +423,7 @@ function sessionHandle(session) {
       session.outputTruncated = false;
       return { text, truncated };
     },
-    run: async (line, opts = {}) => publicRunResult(await session.run(line, opts)),
+    run: async (line, opts = {}) => publicRunResult(await session.run(line, opts), session),
     close: async () => closeSessionById(session.id),
   };
   consoleHandles.add(handle);
@@ -537,12 +520,11 @@ function hostFs(flowId) {
   return createHostFsApi(ensureNamespace(flowId));
 }
 
-async function ensureNamespaceConsole(flowId) {
-  const slot = ensureNamespace(flowId);
-  if (slot.consoleSession && !slot.consoleSession.closed) return slot.consoleSession;
-  const session = await ensureSession(namespaceConsoleId(flowId), withWorkspaceCwd(flowId, {}));
-  slot.consoleSession = session;
-  return session;
+function requireOpenProfile(opts, label) {
+  if (!opts || typeof opts !== "object" || Array.isArray(opts) || opts.on == null || String(opts.on).trim() === "") {
+    throw new HostEditError(`${label} requires { on }. Examples: { on: "windows" }, { on: "wsl-ubuntu" }.`);
+  }
+  return opts;
 }
 
 function namespaceConsoleHandle(flowId) {
@@ -551,14 +533,23 @@ function namespaceConsoleHandle(flowId) {
     get id() {
       return ensureNamespace(flowId).consoleSession?.id || consoleId;
     },
+    get on() {
+      return ensureNamespace(flowId).consoleSession?.on || null;
+    },
+    get via() {
+      return ensureNamespace(flowId).consoleSession?.via || null;
+    },
     get kind() {
-      return ensureNamespace(flowId).consoleSession?.kind || HOST_KIND;
+      return ensureNamespace(flowId).consoleSession?.kind || null;
     },
     get distro() {
-      return ensureNamespace(flowId).consoleSession?.distro || HOST_DISTRO;
+      return ensureNamespace(flowId).consoleSession?.distro || null;
+    },
+    get shell() {
+      return ensureNamespace(flowId).consoleSession?.shell || null;
     },
     get user() {
-      return ensureNamespace(flowId).consoleSession?.user || WSL_USER;
+      return ensureNamespace(flowId).consoleSession?.user || null;
     },
     get output() {
       return ensureNamespace(flowId).consoleSession?.outputLog || "";
@@ -575,9 +566,32 @@ function namespaceConsoleHandle(flowId) {
       session.outputTruncated = false;
       return { text, truncated };
     },
-    async run(line, opts = {}) {
-      const session = await ensureNamespaceConsole(flowId);
-      return publicRunResult(await session.run(line, opts));
+    async run(first, second) {
+      const slot = ensureNamespace(flowId);
+      if (slot.consoleSession && !slot.consoleSession.closed) {
+        if (typeof first !== "string") {
+          throw new HostEditError(
+            `host.ns.console is already on ${JSON.stringify(slot.consoleSession.on)}; pass the command line as the first argument`,
+            flowId,
+          );
+        }
+        return publicRunResult(await slot.consoleSession.run(first, second || {}), slot.consoleSession);
+      }
+      let parsed;
+      try {
+        parsed = requireProfileLine(first, second, "host.ns.console.run");
+      } catch (error) {
+        throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+      }
+      const session = await ensureSession(consoleId, withWorkspaceCwd(flowId, parsed.profile));
+      slot.consoleSession = session;
+      return publicRunResult(
+        await session.run(parsed.line, {
+          timeoutMs: parsed.profile.timeoutMs,
+          maxOutputChars: parsed.profile.maxOutputChars,
+        }),
+        session,
+      );
     },
     async close() {
       return closeSessionById(consoleId);
@@ -618,7 +632,7 @@ function createNamespaceApi(flowId) {
 function spawnOneShotProc(command, profile) {
   if (profile.kind === "windows") {
     return spawn(
-      POWERSHELL_EXE,
+      profile.exe,
       ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
       {
         stdio: ["ignore", "pipe", "pipe"],
@@ -632,7 +646,7 @@ function spawnOneShotProc(command, profile) {
   }
   return spawn(
     "wsl.exe",
-    ["-d", profile.distro, "-u", profile.user, "--", "bash", "--noprofile", "--norc", "-c", command],
+    ["-d", profile.distro, "-u", profile.user, "--", "env", "AGENT_HARNESS=host", "bash", "--login", "-c", command],
     { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
   );
 }
@@ -663,16 +677,19 @@ function runOneShot(line, opts = {}) {
       const out = truncateText(stdout, opts.maxOutputChars);
       const err = truncateText(stderr, opts.maxOutputChars);
       resolve(
-        publicRunResult({
-          id: "run",
-          stdout: out.text,
-          stderr: err.text,
-          exitCode,
-          timedOut,
-          durationMs: Date.now() - startedAt,
-          stdoutTruncated: out.truncated,
-          stderrTruncated: err.truncated,
-        }),
+        publicRunResult(
+          {
+            id: "run",
+            stdout: out.text,
+            stderr: err.text,
+            exitCode,
+            timedOut,
+            durationMs: Date.now() - startedAt,
+            stdoutTruncated: out.truncated,
+            stderrTruncated: err.truncated,
+          },
+          profile,
+        ),
       );
     };
     const timer = setTimeout(() => {
@@ -703,6 +720,9 @@ export function createHostApi(
     kind: HOST_KIND,
     distro: HOST_DISTRO,
     user: WSL_USER,
+    get environments() {
+      return listHostEnvironments();
+    },
     ns: createNamespaceApi(flowId),
     get workspace() {
       return fsFor().workspace;
@@ -753,7 +773,7 @@ export function createHostApi(
       }
       const id = allocateInternalSessionId();
       applyGate.extraIds.add(id);
-      const session = await ensureSession(id, withWorkspaceCwd(flowId, opts));
+      const session = await ensureSession(id, withWorkspaceCwd(flowId, requireOpenProfile(opts, "host.open")));
       return sessionHandle(session);
     },
     cdp: {
@@ -845,8 +865,13 @@ export function createHostApi(
         }
       },
     },
-    async run(line, opts = {}) {
-      return runOneShot(line, withWorkspaceCwd(flowId, opts));
+    async run(profile, line) {
+      try {
+        const parsed = requireProfileLine(profile, line, "host.run");
+        return await runOneShot(parsed.line, withWorkspaceCwd(flowId, parsed.profile));
+      } catch (error) {
+        throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+      }
     },
     async close() {
       return clearNamespace(flowId);
@@ -995,8 +1020,9 @@ function failWithSession(sessionId, error) {
  * Run a host-console snippet against one flow slot.
  * Omit `id` to allocate; always returned. Same `id` isolates this agent's
  * `host.ns` from others. `host.run` is always one-shot. Persistent shells
- * hang on `host.ns` (default `host.ns.console`, or `host.open()` handles
- * assigned to own keys of `host.ns`). Each apply is a new JS evaluation.
+ * hang on `host.ns` (default `host.ns.console` after `run({ on }, line)`, or
+ * `host.open({ on })` handles assigned to own keys of `host.ns`). Each apply
+ * is a new JS evaluation.
  */
 export async function runHostEdit(edit, { timeoutMs, id } = {}) {
   const source = String(edit ?? "");

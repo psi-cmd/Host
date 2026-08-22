@@ -3,7 +3,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { closeAllHostSessions, HostEditError, HOST_KIND, runHostEdit } from "./runtime.mjs";
+import { wslEnvironmentOn } from "./environments.mjs";
+import { closeAllHostSessions, HostEditError, runHostEdit } from "./runtime.mjs";
 import {
   classifyHostPath,
   cwdForKind,
@@ -344,10 +345,9 @@ return 1;
 
 test("host.run without cwd uses workspace after set", async () => {
   await withTempDir(async (dir) => {
-    const pwd = HOST_KIND === "windows" ? "(Get-Location).Path" : "pwd";
     const result = await runHostEdit(`
 host.workspace.set(${JSON.stringify(dir)});
-const here = await host.run(${JSON.stringify(pwd)});
+const here = await host.run({ on: "windows" }, "(Get-Location).Path");
 return { stdout: here.stdout, status: here.status };
 `);
     assert.equal(result.value.status, 0);
@@ -395,11 +395,7 @@ async function wslFileMetaAvailable() {
   if (process.platform !== "win32") return false;
   try {
     const result = await runHostEdit(`
-const r = await host.run("echo ok", {
-  kind: "wsl",
-  distro: ${JSON.stringify(DEFAULT_FILE_WSL_DISTRO)},
-  user: ${JSON.stringify(DEFAULT_FILE_WSL_USER)},
-});
+const r = await host.run({ on: ${JSON.stringify(wslEnvironmentOn(DEFAULT_FILE_WSL_DISTRO))} }, "echo ok");
 return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 `);
     return Number(result.value.status) === 0;
@@ -414,9 +410,9 @@ async function withWslTempDir(fn) {
   const posix = `/tmp/host-fs-${Date.now()}-${cryptoRandom()}`;
   const distro = DEFAULT_FILE_WSL_DISTRO;
   const user = DEFAULT_FILE_WSL_USER;
-  const wsl = { kind: "wsl", distro, user };
+  const wsl = { on: wslEnvironmentOn(distro), user };
   const setup = await runHostEdit(`
-const r = await host.run(${JSON.stringify(`mkdir -p ${posix}`)}, ${JSON.stringify(wsl)});
+const r = await host.run(${JSON.stringify(wsl)}, ${JSON.stringify(`mkdir -p ${posix}`)});
 return { status: r.status, stderr: r.stderr, stdout: r.stdout };
 `);
   if (Number(setup.value.status) !== 0) {
@@ -426,7 +422,7 @@ return { status: r.status, stderr: r.stderr, stdout: r.stdout };
     return await fn({ posix, distro, user, wsl });
   } finally {
     await runHostEdit(
-      `await host.run(${JSON.stringify(`rm -rf ${posix}`)}, ${JSON.stringify(wsl)}); return 1;`,
+      `await host.run(${JSON.stringify(wsl)}, ${JSON.stringify(`rm -rf ${posix}`)}); return 1;`,
     ).catch(() => {});
     await closeAllHostSessions("wsl test done");
   }
@@ -445,11 +441,11 @@ test("WSL UNC replace/write/patch keep linux mode 755", { timeout: 60_000 }, asy
     const result = await runHostEdit(`
 host.workspace.set(${JSON.stringify(posix)}, { distro: ${JSON.stringify(distro)}, user: ${JSON.stringify(user)} });
 await host.write("script.sh", "#!/bin/sh\\necho hi\\n");
-const chmod = await host.run("chmod 755 script.sh && stat -c %a script.sh", ${JSON.stringify(wsl)});
+const chmod = await host.run(${JSON.stringify(wsl)}, "chmod 755 script.sh && stat -c %a script.sh");
 await host.replace("script.sh", "hi", "ok");
-const afterReplace = await host.run("stat -c %a script.sh", ${JSON.stringify(wsl)});
+const afterReplace = await host.run(${JSON.stringify(wsl)}, "stat -c %a script.sh");
 await host.write("script.sh", "#!/bin/sh\\necho ok\\n");
-const afterWrite = await host.run("stat -c %a script.sh", ${JSON.stringify(wsl)});
+const afterWrite = await host.run(${JSON.stringify(wsl)}, "stat -c %a script.sh");
 const patch = [
   "*** Begin Patch",
   "*** Update File: script.sh",
@@ -459,7 +455,7 @@ const patch = [
   "*** End Patch",
 ].join("\\n");
 await host.patch(patch);
-const afterPatch = await host.run("stat -c %a script.sh", ${JSON.stringify(wsl)});
+const afterPatch = await host.run(${JSON.stringify(wsl)}, "stat -c %a script.sh");
 const body = await host.read("script.sh");
 return {
   chmodStatus: chmod.status,
@@ -488,7 +484,7 @@ test("WSL UNC symlink is rejected as symlink unsupported", { timeout: 60_000 }, 
     const result = await runHostEdit(`
 host.workspace.set(${JSON.stringify(posix)}, { distro: ${JSON.stringify(distro)}, user: ${JSON.stringify(user)} });
 await host.write("target.txt", "secret\\n");
-const link = await host.run("ln -s target.txt link.txt", ${JSON.stringify(wsl)});
+const link = await host.run(${JSON.stringify(wsl)}, "ln -s target.txt link.txt");
 let error = "";
 try { await host.read("link.txt"); } catch (err) { error = err.message; }
 const target = await host.read("target.txt");

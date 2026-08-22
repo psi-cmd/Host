@@ -12,15 +12,29 @@ Call this skill once per agent flow, then use `host_apply`. Plugin arguments are
 
 ## `host.run` is one-shot
 
-`await host.run(line)` always starts a fresh process and throws it away. `cd` in one `host.run` does not affect the next. Chain with `&&` in a single line, or use the namespace console.
+Name the environment first. `on` is required; there is no process default spawn.
 
-Parallel one-shots: `Promise.all([host.run("…"), host.run("…")])`.
+- `{ on: "windows" }` — this PC's native hub. Default interpreter is **pwsh** (PowerShell 7). Legacy 5.1: `{ on: "windows", shell: "powershell" }`. Missing pwsh fails; it does not fall back to 5.1.
+- `{ on: "wsl-ubuntu" }` / `{ on: "wsl-debian" }` — a WSL guest on the **same** PC as `windows` (`C:\` ↔ `/mnt/c`, `\\wsl$\Ubuntu\...`). Not a separate machine.
+- Future `{ on: "ssh-lab" }` would be elsewhere; do not assume `C:\` / `wsl$` interop.
+
+`await host.run({ on }, line)` always starts a fresh process and throws it away. `cd` in one `host.run` does not affect the next. Chain with `&&` in a single line, or hang a console.
+
+```javascript
+const win = await host.run({ on: "windows" }, "Write-Output $PWD");
+const linux = await host.run({ on: "wsl-ubuntu" }, "pwd");
+return { win: win.stdout, linux: linux.stdout, catalog: host.environments };
+```
+
+Timeout lives on the same object: `host.run({ on: "windows", timeoutMs: 8000 }, line)`. Do not put `line` inside the object. Empty `{}` is rejected. `host.kind` is the Host process OS; it does not select spawn. `host.environments` lists `on` values.
+
+Parallel one-shots: `Promise.all([host.run({ on: "windows" }, "…"), host.run({ on: "wsl-ubuntu" }, "…")])`.
 
 ## Namespace (`host.ns`)
 
 Same `id` gives the same `host.ns` object. It is this agent's persistent runtime surface, not only a bag.
 
-**User-mounted keys** (`host.ns.foo = …` at the **top level**): custody. Handles, functions, and values persist. JS locals (`const` / `n = …`) do **not**. Nested `host.ns.meta.shell = sh` does **not** keep the process. An unhung `host.open()` / `host.cdp.attach` / `host.cdp.newPage` / `host.browser.launch` handle is closed when this apply returns.
+**User-mounted keys** (`host.ns.foo = …` at the **top level**): custody. Handles, functions, and values persist. JS locals (`const` / `n = …`) do **not**. Nested `host.ns.meta.shell = sh` does **not** keep the process. An unhung `host.open({ on })` / `host.cdp.attach` / `host.cdp.newPage` / `host.browser.launch` handle is closed when this apply returns.
 
 **Reserved keys** are provided by the runtime; do not assign over them:
 
@@ -33,21 +47,22 @@ Same `id` gives the same `host.ns` object. It is this agent's persistent runtime
 ```javascript
 await host.ns.console.run("cd ~/work");
 host.ns.flag = 1;
-const sh = await host.open();
+const sh = await host.open({ on: "windows" });
 host.ns.dev = sh;
-await sh.run("pwd");
+await sh.run("Get-Location");
+await host.ns.console.run({ on: "windows" }, "Get-Location");
 return { output: host.ns.console.output };
 ```
 
 Later apply with the same `id`:
 
 ```javascript
-const here = await host.ns.console.run("pwd");
-const dev = await host.ns.dev.run("pwd");
+const here = await host.ns.console.run("Get-Location");
+const dev = await host.ns.dev.run("Get-Location");
 return { flag: host.ns.flag, here: here.stdout, dev: dev.stdout, unread: host.ns.console.read() };
 ```
 
-`host.ns.console.output` is the accumulated log (runs plus idle/background bytes). `host.ns.console.read()` returns `{ text, truncated }` and clears the unread log. Hung `host.open()` handles have the same `output` / `read`. `await host.ns.console.close()` or `await host.ns.dev.close()` drops only that console; other ns keys remain.
+`host.ns.console.output` is the accumulated log (runs plus idle/background bytes). `host.ns.console.read()` returns `{ text, truncated }` and clears the unread log. Hung `host.open({ on })` handles have the same `output` / `read`. `await host.ns.console.close()` or `await host.ns.dev.close()` drops only that console; other ns keys remain.
 
 ## Observe
 
@@ -81,9 +96,9 @@ await host.patch(v4aText);                        // Codex V4A
 
 `workspace` is reserved (`host.workspace` / `host.ns.workspace`). Do not assign over it.
 
-- Relative file paths, and `host.run` / `host.open` with no `cwd` after a set: use the workspace. Relative file paths throw if it is not set. Do not guess the gateway cwd.
+- Relative file paths, and `host.run` / `host.open` with `{ on }` and no `cwd` after a set: use the workspace. Relative file paths throw if it is not set. Do not guess the gateway cwd.
 - Absolute paths: Windows drive (`C:\\`, `C:/`, `\\\\?\\C:\\`) stays on the Windows volume. `\\\\wsl$\\…` / `\\\\wsl.localhost\\…` keep their distro. POSIX `/home`, `/usr`, `/tmp`, `~/` map to `\\\\wsl$\\<default distro>`. `/mnt/c/…` becomes `C:\\…`. After a second WSL distro has been used on this id, POSIX paths without `{ distro }` or a UNC path throw.
-- Existing `host.ns.console` is not `cd`'d when you `set` workspace. A new default console or `host.open()` without `cwd` starts in the workspace.
+- Existing `host.ns.console` is not `cd`'d when you `set` workspace. A new default console or `host.open({ on })` without `cwd` starts in the workspace.
 - `replace` is exact text. If `old` occurs more than once, throw unless `{ replaceAll: true }`. No fuzzy match. Same-path `replace` / `write` / `patch` are queued (parallel edits to one file do not drop updates).
 - `write` overwrites the whole file and keeps the existing POSIX mode. Small edits should use `replace` or `patch`. On Windows, `C:\\` / `/mnt/c` use Node `fs.chmod`. POSIX and `\\\\wsl$\\` content still go over UNC; mode restore and symlink checks run inside the distro (`stat` / `chmod` / `test -L`) so 755 survives replace/write/patch.
 - `host.patch` preflights every hunk; a context miss leaves **all** files unchanged. Existing files keep their newline convention (CRLF stays CRLF).
@@ -111,19 +126,19 @@ Add File lines must start with `+`. Hunk lines start with ` `, `-`, or `+`. Do n
 
 ## Extra consoles
 
-`const sh = await host.open(); await sh.run("ls");` is edit-local unless you hang it on `host.ns`:
+`const sh = await host.open({ on: "windows" }); await sh.run("Get-ChildItem");` is edit-local unless you hang it on `host.ns`:
 
 ```javascript
 host.ns.dev = sh;
 ```
 
-Unhung `host.open()` handles are closed when this apply returns. Do not mint a new MCP `id` for them.
+Unhung `host.open({ on })` handles are closed when this apply returns. Do not mint a new MCP `id` for them.
 
 ## CDP (optional)
 
 Talks to Chrome remote debugging (default `http://127.0.0.1:9222`, or pass `httpUrl` / `port`). This is a **persistent WebSocket**, not the one-shot MCP `cdp_call_current` wrapper.
 
-`host.cdp.attach` / `host.cdp.newPage` are like `host.open()`: hang the **handle** on `host.ns` or that WebSocket closes when this apply returns. Closing a handle does **not** close the Chrome tab/target. `newPage` creates a real target that stays until you send `Page.close` / `Target.closeTarget` (or the browser exits). `host.close()` drops hung CDP handles on this id only. There is no default `host.ns.cdp` singleton.
+`host.cdp.attach` / `host.cdp.newPage` are like `host.open({ on })`: hang the **handle** on `host.ns` or that WebSocket closes when this apply returns. Closing a handle does **not** close the Chrome tab/target. `newPage` creates a real target that stays until you send `Page.close` / `Target.closeTarget` (or the browser exits). `host.close()` drops hung CDP handles on this id only. There is no default `host.ns.cdp` singleton.
 
 ```javascript
 const tabs = await host.cdp.list();
@@ -152,20 +167,20 @@ Playwright's default timeout is this apply's deadline minus 3s, so locator waits
 
 `host.cdp` is the Chrome DevTools escape hatch. Do not `host.cdp.attach` and Playwright-CDP the same Chrome target. Returning a Page from the edit freezes to `{ type: "playwright.Page", url }`; screenshots go through `host.observe.image`.
 
-## Spawn profile (optional)
+## Spawn (`on`)
 
-`host.kind` is the process default (`windows` or `wsl`). It does not change. `host.run(line)` and `host.open()` / `host.ns.console` use that default.
-
-To spawn the other backend, pass a profile object at **create** time (not on an existing console's `run`):
+Pass `{ on }` at **create** time. After `host.open({ on })`, `handle.run(line)` stays pinned; do not pass `on` again. First `host.ns.console.run` must be `run({ on }, line)`; later calls are `run(line)`.
 
 ```javascript
-host.ns.proj = { kind: "wsl", cwd: "/home/psi-cmd/work" };
-const r = await host.run("pwd", host.ns.proj);
+host.ns.proj = { on: "wsl-ubuntu", cwd: "/home/psi-cmd/work" };
+const r = await host.run(host.ns.proj, "pwd");
 host.ns.wsl = await host.open(host.ns.proj);
 await host.ns.wsl.run("pwd");
 ```
 
-Fields: `kind` (`windows` or `wsl`), optional `cwd`, `distro`, `user`. Also accepted as `{ profile: { kind, cwd } }` next to `timeoutMs`. Hang the object on `host.ns` to reuse after a console is closed. For a stretch of work on one backend, hang that console; do not try to retarget `host.run`'s default.
+Optional fields on the same object: `cwd`, `user`, `timeoutMs`, `maxOutputChars`, and on windows only `shell`. Do not pass `kind` or `distro`. Handles expose readonly `on`, `via` (`native` | `wsl`), and the real distro string for UNC/debug. Hang the profile object on `host.ns` to reopen after a console is closed. For a stretch of work on one environment, hang that console.
+
+Unknown `on` throws and lists `host.environments`.
 
 ## MCP clients (optional)
 
@@ -245,7 +260,7 @@ Helpers and assignments from a previous apply are gone unless you stored them on
 
 The edit is host-console statements (`host` is in scope). File bodies belong in JS strings passed to `host.write` / `host.replace` / `host.patch`, not in a shell line.
 
-`host.run` / `host.ns.console.run` then feed a **short** line to the host (`host.kind` is `windows` or `wsl`). That is a second language. Nested quotes break in the **outer** edit before any line runs (for example a JS template literal that contains shell backticks).
+`host.run` / `host.ns.console.run` then feed a **short** line to that environment (`on` is `windows` or `wsl-ubuntu` / `wsl-debian`). That is a second language. Nested quotes break in the **outer** edit before any line runs (for example a JS template literal that contains shell backticks).
 
 Do not base64 a short command. Do not base64 a file body to pipe through the shell; use the file APIs. Keep run lines short. Return a JSON-serializable value from the edit. Pictures go through `host.observe.image`, not that JSON value.
 
@@ -257,17 +272,17 @@ One-shot `host.run` dies with the process. `host.ns.console` stays up after a de
 
 If a line must not outlive N seconds, wrap **that line** with the host's own deadline tool (for example GNU `timeout`).
 
-If a job should outlive this apply: start it on `host.ns.console` (or a hung `host.open()` handle) in the background, return, then later `host_apply` with the **same** `id` and poll that console (run or `output` / `read`).
+If a job should outlive this apply: start it on `host.ns.console` (or a hung `host.open({ on })` handle) in the background, return, then later `host_apply` with the **same** `id` and poll that console (run or `output` / `read`).
 
 ## One console, one queue
 
-On `host.ns.console` (and on a `host.open()` handle), `run` is one-at-a-time. Wall time for several awaits is roughly the sum.
+On `host.ns.console` (and on a `host.open({ on })` handle), `run` is one-at-a-time. Wall time for several awaits is roughly the sum.
 
 Do not concurrently mutate the same working tree from two consoles.
 
 ## `exit` vs a child status
 
-A lone `exit` on `host.ns.console` ends that console. The next `host.ns.console.run` with the same `id` opens a fresh console (namespace bag still there).
+A lone `exit` on `host.ns.console` ends that console. The next `host.ns.console.run({ on }, line)` with the same `id` opens a fresh console (namespace bag still there).
 
 To return a status without killing the console, run that line in a child (`bash -c "exit 7"`, `cmd /c exit 7`, …).
 

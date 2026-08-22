@@ -83,13 +83,13 @@ export function createJsShellMcpServer() {
     {
       title: "Host eval",
       description:
-        "JavaScript code to execute. Has access to the 'host' global object. Example: 'const r = await host.run(\"echo hi\"); return { stdout: r.stdout, status: r.status };'",
+        "JavaScript code to execute. Has access to the 'host' global object. Example: 'const r = await host.run({ on: \"windows\" }, \"Write-Output hi\"); return { stdout: r.stdout, status: r.status, on: r.on };'",
       inputSchema: {
         code: z
           .string()
           .min(1)
           .describe(
-            "JavaScript code to execute. Has access to the 'host' global object. Example: 'const r = await host.run(\"echo hi\"); return { stdout: r.stdout, status: r.status };'",
+            "JavaScript code to execute. Has access to the 'host' global object. Example: 'const r = await host.run({ on: \"windows\" }, \"Write-Output hi\"); return { stdout: r.stdout, status: r.status, on: r.on };'",
           ),
         timeout: z
           .number()
@@ -103,7 +103,7 @@ export function createJsShellMcpServer() {
           .max(64)
           .optional()
           .describe(
-            "Agent namespace id. Omit to allocate. Always returned. Pass the same id on later calls so this agent does not share another agent's host.ns. host.run is one-shot; persistent shells hang on host.ns.console.",
+            "Agent namespace id. Omit to allocate. Always returned. Pass the same id on later calls so this agent does not share another agent's host.ns. host.run({ on }, line) is one-shot; persistent shells are host.open({ on }) hung on host.ns, or host.ns.console.run({ on }, line) then run(line).",
           ),
       },
     },

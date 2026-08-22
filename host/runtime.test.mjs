@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { listHostEnvironments } from "./environments.mjs";
 import {
   closeAllHostSessions,
   HOST_KIND,
@@ -9,14 +10,16 @@ import {
   runHostEdit,
 } from "./runtime.mjs";
 
+function firstWslOn() {
+  return listHostEnvironments().find((item) => item.via === "wsl")?.on || "";
+}
+
 function cdAndPwdLine(marker) {
-  return HOST_KIND === "windows"
-    ? `New-Item -ItemType Directory -Force -Path (Join-Path $HOME '${marker}') | Out-Null; Set-Location (Join-Path $HOME '${marker}'); (Get-Location).Path`
-    : `mkdir -p ~/${marker} && cd ~/${marker} && pwd`;
+  return `New-Item -ItemType Directory -Force -Path (Join-Path $HOME '${marker}') | Out-Null; Set-Location (Join-Path $HOME '${marker}'); (Get-Location).Path`;
 }
 
 function pwdLine() {
-  return HOST_KIND === "windows" ? "(Get-Location).Path" : "pwd";
+  return "(Get-Location).Path";
 }
 
 test("runHostEdit allocates a flow id and wraps the return value", async () => {
@@ -35,19 +38,15 @@ test("host.run is one-shot: cwd does not continue to the next run", async () => 
   const marker = `js-oneshot-${Date.now()}`;
   try {
     const result = await runHostEdit(
-      HOST_KIND === "windows"
-        ? `
-await host.run("New-Item -ItemType Directory -Force -Path (Join-Path $HOME '${marker}') | Out-Null; Set-Location (Join-Path $HOME '${marker}')");
-const here = await host.run("(Get-Location).Path");
-return { stdout: here.stdout, status: here.status };
-`
-        : `
-await host.run("mkdir -p ~/${marker} && cd ~/${marker}");
-const here = await host.run("pwd");
-return { stdout: here.stdout, status: here.status };
+      `
+await host.run({ on: "windows" }, "New-Item -ItemType Directory -Force -Path (Join-Path $HOME '${marker}') | Out-Null; Set-Location (Join-Path $HOME '${marker}')");
+const here = await host.run({ on: "windows" }, "(Get-Location).Path");
+return { stdout: here.stdout, status: here.status, on: here.on, via: here.via };
 `,
     );
     assert.equal(result.value.status, 0);
+    assert.equal(result.value.on, "windows");
+    assert.equal(result.value.via, "native");
     assert.doesNotMatch(String(result.value.stdout), new RegExp(marker));
   } finally {
     await closeAllHostSessions("test done");
@@ -61,7 +60,7 @@ test("host.ns.console persists cwd; host.ns bag persists; JS locals do not", asy
       `
 n = 41;
 host.ns.flag = 7;
-const here = await host.ns.console.run(${JSON.stringify(cdAndPwdLine(marker))});
+const here = await host.ns.console.run({ on: "windows" }, ${JSON.stringify(cdAndPwdLine(marker))});
 return { n, flag: host.ns.flag, stdout: here.stdout, status: here.status };
 `,
     );
@@ -94,8 +93,8 @@ return { nType: typeof n, flag: host.ns.flag, stdout: here.stdout, output: host.
 test("host.open extras close when the apply returns; namespace console does not", async () => {
   try {
     const first = await runHostEdit(`
-const sh = await host.open();
-await host.ns.console.run(${JSON.stringify(pwdLine())});
+const sh = await host.open({ on: "windows" });
+await host.ns.console.run({ on: "windows" }, ${JSON.stringify(pwdLine())});
 const listed = host.list().map((item) => item.id);
 return { extraId: sh.id, consoleId: host.ns.console.id, listed };
 `);
@@ -114,8 +113,8 @@ test("host.open hung on host.ns survives; unhung extra does not", async () => {
   const marker = `js-hung-${Date.now()}`;
   try {
     const first = await runHostEdit(`
-const kept = await host.open();
-const dropped = await host.open();
+const kept = await host.open({ on: "windows" });
+const dropped = await host.open({ on: "windows" });
 host.ns.dev = kept;
 const here = await kept.run(${JSON.stringify(cdAndPwdLine(marker))});
 return { keptId: kept.id, droppedId: dropped.id, stdout: here.stdout, status: here.status };
@@ -142,7 +141,7 @@ return { keptId: host.ns.dev.id, stdout: here.stdout, listed: host.list().map((i
 test("host.close drops hung consoles on this id", async () => {
   try {
     const first = await runHostEdit(`
-const sh = await host.open();
+const sh = await host.open({ on: "windows" });
 host.ns.dev = sh;
 await sh.run(${JSON.stringify(pwdLine())});
 return { extraId: sh.id };
@@ -171,49 +170,69 @@ test("invalid flow id is rejected", async () => {
   await assert.rejects(() => runHostEdit("return 1;", { id: "../nope" }), HostEditError);
 });
 
-test("spawn profile selects kind on run and open; hung profile object works", async () => {
-  const other = HOST_KIND === "windows" ? "wsl" : "windows";
-  const otherPwd = other === "windows" ? "(Get-Location).Path" : "pwd";
+test("spawn profile on selects windows vs WSL; hung profile object works", async () => {
+  const wslOn = firstWslOn();
+  if (!wslOn) return;
   try {
     const first = await runHostEdit(`
-const otherKind = ${JSON.stringify(other)};
-const pwd = ${JSON.stringify(otherPwd)};
-const shot = await host.run(pwd, { kind: otherKind });
-host.ns.proj = { kind: otherKind };
+const wslOn = ${JSON.stringify(wslOn)};
+const shot = await host.run({ on: wslOn }, "pwd");
+host.ns.proj = { on: wslOn };
 const sh = await host.open(host.ns.proj);
 host.ns.other = sh;
-const fromOpen = await sh.run(pwd);
+const fromOpen = await sh.run("pwd");
 return {
-  defaultKind: host.kind,
+  hostKind: host.kind,
+  catalog: host.environments.map((item) => item.on),
+  runOn: shot.on,
+  runVia: shot.via,
   runStatus: shot.status,
-  openKind: sh.kind,
+  openOn: sh.on,
+  openVia: sh.via,
   openStatus: fromOpen.status,
 };
 `);
-    assert.equal(first.value.defaultKind, HOST_KIND);
-    assert.equal(first.value.openKind, other);
+    assert.equal(first.value.hostKind, HOST_KIND);
+    assert.ok(first.value.catalog.includes("windows"));
+    assert.ok(first.value.catalog.includes(wslOn));
+    assert.equal(first.value.runOn, wslOn);
+    assert.equal(first.value.runVia, "wsl");
+    assert.equal(first.value.openOn, wslOn);
+    assert.equal(first.value.openVia, "wsl");
     assert.equal(first.value.runStatus, 0);
     assert.equal(first.value.openStatus, 0);
 
-    const second = await runHostEdit(`return { kind: host.ns.other.kind, projKind: host.ns.proj.kind };`, {
+    const second = await runHostEdit(`return { on: host.ns.other.on, projOn: host.ns.proj.on };`, {
       id: first.id,
     });
-    assert.equal(second.value.kind, other);
-    assert.equal(second.value.projKind, other);
+    assert.equal(second.value.on, wslOn);
+    assert.equal(second.value.projOn, wslOn);
   } finally {
     await closeAllHostSessions("test done");
   }
 });
 
-test("invalid spawn profile kind is rejected", async () => {
-  await assert.rejects(() => runHostEdit(`await host.run("pwd", { kind: "plan9" }); return 1;`), HostEditError);
+test("host.run and host.open reject missing on and old kind/distro", async () => {
+  await assert.rejects(() => runHostEdit(`await host.run("pwd"); return 1;`), /requires \(\{ on \}, line\)/);
+  await assert.rejects(() => runHostEdit(`await host.open(); return 1;`), /host.open requires \{ on \}/);
+  await assert.rejects(
+    () => runHostEdit(`await host.run({ on: "plan9" }, "pwd"); return 1;`),
+    HostEditError,
+  );
+  await assert.rejects(
+    () => runHostEdit(`await host.run({ kind: "wsl" }, "pwd"); return 1;`),
+    /use on, not kind\/distro/,
+  );
+  await assert.rejects(
+    () => runHostEdit(`await host.ns.console.run("pwd"); return 1;`),
+    /host.ns.console.run requires/,
+  );
 });
 
-test("normalizeSpawnProfile aliases kind and accepts nested profile", () => {
-  assert.equal(normalizeSpawnProfile({ kind: "pwsh" }).kind, "windows");
-  assert.equal(normalizeSpawnProfile({ kind: "linux" }).kind, "wsl");
-  assert.equal(normalizeSpawnProfile({ profile: { kind: "bash" } }).kind, "wsl");
-  assert.equal(normalizeSpawnProfile({}).kind, HOST_KIND);
+test("normalizeSpawnProfile requires on", () => {
+  assert.equal(normalizeSpawnProfile({ on: "windows" }).kind, "windows");
+  assert.throws(() => normalizeSpawnProfile({}), /on is required/);
+  assert.throws(() => normalizeSpawnProfile({ kind: "pwsh" }), /use on, not kind\/distro/);
 });
 
 const PNG_1X1_B64 =
