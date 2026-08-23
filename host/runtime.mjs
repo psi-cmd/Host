@@ -3,10 +3,8 @@ import { spawn } from "node:child_process";
 import vm from "node:vm";
 import {
   WSL_COMMAND_TIMEOUT_MS,
-  WSL_DISTRO,
   WSL_MAX_COMMAND_TIMEOUT_MS,
   WSL_MAX_OUTPUT_CHARS,
-  WSL_USER,
 } from "../config.mjs";
 import { listHostEnvironments, requireProfileLine, resolveHostEnvironment } from "./environments.mjs";
 import {
@@ -37,7 +35,8 @@ import {
 } from "./elevated.mjs";
 
 export const HOST_KIND = process.platform === "win32" ? "windows" : "wsl";
-export const HOST_DISTRO = process.platform === "win32" ? "Windows" : WSL_DISTRO;
+export const HOST_DISTRO = process.platform === "win32" ? "Windows" : process.env.WSL_DISTRO_NAME || "WSL";
+export const HOST_USER = process.platform === "win32" ? process.env.USERNAME || process.env.USER || "Windows" : process.env.USER || "WSL";
 export const DEFAULT_EDIT_TIMEOUT_MS = 25_000;
 export const MAX_EDIT_TIMEOUT_MS = 30_000;
 export const MAX_EDIT_CHARS = 100_000;
@@ -453,7 +452,7 @@ function ensureNamespace(flowId) {
   const key = String(flowId);
   let slot = namespaces.get(key);
   if (!slot) {
-    slot = { bag: Object.create(null), consoleSession: null, workspace: null, seenWslDistros: new Set() };
+    slot = { bag: Object.create(null), consoleSession: null, workspace: null, mcpReadmeDigests: new Map() };
     namespaces.set(key, slot);
   }
   return slot;
@@ -604,7 +603,7 @@ function createNamespaceApi(flowId) {
   return new Proxy(slot.bag, {
     get(target, prop, receiver) {
       if (prop === "console") return namespaceConsoleHandle(flowId);
-      if (prop === "mcp") return createHostMcpApi();
+      if (prop === "mcp") return createHostMcpApi(slot.mcpReadmeDigests);
       if (prop === "workspace") return hostFs(flowId).workspace;
       return Reflect.get(target, prop, receiver);
     },
@@ -622,7 +621,7 @@ function createNamespaceApi(flowId) {
     },
     getOwnPropertyDescriptor(target, prop) {
       if (prop === "console") return { configurable: true, enumerable: true, value: namespaceConsoleHandle(flowId) };
-      if (prop === "mcp") return { configurable: true, enumerable: true, value: createHostMcpApi() };
+      if (prop === "mcp") return { configurable: true, enumerable: true, value: createHostMcpApi(slot.mcpReadmeDigests) };
       if (prop === "workspace") return { configurable: true, enumerable: true, value: hostFs(flowId).workspace };
       return Reflect.getOwnPropertyDescriptor(target, prop);
     },
@@ -719,7 +718,7 @@ export function createHostApi(
     id: flowId,
     kind: HOST_KIND,
     distro: HOST_DISTRO,
-    user: WSL_USER,
+    user: HOST_USER,
     get environments() {
       return listHostEnvironments();
     },
@@ -727,17 +726,17 @@ export function createHostApi(
     get workspace() {
       return fsFor().workspace;
     },
-    read(filePath, opts) {
-      return fsFor().read(filePath, opts);
+    read(...args) {
+      return fsFor().read(...args);
     },
-    write(filePath, body, opts) {
-      return fsFor().write(filePath, body, opts);
+    write(...args) {
+      return fsFor().write(...args);
     },
-    replace(filePath, oldText, newText, opts) {
-      return fsFor().replace(filePath, oldText, newText, opts);
+    replace(...args) {
+      return fsFor().replace(...args);
     },
-    patch(v4aText, opts) {
-      return fsFor().patch(v4aText, opts);
+    patch(...args) {
+      return fsFor().patch(...args);
     },
     observe: {
       async image(input, opts = {}) {

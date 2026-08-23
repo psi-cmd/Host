@@ -3,10 +3,12 @@ import {
   choosePrimaryCaptionTrack,
   json3ToSegments,
   segmentsToTimestampedText,
-} from "./youtube-captions.mjs";
+} from "../../host/youtube-captions.mjs";
+import { clipSegmentsToRange, normalizeTranscriptRange } from "../shared/transcript-range.mjs";
 
 const PLAYER = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const MAX_FRAMES = 8;
+const YOUTUBE_SABR_RUNTIME_VERSION = new URL(import.meta.url).searchParams.get("instance") || "standalone";
 const playerByVideo = new Map();
 
 export const ANDROID_CLIENT = {
@@ -66,8 +68,23 @@ export function sapisidhash(sapisid, origin = "https://www.youtube.com") {
   return `SAPISIDHASH ${ts}_${hash}`;
 }
 
-export function youtubeCookieFromEnv() {
+export function youtubeCookieFromOptions(options = {}) {
+  const explicit = options.youtubeCookie ?? options.secrets?.YOUTUBE_COOKIE ?? options.secrets?.YOUTUBE_COOKIES;
+  if (explicit != null) return String(explicit).trim();
   return String(process.env.YOUTUBE_COOKIE || process.env.YOUTUBE_COOKIES || "").trim();
+}
+
+export function youtubeCookieFromEnv() {
+  return youtubeCookieFromOptions();
+}
+
+export function youtubeCredentialKey(options = {}) {
+  const cookie = youtubeCookieFromOptions(options);
+  return cookie ? createHash("sha256").update(cookie).digest("hex").slice(0, 16) : "anonymous";
+}
+
+function playerCacheKey(videoId, options = {}) {
+  return String(videoId) + ":" + youtubeCredentialKey(options);
 }
 
 export function cookieValue(header, name) {
@@ -107,7 +124,7 @@ export function pickHttpsVideoFormat(streaming, { maxHeight = 720, minHeight = 0
   return https.find((f) => Number(f.height || 0) >= floor) || null;
 }
 
-export async function innertubePlayer(videoId, spec, extraHeaders = {}) {
+export async function innertubePlayer(videoId, spec, extraHeaders = {}, extras = {}) {
   const res = await fetch(PLAYER, {
     method: "POST",
     headers: {
@@ -122,6 +139,7 @@ export async function innertubePlayer(videoId, spec, extraHeaders = {}) {
       videoId,
       contentCheckOk: true,
       racyCheckOk: true,
+      ...(extras.poToken ? { serviceIntegrityDimensions: { poToken: extras.poToken } } : {}),
     }),
     signal: AbortSignal.timeout(20000),
   });
@@ -129,15 +147,16 @@ export async function innertubePlayer(videoId, spec, extraHeaders = {}) {
   return { http: res.status, json, client: spec.client.clientName };
 }
 
-export async function resolvePlayer(videoId) {
-  const cached = playerByVideo.get(videoId);
+export async function resolvePlayer(videoId, options = {}) {
+  const key = playerCacheKey(videoId, options);
+  const cached = playerByVideo.get(key);
   if (cached) return cached;
   const attempts = [];
   const android = await innertubePlayer(videoId, ANDROID_CLIENT);
   attempts.push({ client: "ANDROID", playability: android.json?.playabilityStatus?.status || "" });
   if (android.json?.playabilityStatus?.status === "OK") {
     const result = { ...android, attempts };
-    playerByVideo.set(videoId, result);
+    playerByVideo.set(key, result);
     return result;
   }
 
@@ -145,24 +164,24 @@ export async function resolvePlayer(videoId) {
   attempts.push({ client: "IOS", playability: ios.json?.playabilityStatus?.status || "" });
   if (ios.json?.playabilityStatus?.status === "OK") {
     const result = { ...ios, attempts };
-    playerByVideo.set(videoId, result);
+    playerByVideo.set(key, result);
     return result;
   }
 
-  const cookie = youtubeCookieFromEnv();
+  const cookie = youtubeCookieFromOptions(options);
   if (cookie) {
     const web = await innertubePlayer(videoId, WEB_CLIENT, webAuthHeaders(cookie));
     attempts.push({ client: "WEB", playability: web.json?.playabilityStatus?.status || "" });
     if (web.json?.playabilityStatus?.status === "OK") {
       const result = { ...web, attempts, cookie: true };
-      playerByVideo.set(videoId, result);
+      playerByVideo.set(key, result);
       return result;
     }
   }
 
   const reason = android.json?.playabilityStatus?.reason || ios.json?.playabilityStatus?.reason || "player failed";
   const hint = /not a bot|LOGIN_REQUIRED/i.test(String(reason) + attempts.map((a) => a.playability).join(" "))
-    ? " Set YOUTUBE_COOKIE to a logged-in YouTube Cookie header (SAPISID included). This capability does not use Chrome CDP."
+    ? " Refresh the dedicated frozen YouTube session with npm run secrets:youtube, then reload youtube-observer. This capability does not use Chrome CDP."
     : "";
   throw new Error(`YouTube player ${attempts.map((a) => a.client + "=" + a.playability).join(" ")}: ${reason}.${hint}`);
 }
@@ -179,19 +198,22 @@ async function fetchJson3(baseUrl, ua, extraHeaders = {}) {
   return JSON.parse(text);
 }
 
-export async function nativeTranscript(value) {
+export async function nativeTranscript(value, options = {}) {
+  normalizeTranscriptRange(options);
   const videoId = parseVideoId(value);
-  const resolved = await resolvePlayer(videoId);
+  const resolved = await resolvePlayer(videoId, options);
   const json = resolved.json;
   const tracklist = json?.captions?.playerCaptionsTracklistRenderer;
   const chosen = choosePrimaryCaptionTrack(tracklist);
   if (!chosen?.track?.baseUrl) throw new Error("No primary YouTube caption track is available.");
   const track = chosen.track;
   const spec = resolved.client === "WEB" ? WEB_CLIENT : resolved.client === "IOS" ? IOS_CLIENT : ANDROID_CLIENT;
-  const extra = resolved.cookie ? webAuthHeaders(youtubeCookieFromEnv()) : {};
+  const extra = resolved.cookie ? webAuthHeaders(youtubeCookieFromOptions(options)) : {};
   const payload = await fetchJson3(track.baseUrl, spec.ua, extra);
-  const segments = json3ToSegments(payload);
-  if (!segments.length) throw new Error("Caption track decoded to zero cues.");
+  const allSegments = json3ToSegments(payload);
+  if (!allSegments.length) throw new Error("Caption track decoded to zero cues.");
+  const clipped = clipSegmentsToRange(allSegments, options);
+  const segments = clipped.segments;
   return {
     videoId,
     title: String(json?.videoDetails?.title || ""),
@@ -205,7 +227,9 @@ export async function nativeTranscript(value) {
     potSigned: /[?&]pot=/.test(String(track.baseUrl || "")),
     cueCount: segments.length,
     transcript: segmentsToTimestampedText(segments),
-    segments,
+    ...(clipped.range.ranged
+      ? { range: { startSeconds: clipped.range.startSeconds, ...(Number.isFinite(clipped.range.endSeconds) ? { endSeconds: clipped.range.endSeconds } : {}) } }
+      : {}),
     client: resolved.client,
   };
 }
@@ -261,14 +285,23 @@ async function ensureMediabunny() {
   mediabunnyReady = true;
 }
 
-async function decodeFramesFromInput(input, wanted, { quality, maxHeight, transport, itag, VideoSampleSink }) {
+async function decodeFramesFromInput(input, wanted, { quality, maxHeight, transport, itag, VideoSampleSink, gopStartMs }) {
   const frames = [];
   const maxWidth = maxHeight >= 1080 ? 1920 : maxHeight <= 360 ? 640 : 1280;
   try {
     const videoTrack = await input.getPrimaryVideoTrack();
     if (!videoTrack) throw new Error("No video track in the media.");
-    const duration = Number(await videoTrack.computeDuration()) || 0;
-    const timestamps = wanted.map((t) => (duration > 0 && t >= duration ? Math.max(0, duration * 0.5) : t));
+    let timestamps = wanted;
+    if (transport !== "sabr") {
+      const duration = Number(await videoTrack.computeDuration()) || 0;
+      timestamps = wanted.map((t) => (duration > 0 && t >= duration ? Math.max(0, duration * 0.5) : t));
+    } else {
+      const startSec = Number(gopStartMs || 0) / 1000;
+      timestamps = wanted.map((t) => {
+        if (startSec > 0 && t >= startSec) return t;
+        return Math.max(0, t);
+      });
+    }
     const sink = new VideoSampleSink(videoTrack);
     let index = 0;
     for await (const sample of sink.samplesAtTimestamps(timestamps)) {
@@ -304,6 +337,16 @@ async function decodeFramesFromInput(input, wanted, { quality, maxHeight, transp
   return frames;
 }
 
+function withTimeout(promise, ms, message) {
+  let timer;
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]);
+}
+
 export async function nativeFrames(value, times, opts = {}) {
   const videoId = parseVideoId(value);
   const wanted = normalizeTimes(times);
@@ -312,7 +355,16 @@ export async function nativeFrames(value, times, opts = {}) {
   const minHeight = maxHeight >= 720 ? maxHeight : 0;
   const wallStarted = Date.now();
   const forceSabr = !!opts.forceSabr;
-  const resolved = forceSabr ? null : await resolvePlayer(videoId);
+  let resolved = null;
+  let directError = null;
+  const shouldProbeDirect = !forceSabr && !opts.playerJson && (maxHeight <= 360 || playerByVideo.has(playerCacheKey(videoId, opts)));
+  if (shouldProbeDirect) {
+    try {
+      resolved = await resolvePlayer(videoId, opts);
+    } catch (error) {
+      directError = error;
+    }
+  }
   const format = resolved ? pickHttpsVideoFormat(resolved.json?.streamingData, { maxHeight, minHeight }) : null;
 
   await ensureMediabunny();
@@ -340,25 +392,66 @@ export async function nativeFrames(value, times, opts = {}) {
       VideoSampleSink,
     });
   } else {
-    const { fetchSabrVideoGops } = await import("./youtube-sabr.mjs");
+  const { fetchSabrVideoGops } = await import("./sabr.mjs?observer=" + YOUTUBE_SABR_RUNTIME_VERSION);
+    const credentialCookie = youtubeCookieFromOptions(opts);
+    const webPlayerFetcher = credentialCookie
+      ? (id) => innertubePlayer(id, WEB_CLIENT, webAuthHeaders(credentialCookie))
+      : undefined;
     const videoQuality = maxHeight >= 1080 ? "1080p" : maxHeight <= 360 ? "360p" : "720p";
-    const gops = await fetchSabrVideoGops(videoId, wanted, { videoQuality });
-    sabrMeta = gops[0] || null;
-    frames = [];
-    for (const gop of gops) {
-      const input = new Input({
-        source: new BufferSource(gop.bytes),
-        formats: ALL_FORMATS,
+    const decodeGops = async (gops) => {
+      const out = [];
+      for (const gop of gops) {
+        const input = new Input({
+          source: new BufferSource(gop.bytes),
+          formats: ALL_FORMATS,
+        });
+        out.push(
+          ...(await withTimeout(
+            decodeFramesFromInput(input, gop.times, {
+              quality,
+              maxHeight,
+              transport: "sabr",
+              itag: gop.itag,
+              VideoSampleSink,
+              gopStartMs: gop.startMs,
+            }),
+            8000,
+            `SABR decode timeout itag=${gop.itag}`,
+          )),
+        );
+      }
+      return out;
+    };
+    let gops;
+    try {
+      gops = await fetchSabrVideoGops(videoId, wanted, {
+        videoQuality,
+        playerJson: opts.playerJson,
+        youtubeCookie: credentialCookie,
+        webPlayerFetcher,
+        debug: !!opts.debug,
       });
-      frames.push(
-        ...(await decodeFramesFromInput(input, gop.times, {
-          quality,
-          maxHeight,
-          transport: "sabr",
-          itag: gop.itag,
-          VideoSampleSink,
-        })),
-      );
+    } catch (error) {
+      if (directError) error.cause = directError;
+      throw error;
+    }
+    sabrMeta = gops[0] || null;
+    try {
+      frames = await decodeGops(gops);
+      if (frames.some((f) => !f.ok)) throw new Error(frames.find((f) => !f.ok)?.error || "SABR frame decode failed");
+    } catch (error) {
+      const mime = String(gops[0]?.mimeType || "");
+      if (!/av01|\bav1\b|vp09|\bvp9\b|webm/i.test(mime) && gops[0]?.itag !== 398 && gops[0]?.itag !== 247) throw error;
+      gops = await fetchSabrVideoGops(videoId, wanted, {
+        videoQuality,
+        playerJson: opts.playerJson,
+        youtubeCookie: credentialCookie,
+        webPlayerFetcher,
+        preferAvc: true,
+        debug: !!opts.debug,
+      });
+      sabrMeta = gops[0] || null;
+      frames = await decodeGops(gops);
     }
     transport = "sabr";
     itag = sabrMeta?.itag;
@@ -381,10 +474,13 @@ export async function nativeFrames(value, times, opts = {}) {
 }
 
 export function createYoutubeCapability(_opts = {}) {
+  const secretCookie = String(_opts.secrets?.YOUTUBE_COOKIE || _opts.secrets?.YOUTUBE_COOKIES || "").trim();
+  const youtubeCookie = youtubeCookieFromOptions({ secrets: _opts.secrets, youtubeCookie: _opts.youtubeCookie });
+  const credentialSource = secretCookie ? "secrets.env:YOUTUBE_COOKIE" : youtubeCookie ? "process.env:YOUTUBE_COOKIE" : "none";
   let lastSnapshot = { url: "", videoId: "", title: "", durationSeconds: 0 };
   return {
-    transcript: async (value, _opts = {}) => {
-      const result = await nativeTranscript(value);
+    transcript: async (value, opts = {}) => {
+      const result = await nativeTranscript(value, { ...opts, youtubeCookie });
       lastSnapshot = {
         url: "https://www.youtube.com/watch?v=" + result.videoId,
         videoId: result.videoId,
@@ -394,7 +490,7 @@ export function createYoutubeCapability(_opts = {}) {
       return result;
     },
     frames: async (value, times, opts = {}) => {
-      const result = await nativeFrames(value, times, opts);
+      const result = await nativeFrames(value, times, { ...opts, youtubeCookie });
       lastSnapshot = {
         url: "https://www.youtube.com/watch?v=" + result.videoId,
         videoId: result.videoId,
@@ -403,8 +499,11 @@ export function createYoutubeCapability(_opts = {}) {
       };
       return result;
     },
-    snapshot: async () => ({ ...lastSnapshot, visibility: "hidden", ad: false }),
+    snapshot: async () => ({ ...lastSnapshot, visibility: "hidden", ad: false, loggedIn: !!youtubeCookie, credentialSource }),
     closeTab: async () => ({ closed: true, note: "no browser tab" }),
-    diagnostics: () => [],
+    diagnostics: async (opts = {}) => {
+      const { sabrDiagnostics } = await import("./sabr.mjs?observer=" + YOUTUBE_SABR_RUNTIME_VERSION);
+      return sabrDiagnostics(opts);
+    },
   };
 }

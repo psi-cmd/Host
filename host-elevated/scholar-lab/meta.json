@@ -1,0 +1,6 @@
+{
+  "name": "scholar-lab",
+  "summary": "Use the operator's persistent Google Scholar Labs browser profile to return normalized paper candidates; long queries can be polled across applies.",
+  "usageLine": "load then search(question) → {status, results[]}; pending: same id, poll. ranking stays with you.",
+  "requires": []
+}

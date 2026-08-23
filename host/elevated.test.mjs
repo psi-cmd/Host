@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   applyElevatedCatalogToSkill,
   ELEVATED_CATALOG_TOKEN,
+  elevatedCapabilityCacheDir,
   MAX_USAGE_LINE_CHARS,
   normalizeUsageLine,
   renderElevatedCatalog,
@@ -34,20 +35,29 @@ const PAGE_FACTORY = `async ({ host }) => {
 const USAGE_LINE = "load then search(question) → {question, label}.";
 
 let libraryDir = "";
+let cacheDir = "";
 let previousLibraryDir;
+let previousCacheDir;
 
 test.beforeEach(() => {
   previousLibraryDir = process.env.HOST_ELEVATED_DIR;
+  previousCacheDir = process.env.HOST_ELEVATED_CACHE_DIR;
   libraryDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-elevated-"));
+  cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-elevated-cache-"));
   process.env.HOST_ELEVATED_DIR = libraryDir;
+  process.env.HOST_ELEVATED_CACHE_DIR = cacheDir;
 });
 
 test.afterEach(async () => {
   await closeAllHostSessions("test done");
   if (libraryDir) fs.rmSync(libraryDir, { recursive: true, force: true });
+  if (cacheDir) fs.rmSync(cacheDir, { recursive: true, force: true });
   libraryDir = "";
+  cacheDir = "";
   if (previousLibraryDir === undefined) delete process.env.HOST_ELEVATED_DIR;
   else process.env.HOST_ELEVATED_DIR = previousLibraryDir;
+  if (previousCacheDir === undefined) delete process.env.HOST_ELEVATED_CACHE_DIR;
+  else process.env.HOST_ELEVATED_CACHE_DIR = previousCacheDir;
 });
 
 test("usageLine must be a single non-empty line", () => {
@@ -125,6 +135,27 @@ return {
   assert.equal(result.value.found.question, "b");
   assert.equal(result.value.found.label, "alpha");
   assert.equal(result.value.found.hostId, result.id);
+});
+
+test("load injects repo-scoped cacheDir and remove preserves runtime data", async () => {
+  const source = 'async ({ cacheDir }) => ({ cacheDir })';
+  const first = await runHostEdit(`
+await host.elevated.register({
+  name: "path-lab",
+  summary: "test capability paths",
+  usageLine: "load then inspect paths.",
+  doc: "test",
+  source: ${JSON.stringify(source)},
+});
+host.ns.paths = await host.elevated.load("path-lab");
+return host.ns.paths;
+`);
+  assert.equal(first.value.cacheDir, elevatedCapabilityCacheDir("path-lab"));
+  fs.writeFileSync(path.join(first.value.cacheDir, "keep.txt"), "keep");
+  const removed = await runHostEdit('return host.elevated.remove("path-lab");', { id: first.id });
+  assert.equal(removed.value.removed, true);
+  assert.equal(fs.existsSync(path.join(libraryDir, "path-lab")), false);
+  assert.equal(fs.readFileSync(path.join(first.value.cacheDir, "keep.txt"), "utf8"), "keep");
 });
 
 test("register without usageLine is rejected", async () => {
@@ -326,3 +357,31 @@ return await host.ns.sharp.ping();
   assert.equal(result.value.hostId, result.id);
 });
 
+
+
+test("each elevated load receives a fresh secrets.env snapshot", async () => {
+  const previous = process.env.HOST_SECRETS_FILE;
+  const secretsFile = path.join(libraryDir, "secrets.env");
+  process.env.HOST_SECRETS_FILE = secretsFile;
+  try {
+    fs.writeFileSync(secretsFile, "YOUTUBE_COOKIE=first\n");
+    const first = await runHostEdit(`
+await host.elevated.register({
+  name: "secret-lab",
+  summary: "test secret snapshots",
+  usageLine: "load then read cookie snapshot.",
+  doc: "test",
+  source: 'async ({ secrets }) => ({ cookie: secrets.YOUTUBE_COOKIE || "" })',
+});
+host.ns.one = await host.elevated.load("secret-lab");
+return host.ns.one;
+`);
+    assert.equal(first.value.cookie, "first");
+    fs.writeFileSync(secretsFile, "YOUTUBE_COOKIE=second\n");
+    const second = await runHostEdit(`host.ns.two = await host.elevated.load("secret-lab"); return host.ns.two;`, { id: first.id });
+    assert.equal(second.value.cookie, "second");
+  } finally {
+    if (previous === undefined) delete process.env.HOST_SECRETS_FILE;
+    else process.env.HOST_SECRETS_FILE = previous;
+  }
+});

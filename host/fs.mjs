@@ -2,11 +2,10 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { IS_WINDOWS_SHELL_BACKEND, WSL_DISTRO, WSL_USER } from "../config.mjs";
+import { resolveHostEnvironment, wslEnvironmentOn } from "./environments.mjs";
 import { applyChunksToText, parsePatch } from "./v4a.mjs";
 
-export const DEFAULT_FILE_WSL_DISTRO = IS_WINDOWS_SHELL_BACKEND ? "debian" : WSL_DISTRO;
-export const DEFAULT_FILE_WSL_USER = IS_WINDOWS_SHELL_BACKEND ? "psi-cmd" : WSL_USER;
+export const DEFAULT_FILE_WSL_USER = process.env.MCP_WSL_USER || (process.platform === "win32" ? "psi-cmd" : process.env.USER || "psi-cmd");
 export const MAX_READ_CHARS = 200_000;
 export const MAX_FILE_CHARS = 8_000_000;
 
@@ -83,27 +82,45 @@ function joinNative(root, relative) {
   return path.posix.join(root, ...parts);
 }
 
-function recordFromWindows(native, distro) {
+function environmentError(message) {
+  throw fileError(message);
+}
+
+function normalizeFileEnvironment(profile) {
+  if (!profile) return null;
+  if (typeof profile !== "object" || Array.isArray(profile)) environmentError("file environment must be an { on } object.");
+  if (!Object.hasOwn(profile, "on") || !String(profile.on || "").trim()) environmentError("file environment requires { on }.");
+  try {
+    const on = String(profile.on).trim().toLowerCase();
+    const user = profile.user ?? (on.startsWith("wsl-") ? DEFAULT_FILE_WSL_USER : undefined);
+    const env = resolveHostEnvironment({ on, user });
+    return { on: env.on, kind: env.kind, distro: env.distro, user: env.user };
+  } catch (error) {
+    environmentError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+function recordFromWindows(native, on = "windows") {
   return {
     native,
     posix: windowsPathToPosix(native),
     windows: native,
     kind: "windows",
-    distro: distro || "Windows",
+    distro: "Windows",
+    on,
   };
 }
 
-function recordFromWsl(posixPath, distro, user = DEFAULT_FILE_WSL_USER) {
+function recordFromWsl(posixPath, distro, user = DEFAULT_FILE_WSL_USER, on = wslEnvironmentOn(distro)) {
+  if (!String(distro || "").trim()) throw fileError("WSL path requires an explicit distro.");
   const posix = posixPath.startsWith("/") ? posixPath : `/${posixPath}`;
   const native = process.platform === "win32" ? posixToWslUnc(posix, distro) : posix;
-  return {
-    native,
-    posix,
-    windows: native,
-    kind: "wsl",
-    distro,
-    user,
-  };
+  return { native, posix, windows: native, kind: "wsl", distro, user, on };
+}
+
+function recordFromNativePosix(posixPath) {
+  const posix = posixPath.startsWith("/") ? posixPath : `/${posixPath}`;
+  return { native: posix, posix, windows: posix, kind: "posix", distro: "", user: process.env.USER || "", on: "host" };
 }
 
 function parseWslUnc(text, user = DEFAULT_FILE_WSL_USER) {
@@ -114,32 +131,33 @@ function parseWslUnc(text, user = DEFAULT_FILE_WSL_USER) {
   return recordFromWsl(posix, distro, user);
 }
 
-/**
- * Resolve a host path to a Node-native filesystem path.
- * `seenWslDistros` is a Set mutated when a WSL distro is observed.
- */
+function sameEnvironment(left, right) {
+  return String(left || "").toLowerCase() === String(right || "").toLowerCase();
+}
+
+function assertEnvironment(record, environment, originalPath) {
+  if (!environment) return record;
+  if (record.kind === "wsl") {
+    if (environment.kind !== "wsl" || !sameEnvironment(record.distro, environment.distro)) {
+      throw fileError(`path ${JSON.stringify(originalPath)} belongs to ${record.on}, not ${environment.on}`);
+    }
+    return { ...record, user: environment.user || record.user, on: environment.on };
+  }
+  if (record.kind === "windows") {
+    if (environment.kind === "windows") return { ...record, on: environment.on };
+    throw fileError(`path ${JSON.stringify(originalPath)} belongs to windows, not ${environment.on}`);
+  }
+  return record;
+}
+
+/** Resolve a host path. No WSL distro is selected implicitly. */
 export function resolveHostPath(input, opts = {}) {
   const raw = String(input ?? "");
   if (!raw.trim()) throw fileError("path must be a non-empty string.");
   const text = raw.trim();
   const kind = classifyHostPath(text);
-  const defaultDistro = opts.distro ? String(opts.distro).trim() : DEFAULT_FILE_WSL_DISTRO;
-  const defaultUser =
-    opts.user != null && String(opts.user).trim() ? String(opts.user).trim() : DEFAULT_FILE_WSL_USER;
-  const seen = opts.seenWslDistros instanceof Set ? opts.seenWslDistros : null;
-  const noteDistro = (name) => {
-    if (seen && name && name !== "Windows") seen.add(name);
-  };
-  const requireDistroIfAmbiguous = () => {
-    if (opts.distro != null && String(opts.distro).trim()) return;
-    if (!seen) return;
-    const others = [...seen].filter((name) => name.toLowerCase() !== DEFAULT_FILE_WSL_DISTRO.toLowerCase());
-    if (others.length > 0) {
-      throw fileError(
-        `POSIX path ${JSON.stringify(text)} is ambiguous after a second WSL distro was used; pass { distro } or a \\\\wsl$\\<distro>\\ UNC path`,
-      );
-    }
-  };
+  const environment = opts.environment || null;
+  const explicitUser = opts.user != null && String(opts.user).trim() ? String(opts.user).trim() : "";
 
   if (kind === "windows") {
     const winText = normalizeSlashesForWin(text);
@@ -148,60 +166,64 @@ export function resolveHostPath(input, opts = {}) {
     const match = body.match(/^([A-Za-z]):\\(.*)$/) || body.match(/^([A-Za-z]):\\?$/);
     if (!match) throw fileError(`not a Windows path: ${JSON.stringify(text)}`);
     const nativeCore = windowsNative(match[1], match[2] || "");
-    return recordFromWindows(long ? `\\\\?\\${nativeCore}` : nativeCore, "Windows");
+    return assertEnvironment(recordFromWindows(long ? `\\\\?\\${nativeCore}` : nativeCore), environment, text);
   }
 
   if (kind === "wsl-unc") {
-    const record = parseWslUnc(text, defaultUser);
-    noteDistro(record.distro);
-    return record;
+    return assertEnvironment(parseWslUnc(text, explicitUser || environment?.user || DEFAULT_FILE_WSL_USER), environment, text);
   }
 
   if (kind === "unc") {
-    return recordFromWindows(normalizeSlashesForWin(text), "Windows");
+    return assertEnvironment(recordFromWindows(normalizeSlashesForWin(text)), environment, text);
   }
 
   if (kind === "mnt-drive") {
     const match = text.match(MNT_DRIVE_RE);
-    return recordFromWindows(windowsNative(match[1], match[2] || ""), "Windows");
+    const record = recordFromWindows(windowsNative(match[1], match[2] || ""), environment?.on || "windows");
+    if (environment && environment.kind !== "windows" && environment.kind !== "wsl") {
+      throw fileError(`path ${JSON.stringify(text)} is not available in ${environment.on}`);
+    }
+    return record;
   }
 
-  if (kind === "home") {
-    requireDistroIfAmbiguous();
-    const rest = text === "~" ? "" : text.slice(2);
-    const posix = rest ? `/home/${DEFAULT_FILE_WSL_USER}/${rest.replace(/^\/+/, "")}` : `/home/${DEFAULT_FILE_WSL_USER}`;
-    noteDistro(defaultDistro);
-    return recordFromWsl(posix, defaultDistro, defaultUser);
-  }
-
-  if (kind === "posix") {
-    requireDistroIfAmbiguous();
-    noteDistro(defaultDistro);
-    return recordFromWsl(text, defaultDistro, defaultUser);
+  if (kind === "home" || kind === "posix") {
+    if (environment) {
+      if (environment.kind !== "wsl") {
+        throw fileError(`POSIX path ${JSON.stringify(text)} requires a wsl-<distro> environment, not ${environment.on}`);
+      }
+      const posix = kind === "home"
+        ? (text === "~" ? `/home/${environment.user}` : `/home/${environment.user}/${text.slice(2).replace(/^\/+/, "")}`)
+        : text;
+      return recordFromWsl(posix, environment.distro, environment.user, environment.on);
+    }
+    if (process.platform === "win32") {
+      throw fileError(`POSIX path ${JSON.stringify(text)} has no environment; pass { on: "wsl-<distro>" } or use a \\\\wsl$\\<distro>\\ path`);
+    }
+    if (kind === "home") {
+      const user = process.env.USER || DEFAULT_FILE_WSL_USER;
+      return recordFromNativePosix(text === "~" ? `/home/${user}` : `/home/${user}/${text.slice(2).replace(/^\/+/, "")}`);
+    }
+    return recordFromNativePosix(text);
   }
 
   const workspace = opts.workspace;
   if (!workspace?.native) {
-    throw fileError(
-      `relative path ${JSON.stringify(text)} needs host.workspace.set(...) first`,
-    );
+    throw fileError(`relative path ${JSON.stringify(text)} needs host.workspace.set(...) first`);
+  }
+  if (environment && workspace.on && !sameEnvironment(environment.on, workspace.on)) {
+    throw fileError(`relative path ${JSON.stringify(text)} inherits workspace ${workspace.on}, not ${environment.on}`);
   }
   const native = joinNative(workspace.native, text);
   if (workspace.kind === "wsl") {
     const posix = `${workspace.posix.replace(/\/+$/, "")}/${text.replace(/\\/g, "/")}`;
-    noteDistro(workspace.distro);
-    return {
-      native,
-      posix,
-      windows: native,
-      kind: "wsl",
-      distro: workspace.distro,
-      user: workspace.user || DEFAULT_FILE_WSL_USER,
-    };
+    return { ...workspace, native, posix, windows: native };
   }
-  return recordFromWindows(native, workspace.distro || "Windows");
+  if (workspace.kind === "posix") {
+    const posix = `${workspace.posix.replace(/\/+$/, "")}/${text.replace(/\\/g, "/")}`;
+    return { ...workspace, native: posix, posix, windows: posix };
+  }
+  return recordFromWindows(native, workspace.on || "windows");
 }
-
 export function cwdForKind(record, kind) {
   if (!record) return "";
   if (kind === "windows") return record.windows || record.native;
@@ -268,7 +290,8 @@ function needsLinuxMeta(record) {
 }
 
 function runWslScript(record, script, timeoutMs = 8_000) {
-  const distro = record.distro || DEFAULT_FILE_WSL_DISTRO;
+  const distro = String(record?.distro || "").trim();
+  if (!distro) throw fileError("WSL metadata operation requires an explicit distro.");
   const user = record.user || DEFAULT_FILE_WSL_USER;
   return new Promise((resolve, reject) => {
     const proc = spawn(
@@ -472,30 +495,87 @@ function countExact(haystack, needle) {
 }
 
 export function createHostFsApi(slot) {
-  if (!slot.seenWslDistros) slot.seenWslDistros = new Set();
-
-  const resolve = (filePath, opts = {}) =>
-    resolveHostPath(filePath, {
+  const isProfile = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "on"));
+  const rejectLegacyRouting = (opts, label) => {
+    if (!opts || typeof opts !== "object" || Array.isArray(opts)) return;
+    if (Object.hasOwn(opts, "distro") || Object.hasOwn(opts, "on")) {
+      throw fileError(label + ' routes files with a leading { on: "..." } profile; there is no default distro.');
+    }
+  };
+  const resolve = (filePath, opts = {}, profile = null) => {
+    rejectLegacyRouting(opts, "host file API");
+    return resolveHostPath(filePath, {
       workspace: slot.workspace,
-      distro: opts.distro,
+      environment: profile ? normalizeFileEnvironment(profile) : null,
       user: opts.user,
-      seenWslDistros: slot.seenWslDistros,
     });
+  };
+  const pathArgs = (first, second, third, label) => {
+    if (isProfile(first)) {
+      const opts = third ?? {};
+      rejectLegacyRouting(opts, label);
+      return { profile: first, filePath: second, opts };
+    }
+    const opts = second ?? {};
+    rejectLegacyRouting(opts, label);
+    return { profile: null, filePath: first, opts };
+  };
+  const writeArgs = (first, second, third, fourth) => {
+    if (isProfile(first)) {
+      const opts = fourth ?? {};
+      rejectLegacyRouting(opts, "host.write");
+      return { profile: first, filePath: second, body: third, opts };
+    }
+    const opts = third ?? {};
+    rejectLegacyRouting(opts, "host.write");
+    return { profile: null, filePath: first, body: second, opts };
+  };
+  const replaceArgs = (first, second, third, fourth, fifth) => {
+    if (isProfile(first)) {
+      const opts = fifth ?? {};
+      rejectLegacyRouting(opts, "host.replace");
+      return { profile: first, filePath: second, oldText: third, newText: fourth, opts };
+    }
+    const opts = fourth ?? {};
+    rejectLegacyRouting(opts, "host.replace");
+    return { profile: null, filePath: first, oldText: second, newText: third, opts };
+  };
+  const patchArgs = (first, second, third) => {
+    if (isProfile(first)) {
+      const opts = third ?? {};
+      rejectLegacyRouting(opts, "host.patch");
+      return { profile: first, v4aText: second, opts };
+    }
+    const opts = second ?? {};
+    rejectLegacyRouting(opts, "host.patch");
+    return { profile: null, v4aText: first, opts };
+  };
 
   const workspaceApi = {
     get() {
       return slot.workspace?.native ?? null;
     },
-    set(filePath, opts = {}) {
+    set(input, opts = {}) {
+      let profile = null;
+      let filePath = input;
+      if (isProfile(input)) {
+        profile = input;
+        filePath = input.cwd;
+        opts = {};
+        if (typeof filePath !== "string" || !filePath.trim()) {
+          throw fileError('host.workspace.set({ on, cwd }) requires a non-empty cwd.');
+        }
+      } else {
+        rejectLegacyRouting(opts, "host.workspace.set");
+      }
       const kind = classifyHostPath(filePath);
       if (kind === "relative") {
         throw fileError(`workspace must be an absolute path; got ${JSON.stringify(String(filePath))}`);
       }
       slot.workspace = resolveHostPath(filePath, {
         workspace: null,
-        distro: opts.distro,
+        environment: profile ? normalizeFileEnvironment(profile) : null,
         user: opts.user,
-        seenWslDistros: slot.seenWslDistros,
       });
       return slot.workspace.native;
     },
@@ -503,32 +583,36 @@ export function createHostFsApi(slot) {
 
   return {
     workspace: workspaceApi,
-    async read(filePath, opts = {}) {
-      const resolved = resolve(filePath, opts);
+    async read(first, second, third) {
+      const { profile, filePath, opts } = pathArgs(first, second, third, "host.read");
+      const resolved = resolve(filePath, opts, profile);
       const { text } = await loadFileText(resolved, { limit: MAX_FILE_CHARS });
       const slice = sliceReadText(text, opts);
       return { path: resolved.native, text: slice, bytes: byteLength(slice) };
     },
-    async readBytes(filePath, opts = {}) {
-      const resolved = resolve(filePath, opts);
+    async readBytes(first, second, third) {
+      const { profile, filePath, opts } = pathArgs(first, second, third, "host.readBytes");
+      const resolved = resolve(filePath, opts, profile);
       const stat = await inspectPath(resolved);
       if (!stat) throw fileError(`file not found: ${resolved.native}`);
       return fs.readFile(resolved.native);
     },
-    async write(filePath, body, opts = {}) {
+    async write(first, second, third, fourth) {
+      const { profile, filePath, body, opts } = writeArgs(first, second, third, fourth);
       if (typeof body !== "string") throw fileError("host.write body must be a string.");
-      const resolved = resolve(filePath, opts);
+      const resolved = resolve(filePath, opts, profile);
       return withPathLocks([resolved.native], async () => {
         await atomicWriteFile(resolved, body);
         return { path: resolved.native, bytes: byteLength(body) };
       });
     },
-    async replace(filePath, oldText, newText, opts = {}) {
+    async replace(first, second, third, fourth, fifth) {
+      const { profile, filePath, oldText, newText, opts } = replaceArgs(first, second, third, fourth, fifth);
       if (typeof oldText !== "string" || typeof newText !== "string") {
         throw fileError("host.replace old and new must be strings.");
       }
       if (oldText === "") throw fileError("host.replace old text must be non-empty.");
-      const resolved = resolve(filePath, opts);
+      const resolved = resolve(filePath, opts, profile);
       return withPathLocks([resolved.native], async () => {
         const { text } = await loadFileText(resolved);
         const matches = countExact(text, oldText);
@@ -548,12 +632,13 @@ export function createHostFsApi(slot) {
         return { path: resolved.native, bytes: byteLength(next), replaced: replaceAll ? matches : 1 };
       });
     },
-    async patch(v4aText, opts = {}) {
+    async patch(first, second, third) {
+      const { profile, v4aText, opts } = patchArgs(first, second, third);
       const parsed = parsePatch(v4aText);
       if (parsed.hunks.length === 0) throw fileError("No files were modified.");
       const planned = parsed.hunks.map((hunk) => {
-        const resolved = resolve(hunk.path, opts);
-        const dest = hunk.type === "update" && hunk.movePath ? resolve(hunk.movePath, opts) : null;
+        const resolved = resolve(hunk.path, opts, profile);
+        const dest = hunk.type === "update" && hunk.movePath ? resolve(hunk.movePath, opts, profile) : null;
         return { hunk, resolved, dest };
       });
       const lockPaths = planned.flatMap((item) =>

@@ -82,22 +82,23 @@ Accepts a path, `Uint8Array` / `Buffer`, a `data:image/...;base64,...` URL, or `
 
 Do **not** create or edit files through `host.run` / `tee` / `echo` / `base64 -d`. The edit string is already a JSON/JS channel; disk writes go through Node `fs`.
 
-Set a workspace before any **relative** path. It lives on this flow slot (same `id`) until `host.close()` or process restart. Absolute paths do not need it.
+File operations use the same `{ on }` environment profile as `host.run`; there is no default WSL distro. A self-describing absolute path (`C:\\...`, `\\\\wsl$\\Ubuntu\\...`, `/mnt/c/...`) may omit `on`. A bare POSIX path on Windows needs a leading profile. Set an environment-bound workspace before relative paths; relative file operations then inherit it.
 
 ```javascript
-host.workspace.set("/home/psi-cmd/work/app");
+const src = await host.read({ on: "wsl-ubuntu" }, "/home/psi-cmd/work/app/src/a.ts");
+
+host.workspace.set({ on: "wsl-ubuntu", cwd: "/home/psi-cmd/work/app" });
 host.workspace.get();
-const src = await host.read("src/a.ts");          // { path, text, bytes } — no line numbers
-await host.replace("src/a.ts", "old", "new");     // old must match exactly once
-await host.replace("src/a.ts", "x", "y", { replaceAll: true });
-await host.write("src/b.ts", body);               // whole file, atomic
-await host.patch(v4aText);                        // Codex V4A
+await host.replace("src/a.ts", "old", "new");     // inherits wsl-ubuntu
+await host.replace({ on: "wsl-ubuntu" }, "src/a.ts", "x", "y", { replaceAll: true });
+await host.write({ on: "wsl-ubuntu" }, "src/b.ts", body);
+await host.patch({ on: "wsl-ubuntu" }, v4aText);
 ```
 
 `workspace` is reserved (`host.workspace` / `host.ns.workspace`). Do not assign over it.
 
 - Relative file paths, and `host.run` / `host.open` with `{ on }` and no `cwd` after a set: use the workspace. Relative file paths throw if it is not set. Do not guess the gateway cwd.
-- Absolute paths: Windows drive (`C:\\`, `C:/`, `\\\\?\\C:\\`) stays on the Windows volume. `\\\\wsl$\\…` / `\\\\wsl.localhost\\…` keep their distro. POSIX `/home`, `/usr`, `/tmp`, `~/` map to `\\\\wsl$\\<default distro>`. `/mnt/c/…` becomes `C:\\…`. After a second WSL distro has been used on this id, POSIX paths without `{ distro }` or a UNC path throw.
+- Environment routing is explicit and flat: `host.read/write/replace/patch({ on: "wsl-ubuntu" }, ...)` pins that operation to Ubuntu; `wsl-debian` is a separate peer. `distro` is not a public file-routing option. If `on` and a self-describing path disagree (for example `wsl-ubuntu` plus a Debian UNC path), the operation throws.
 - Existing `host.ns.console` is not `cd`'d when you `set` workspace. A new default console or `host.open({ on })` without `cwd` starts in the workspace.
 - `replace` is exact text. If `old` occurs more than once, throw unless `{ replaceAll: true }`. No fuzzy match. Same-path `replace` / `write` / `patch` are queued (parallel edits to one file do not drop updates).
 - `write` overwrites the whole file and keeps the existing POSIX mode. Small edits should use `replace` or `patch`. On Windows, `C:\\` / `/mnt/c` use Node `fs.chmod`. POSIX and `\\\\wsl$\\` content still go over UNC; mode restore and symlink checks run inside the distro (`stat` / `chmod` / `test -L`) so 755 survives replace/write/patch.
@@ -184,16 +185,17 @@ Unknown `on` throws and lists `host.environments`.
 
 ## MCP clients (optional)
 
-Operator file `host_mcp.json` (or `HOST_MCP_FILE`) uses Cursor's `mcpServers` shape: `command`/`args`/`env`/`cwd` or `url`/`headers`. Codex `http_headers` / `bearer_token_env_var` are accepted.
+Operator file `host_mcp.json` (or `HOST_MCP_FILE`) uses Cursor's `mcpServers` shape: `command`/`args`/`env`/`cwd` or `url`/`headers`. Codex `http_headers` / `bearer_token_env_var` are accepted. A server may also set `README_FIRST` to a canonical local skill/manual path.
 
-`host.ns.mcp` is a reserved capability mount, not a user-owned handle: clients are process-wide, shared across flow ids, and survive `host.close()`. An empty object means no servers are configured yet. Names with `/` need brackets.
+`host.ns.mcp` is a reserved capability mount, not a user-owned handle: clients are process-wide and shared across flow ids, while a configured `README_FIRST` latch is flow-local. `list()` still exposes the synthetic `README_FIRST` **and the full upstream tool catalog** so the model can see the system shape before onboarding. Any other `call()` is rejected until that flow calls `README_FIRST`. The returned manual content is hashed; if the file changes, that flow is locked again. `host.close()` clears the flow latch but does not close the shared MCP client. An empty object means no servers are configured yet. Names with `/` need brackets.
 
 ```javascript
 const names = Object.keys(host.ns.mcp);
 const mem = host.ns.mcp["agent-memory"];
-const tools = await mem.list();
+const tools = await mem.list();                         // README_FIRST + full catalog
+const manual = await mem.call("README_FIRST", {});    // mandatory for this flow
 const digest = await mem.call("memory_digest", { scopes: ["project:foo"] });
-return { names, tools: tools.map((t) => t.name), digest };
+return { names, tools: tools.map((t) => t.name), manual, digest };
 ```
 
 Do not add servers from the edit. Do not wrap CDP-style session tools here when a native handle exists.
@@ -220,7 +222,7 @@ return { text };
 
 Both forms are valid; the second is useful only when the repeated structure is worth keeping.
 
-`host.elevated` is an operator-requested library of Node factories (`create : Host → Capability`), not a serialization of a live `host.ns` closure and not the apply sandbox. Apply stays `{ host, console }` (no `fetch` / `fs` / `setTimeout`). `load` compiles `create.mjs` as a Host-process ESM module: `fetch`, `import` of `npm -g` packages, and `process.env` (including `secrets.env`) are available there. Bare imports resolve against Host `node.exe`'s `npm root -g` — install `sharp`, `mediabunny`, and `@mediabunny/server` on that Node, not WSL. `host` is still this apply's object (`attach` / `launch` / `load` stay apply-gated). **Prefer a matching line below over `host.browser.launch` / `host.cdp` / scraping.** `load` in this apply and hang the return on `host.ns`. `host.close()` does not remove library entries.
+`host.elevated` is a project-local library of Node factories (`create : Host → Capability`), not a serialization of a live `host.ns` closure and not the apply sandbox. Apply stays `{ host, console }` (no `fetch` / `fs` / `setTimeout`). `load` compiles `create.mjs` as a Host-process ESM module: `fetch`, `import` of `npm -g` packages, and `process.env` (including `secrets.env`) are available there. Bare imports resolve against Host `node.exe`'s `npm root -g` — install `sharp`, `mediabunny`, and `@mediabunny/server` on that Node, not WSL. `host` is still this apply's object (`attach` / `launch` / `load` stay apply-gated). **Prefer a matching line below over `host.browser.launch` / `host.cdp` / scraping.** `load` in this apply and hang the return on `host.ns`. `host.close()` does not remove library entries or cache data. Tracked capability source lives under `host-elevated/<name>/`; runtime/derived data lives under ignored `.cache/host-elevated/<name>/`. `load` injects `{ host, secrets, cacheDir }`; source-relative files are normal module/file relationships and need no `sourceDir` contract. For an existing capability, edit that directory directly and call `load(name)` again to test the current working tree.
 
 ### Available
 
@@ -228,12 +230,12 @@ Both forms are valid; the second is useful only when the repeated structure is w
 
 `list()` returns `{ name, summary, usageLine }`. `doc(name)` is the semantic interface (those fields plus `doc`; no source). `source(name)` is the maintainer interface: factory text you can pass back to `register`. Do not call `source` while browsing `list`, and do not `return` the source from an apply unless this apply is revising it.
 
-After the user asked for a library entry: write a factory, then `await register`. Match an existing capability's field roles — `list()` plus `doc(name)` on **one** peer. Copy the contract, not the implementation. Do not `return` that peer's `doc` or `source`. `usageLine` values are already in **Available** above. A debug factory may use only `host`; a fuller factory may `fetch` / `import` global packages. Both `load` in the same Node factory runtime.
+After the user asked for a new library entry: write a factory, then `await register`; registration writes the tracked `host-elevated/<name>` definition. Match an existing capability's field roles — `list()` plus `doc(name)` on **one** peer. Copy the contract, not the implementation. Do not `return` that peer's `doc` or `source`. `usageLine` values are already in **Available** above. A debug factory may use only `host`; a fuller factory may `fetch` / `import` global packages. Both `load` in the same Node factory runtime.
 
 - `summary` — when to reach for it (no call, no substrate)
 - `usageLine` — the one happy-path call; anything else says `doc()`
 - `doc` — full methods, returns, apply/lifetime boundaries
-- `source` — `async ({ host }, opts) => …` only
+- `source` — `async ({ host, secrets, cacheDir }, opts) => …` only
 
 ```javascript
 // After the user asked for a library entry: rewrite as a factory, then register.

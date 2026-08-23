@@ -137,7 +137,7 @@ test("useWslCamoufoxBackend is opt-in; Windows defaults to native", () => {
 
 test("wslCamoufoxEnvFromLaunchOpts forwards coop, addon, and eval flags", () => {
   assert.deepEqual(wslCamoufoxEnvFromLaunchOpts({}), {});
-  const addon = "C:/Users/me/.cache/host-elevated/doi-article/playwright-captcha-addon";
+  const addon = "C:/Users/me/projects/chatgpt-tools-app/host-elevated/doi-article/playwright-captcha-addon";
   assert.deepEqual(
     wslCamoufoxEnvFromLaunchOpts({
       disable_coop: true,

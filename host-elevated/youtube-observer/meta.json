@@ -1,0 +1,6 @@
+{
+  "name": "youtube-observer",
+  "summary": "Primary-language YouTube captions and sparse frames via Innertube/SABR, without Chrome CDP.",
+  "usageLine": "load then frames(url, [t]); SABR is Node googlevideo, not Chrome. transcript(url) is Innertube.",
+  "requires": []
+}

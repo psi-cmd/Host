@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +56,15 @@ function assertNonEmptyString(value, label) {
   return value.trim();
 }
 
+function parseReadmeFirst(name, spec, configDir) {
+  if (spec.README_FIRST == null || spec.README_FIRST === "") return "";
+  const raw = interpolateEnvValue(
+    assertNonEmptyString(spec.README_FIRST, `mcpServers.${name}.README_FIRST`),
+    `mcpServers.${name}.README_FIRST`,
+  );
+  return path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(configDir, raw);
+}
+
 function parseStdioServer(name, spec, configDir) {
   const command = assertNonEmptyString(spec.command, `mcpServers.${name}.command`);
   let args = [];
@@ -69,10 +79,10 @@ function parseStdioServer(name, spec, configDir) {
   if (spec.cwd != null && spec.cwd !== "") {
     cwd = path.resolve(configDir, assertNonEmptyString(spec.cwd, `mcpServers.${name}.cwd`));
   }
-  return { name, type: "stdio", command, args, env, cwd };
+  return { name, type: "stdio", command, args, env, cwd, readmeFirst: parseReadmeFirst(name, spec, configDir) };
 }
 
-function parseHttpServer(name, spec) {
+function parseHttpServer(name, spec, configDir) {
   const urlText = assertNonEmptyString(spec.url, `mcpServers.${name}.url`);
   let url;
   try {
@@ -98,7 +108,7 @@ function parseHttpServer(name, spec) {
       headers.Authorization = `Bearer ${token}`;
     }
   }
-  return { name, type: "http", url: url.href, headers };
+  return { name, type: "http", url: url.href, headers, readmeFirst: parseReadmeFirst(name, spec, configDir) };
 }
 
 export function parseHostMcpConfig(raw, { configDir = process.cwd() } = {}) {
@@ -131,7 +141,7 @@ export function parseHostMcpConfig(raw, { configDir = process.cwd() } = {}) {
       continue;
     }
     if (typeRaw === "http" || typeRaw === "streamable-http" || (!typeRaw && hasUrl)) {
-      out.push(parseHttpServer(serverName, spec));
+      out.push(parseHttpServer(serverName, spec, configDir));
       continue;
     }
     throw new Error(`mcpServers.${serverName} must set command (stdio) or url (http).`);
@@ -259,23 +269,72 @@ function unwrapToolResult(result, toolName) {
   return result?.content ?? null;
 }
 
-function createServerHandle(name) {
+function readRequiredReadme(spec) {
+  if (!spec.readmeFirst) return null;
+  let text;
+  try {
+    text = fs.readFileSync(spec.readmeFirst, "utf8");
+  } catch (error) {
+    throw new Error(
+      `Failed to read README_FIRST for MCP ${JSON.stringify(spec.name)} from ${spec.readmeFirst}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return {
+    text,
+    digest: crypto.createHash("sha256").update(text, "utf8").digest("hex"),
+  };
+}
+
+function readmeTool() {
+  return {
+    name: "README_FIRST",
+    description: "Mandatory onboarding for this MCP system. Call this before any other tool. It returns the configured canonical skill/manual and unlocks this MCP for the current Host flow while that content version remains current.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  };
+}
+
+function createServerHandle(name, gateState) {
   return {
     name,
     async list() {
       const session = await ensureClient(name);
       const listed = await session.client.listTools();
-      return (listed.tools || []).map((tool) => ({
+      const tools = (listed.tools || []).map((tool) => ({
         name: tool.name,
         description: tool.description || "",
         inputSchema: tool.inputSchema,
       }));
+      if (!session.spec.readmeFirst) return tools;
+      if (tools.some((tool) => tool.name === "README_FIRST")) {
+        throw new Error(`MCP ${JSON.stringify(name)} already exposes README_FIRST; remove the Host README_FIRST latch or rename the upstream tool.`);
+      }
+      return [readmeTool(), ...tools];
     },
     async call(toolName, args = {}) {
       const tool = String(toolName ?? "").trim();
       if (!tool) throw new Error("host.ns.mcp call requires a tool name.");
       if (args != null && (typeof args !== "object" || Array.isArray(args))) {
         throw new Error(`host.ns.mcp.${name}.call arguments must be an object.`);
+      }
+      const spec = ensureConfig().servers.get(name);
+      if (!spec) throw missingServerError(name);
+      if (spec.readmeFirst) {
+        const readme = readRequiredReadme(spec);
+        if (tool === "README_FIRST") {
+          if (args && Object.keys(args).length > 0) {
+            throw new Error(`host.ns.mcp.${name}.README_FIRST takes no arguments.`);
+          }
+          gateState.set(name, readme.digest);
+          return readme.text;
+        }
+        if (gateState.get(name) !== readme.digest) {
+          gateState.delete(name);
+          throw new Error(
+            `MCP ${JSON.stringify(name)} requires README_FIRST before tool ${JSON.stringify(tool)}. Call README_FIRST first.`,
+          );
+        }
+      } else if (tool === "README_FIRST") {
+        throw new Error(`MCP ${JSON.stringify(name)} has no configured README_FIRST latch.`);
       }
       const session = await ensureClient(name);
       const result = await session.client.callTool({ name: tool, arguments: args && typeof args === "object" ? args : {} });
@@ -293,14 +352,14 @@ function missingServerError(name) {
   );
 }
 
-export function createHostMcpApi() {
+export function createHostMcpApi(gateState = new Map()) {
   return new Proxy(Object.create(null), {
     get(_target, prop) {
       if (typeof prop === "symbol") return undefined;
       if (prop === "then") return undefined;
       const name = String(prop);
       if (!ensureConfig().servers.has(name)) throw missingServerError(name);
-      return createServerHandle(name);
+      return createServerHandle(name, gateState);
     },
     set() {
       return false;
@@ -315,7 +374,7 @@ export function createHostMcpApi() {
     getOwnPropertyDescriptor(_target, prop) {
       if (typeof prop === "symbol") return undefined;
       if (!ensureConfig().servers.has(String(prop))) return undefined;
-      return { configurable: true, enumerable: true, value: createServerHandle(String(prop)) };
+      return { configurable: true, enumerable: true, value: createServerHandle(String(prop), gateState) };
     },
   });
 }

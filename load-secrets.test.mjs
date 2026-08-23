@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { applySecretsToEnv, loadLocalSecrets, parseSecretsEnv } from "./load-secrets.mjs";
+import { applySecretsToEnv, loadLocalSecrets, parseSecretsEnv, readLocalSecrets } from "./load-secrets.mjs";
 
 test("parseSecretsEnv accepts export, quotes, and comments", () => {
   const parsed = parseSecretsEnv(`
@@ -41,4 +41,29 @@ test("loadLocalSecrets reads a file and skips a missing file", () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+test("readLocalSecrets returns a fresh frozen snapshot without mutating env", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "secrets-snapshot-"));
+  const file = path.join(dir, "secrets.env");
+  fs.writeFileSync(file, "YOUTUBE_COOKIE=first\nBILIBILI_SESSDATA=sess\n");
+  try {
+    const env = { HOST_SECRETS_FILE: file };
+    const first = readLocalSecrets({ env });
+    assert.equal(first.secrets.YOUTUBE_COOKIE, "first");
+    assert.equal(env.YOUTUBE_COOKIE, undefined);
+    assert.equal(Object.isFrozen(first.secrets), true);
+    fs.writeFileSync(file, "YOUTUBE_COOKIE=second\n");
+    const second = readLocalSecrets({ env });
+    assert.equal(second.secrets.YOUTUBE_COOKIE, "second");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("parseSecretsEnv decodes shell-safe double-quoted secrets", () => {
+  const parsed = parseSecretsEnv('YOUTUBE_COOKIE="a; b=\\$x\\`y\\\\z\\\"q"\n');
+  assert.equal(parsed.YOUTUBE_COOKIE, 'a; b=$x`y\\z"q');
 });

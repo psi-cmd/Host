@@ -6,7 +6,9 @@ import {
   sapisidhash,
   cookieValue,
   pickHttpsVideoFormat,
-} from "./youtube-native.mjs";
+  youtubeCookieFromOptions,
+  youtubeCredentialKey,
+} from "./runtime.mjs";
 
 test("parseVideoId accepts watch, short, and bare ids", () => {
   assert.equal(parseVideoId("dQw4w9WgXcQ"), "dQw4w9WgXcQ");
@@ -49,4 +51,11 @@ test("pickHttpsVideoFormat refuses 360p https when hd720 minHeight is required",
     adaptiveFormats: [],
   };
   assert.equal(pickHttpsVideoFormat(streaming, { maxHeight: 720, minHeight: 720 }), null);
+});
+
+
+test("YouTube credential snapshots have distinct cache identities", () => {
+  assert.equal(youtubeCookieFromOptions({ secrets: { YOUTUBE_COOKIE: "cookie-a" } }), "cookie-a");
+  assert.notEqual(youtubeCredentialKey({ youtubeCookie: "cookie-a" }), youtubeCredentialKey({ youtubeCookie: "cookie-b" }));
+  assert.equal(youtubeCredentialKey({ youtubeCookie: "" }), "anonymous");
 });

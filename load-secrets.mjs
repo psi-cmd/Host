@@ -8,9 +8,10 @@ function unquote(value) {
   if (text.length >= 2) {
     const start = text[0];
     const end = text[text.length - 1];
-    if ((start === '"' && end === '"') || (start === "'" && end === "'")) {
-      return text.slice(1, -1);
+    if (start === '"' && end === '"') {
+      return text.slice(1, -1).replace(/\\(["\\$`])/g, "$1");
     }
+    if (start === "'" && end === "'") return text.slice(1, -1);
   }
   return text;
 }
@@ -38,10 +39,18 @@ export function applySecretsToEnv(vars, env = process.env) {
   return applied;
 }
 
-export function loadLocalSecrets({ file, env = process.env } = {}) {
+export function readLocalSecrets({ file, env = process.env } = {}) {
   const target = file || env.HOST_SECRETS_FILE || DEFAULT_SECRETS_FILE;
-  if (!target || !fs.existsSync(target)) return { file: target, loaded: false, keys: [] };
-  const vars = parseSecretsEnv(fs.readFileSync(target, "utf8"));
-  applySecretsToEnv(vars, env);
-  return { file: target, loaded: true, keys: Object.keys(vars) };
+  if (!target || !fs.existsSync(target)) {
+    return { file: target, loaded: false, keys: [], secrets: Object.freeze({}) };
+  }
+  const secrets = Object.freeze(parseSecretsEnv(fs.readFileSync(target, "utf8")));
+  return { file: target, loaded: true, keys: Object.keys(secrets), secrets };
+}
+
+export function loadLocalSecrets({ file, env = process.env } = {}) {
+  const snapshot = readLocalSecrets({ file, env });
+  if (!snapshot.loaded) return { file: snapshot.file, loaded: false, keys: [] };
+  applySecretsToEnv(snapshot.secrets, env);
+  return { file: snapshot.file, loaded: true, keys: snapshot.keys };
 }

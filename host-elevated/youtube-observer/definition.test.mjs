@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { importElevatedFactory } from "../../host/elevated.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const read = (name) => fs.readFileSync(path.join(here, name), "utf8");
+
+test("youtube observer tracked definition exposes transcript and sparse frames", () => {
+  const meta = JSON.parse(read("meta.json"));
+  const doc = read("doc.md");
+  const source = read("create.mjs");
+  assert.equal(meta.name, "youtube-observer");
+  assert.match(meta.usageLine, /frames\(url/);
+  assert.match(meta.usageLine, /transcript\(url\)/);
+  assert.match(meta.usageLine, /not Chrome/);
+  assert.match(doc, /transcript\(urlOrVideoId/);
+  assert.match(doc, /frames\(urlOrVideoId/);
+  assert.match(doc, /does not attach Chrome DevTools/);
+  assert.match(doc, /SabrStreamingAdapter/);
+  assert.match(doc, /SabrUmpProcessor/);
+  assert.match(doc, /hd720/);
+  assert.match(doc, /playerTimeMs/);
+  assert.match(doc, /server backoff/);
+  assert.match(doc, /no custom buffered-range hole rewrite/i);
+  assert.match(doc, /YOUTUBE_COOKIE/);
+  assert.equal(doc.includes("host.close()"), true);
+  assert.equal(doc.includes("wait for the Node SABR client"), false);
+  assert.equal(source.includes("sourceDir"), false);
+  assert.match(source, /\{ host, secrets, cacheDir \}/);
+  assert.match(source, /\.\/runtime\.mjs/);
+});
+
+test("youtube observer runtime stays Node/SABR-only and keeps one transcript body", () => {
+  const native = fs.readFileSync(new URL("./runtime.mjs", import.meta.url), "utf8");
+  assert.equal(native.includes("youtube-frame-grab"), false);
+  assert.equal(native.includes("youtube-transcript.mjs"), false);
+  assert.equal(native.includes("host.cdp"), false);
+  assert.equal(native.includes("sabr.mjs"), true);
+  assert.equal(native.includes("wait for the Node SABR client"), false);
+  assert.equal(/transcript: segmentsToTimestampedText\(segments\),\s*segments,/.test(native), false);
+});
+
+test("youtube observer tracked factory imports as Host ESM", async () => {
+  const factory = await importElevatedFactory(path.join(here, "create.mjs"));
+  assert.equal(typeof factory, "function");
+  const cap = await factory({ host: {}, secrets: {}, cacheDir: path.join(here, ".test-cache") });
+  assert.equal(typeof cap.transcript, "function");
+  assert.equal(typeof cap.frames, "function");
+  assert.equal(typeof cap.closeTab, "function");
+});

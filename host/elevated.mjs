@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { register } from "node:module";
-import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { readLocalSecrets } from "../load-secrets.mjs";
 
-export const DEFAULT_HOST_ELEVATED_DIR = path.join(os.homedir(), ".cache", "host-elevated");
+export const HOST_PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const DEFAULT_HOST_ELEVATED_DIR = path.join(HOST_PROJECT_ROOT, "host-elevated");
+export const DEFAULT_HOST_ELEVATED_CACHE_DIR = path.join(HOST_PROJECT_ROOT, ".cache", "host-elevated");
 export const ELEVATED_CATALOG_TOKEN = "{{elevated_catalog}}";
 export const MAX_USAGE_LINE_CHARS = 240;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -41,6 +43,12 @@ export function elevatedLibraryDir() {
   return DEFAULT_HOST_ELEVATED_DIR;
 }
 
+export function elevatedCacheDir() {
+  const raw = process.env.HOST_ELEVATED_CACHE_DIR;
+  if (raw != null && String(raw).trim() !== "") return path.resolve(String(raw).trim());
+  return DEFAULT_HOST_ELEVATED_CACHE_DIR;
+}
+
 export function normalizeElevatedName(name) {
   const text = String(name ?? "").trim();
   if (!NAME_RE.test(text)) {
@@ -53,6 +61,10 @@ export function normalizeElevatedName(name) {
 
 function itemDir(name) {
   return path.join(elevatedLibraryDir(), normalizeElevatedName(name));
+}
+
+export function elevatedCapabilityCacheDir(name) {
+  return path.join(elevatedCacheDir(), normalizeElevatedName(name));
 }
 
 function metaPath(name) {
@@ -118,14 +130,15 @@ export function storedSourceToRegisterable(source) {
   return text.replace(/^export\s+default\s+/, "").trim();
 }
 
-function factoryModuleHref(file) {
+function factoryModuleHref(file, instance = "") {
   const resolved = path.resolve(file);
   const stat = fs.statSync(resolved);
-  return `${pathToFileURL(resolved).href}?v=${stat.mtimeMs}-${stat.size}`;
+  const suffix = instance ? "&instance=" + encodeURIComponent(instance) : "";
+  return pathToFileURL(resolved).href + "?v=" + stat.mtimeMs + "-" + stat.size + suffix;
 }
 
-export async function importElevatedFactory(file) {
-  const mod = await import(factoryModuleHref(file));
+export async function importElevatedFactory(file, { instance = "" } = {}) {
+  const mod = await import(factoryModuleHref(file, instance));
   const factory = mod?.default;
   if (typeof factory !== "function") {
     throw new Error("elevated source must evaluate to a function.");
@@ -212,8 +225,11 @@ export async function loadElevatedCapability(name, host, opts) {
   if (!fs.existsSync(file)) {
     throw new Error(`elevated capability ${JSON.stringify(key)} is not registered.`);
   }
-  const factory = await importElevatedFactory(file);
-  return factory({ host }, opts);
+  const factory = await importElevatedFactory(file, { instance: Date.now() + "-" + Math.random() });
+  const { secrets } = readLocalSecrets();
+  const cacheDir = elevatedCapabilityCacheDir(key);
+  fs.mkdirSync(cacheDir, { recursive: true });
+  return factory({ host, secrets, cacheDir }, opts);
 }
 
 export function removeElevatedCapability(name) {

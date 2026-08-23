@@ -3,12 +3,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { wslEnvironmentOn } from "./environments.mjs";
 import { closeAllHostSessions, HostEditError, runHostEdit } from "./runtime.mjs";
 import {
   classifyHostPath,
   cwdForKind,
-  DEFAULT_FILE_WSL_DISTRO,
   DEFAULT_FILE_WSL_USER,
   pathMutexSize,
   resolveHostPath,
@@ -16,6 +14,9 @@ import {
   withPathLocks,
 } from "./fs.mjs";
 import { applyChunksToText, detectNewline, parsePatch, PatchParseError, seekSequence } from "./v4a.mjs";
+
+const UBUNTU_FILE_ENV = Object.freeze({ on: "wsl-ubuntu", kind: "wsl", distro: "Ubuntu", user: "psi-cmd" });
+const WINDOWS_FILE_ENV = Object.freeze({ on: "windows", kind: "windows", distro: "Windows", user: "Windows" });
 
 async function withTempDir(fn) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "host-fs-"));
@@ -37,42 +38,52 @@ test("classifyHostPath splits Windows, POSIX, UNC, and relative", () => {
   assert.equal(classifyHostPath("src/a.ts"), "relative");
 });
 
-test("resolveHostPath maps /mnt/c and POSIX silently", () => {
+test("resolveHostPath has no implicit WSL distro", () => {
   const mnt = resolveHostPath("/mnt/c/Users/foo");
   assert.equal(mnt.kind, "windows");
   assert.equal(mnt.native, "C:\\Users\\foo");
 
-  const posix = resolveHostPath("/home/psi-cmd/work");
-  assert.equal(posix.kind, "wsl");
-  assert.equal(posix.distro, DEFAULT_FILE_WSL_DISTRO);
-  assert.equal(posix.posix, "/home/psi-cmd/work");
   if (process.platform === "win32") {
-    assert.equal(posix.native, `\\\\wsl$\\${DEFAULT_FILE_WSL_DISTRO}\\home\\psi-cmd\\work`);
+    assert.throws(() => resolveHostPath("/home/psi-cmd/work"), /has no environment/);
+    assert.throws(() => resolveHostPath("~/app"), /has no environment/);
   }
 
-  const home = resolveHostPath("~/app");
-  assert.equal(home.posix, `/home/${DEFAULT_FILE_WSL_USER}/app`);
+  const posix = resolveHostPath("/home/psi-cmd/work", { environment: UBUNTU_FILE_ENV });
+  assert.equal(posix.kind, "wsl");
+  assert.equal(posix.on, "wsl-ubuntu");
+  assert.equal(posix.distro, "Ubuntu");
+  assert.equal(posix.posix, "/home/psi-cmd/work");
+  if (process.platform === "win32") {
+    assert.equal(posix.native, "\\\\wsl$\\Ubuntu\\home\\psi-cmd\\work");
+  }
+
+  const home = resolveHostPath("~/app", { environment: UBUNTU_FILE_ENV });
+  assert.equal(home.posix, "/home/psi-cmd/app");
 });
 
-test("resolveHostPath relative requires workspace; rejects ..", () => {
+test("explicit environment fences self-describing paths", () => {
+  const ubuntu = resolveHostPath("\\\\wsl$\\Ubuntu\\home\\psi-cmd\\a", { environment: UBUNTU_FILE_ENV });
+  assert.equal(ubuntu.on, "wsl-ubuntu");
+  assert.throws(
+    () => resolveHostPath("\\\\wsl$\\Debian\\home\\psi-cmd\\a", { environment: UBUNTU_FILE_ENV }),
+    /belongs to wsl-debian, not wsl-ubuntu/i,
+  );
+  assert.throws(() => resolveHostPath("C:/tmp/a", { environment: UBUNTU_FILE_ENV }), /belongs to windows/);
+  assert.throws(() => resolveHostPath("/home/a", { environment: WINDOWS_FILE_ENV }), /requires a wsl-<distro>/);
+  const mounted = resolveHostPath("/mnt/c/tmp/a", { environment: UBUNTU_FILE_ENV });
+  assert.equal(mounted.native, "C:\\tmp\\a");
+  assert.equal(mounted.on, "wsl-ubuntu");
+});
+
+test("relative paths inherit workspace environment and reject an explicit mismatch", () => {
   assert.throws(() => resolveHostPath("src/a.ts"), /workspace\.set/);
-  const workspace = resolveHostPath("C:/tmp/app");
+  const workspace = resolveHostPath("/home/psi-cmd/work", { environment: UBUNTU_FILE_ENV });
   const joined = resolveHostPath("src/a.ts", { workspace });
-  assert.equal(joined.native, path.join(workspace.native, "src", "a.ts"));
+  assert.equal(joined.posix, "/home/psi-cmd/work/src/a.ts");
+  assert.equal(joined.on, "wsl-ubuntu");
+  assert.throws(() => resolveHostPath("src/a.ts", { workspace, environment: WINDOWS_FILE_ENV }), /inherits workspace wsl-ubuntu/);
   assert.throws(() => resolveHostPath("../secret", { workspace }), /\.\./);
 });
-
-test("second WSL distro makes distro-less POSIX paths throw", () => {
-  const seen = new Set();
-  resolveHostPath("\\\\wsl$\\other-distro\\home\\a", { seenWslDistros: seen });
-  assert.throws(
-    () => resolveHostPath("/home/a", { seenWslDistros: seen }),
-    /second WSL distro/,
-  );
-  const explicit = resolveHostPath("/home/a", { distro: "other-distro", seenWslDistros: seen });
-  assert.equal(explicit.distro, "other-distro");
-});
-
 test("cwdForKind converts Windows workspace for wsl spawn", () => {
   const record = resolveHostPath("C:/work/app");
   assert.equal(cwdForKind(record, "windows"), "C:\\work\\app");
@@ -184,6 +195,35 @@ return { workspace: host.workspace.get(), once, all, uniqueErr, text: src.text, 
     await runHostEdit(`await host.close(); return 1;`, { id: first.id });
     const after = await runHostEdit(`return { workspace: host.workspace.get() };`, { id: first.id });
     assert.equal(after.value.workspace, null);
+  });
+});
+
+test("file APIs share the leading { on } environment profile", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("windows environment profile is unavailable");
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const result = await runHostEdit(`
+host.workspace.set({ on: "windows", cwd: ${JSON.stringify(dir)} });
+await host.write({ on: "windows" }, "profile.txt", "alpha\\n");
+await host.replace({ on: "windows" }, "profile.txt", "alpha", "beta");
+const patch = [
+  "*** Begin Patch",
+  "*** Update File: profile.txt",
+  "@@",
+  "-beta",
+  "+gamma",
+  "*** End Patch",
+].join("\\n");
+await host.patch({ on: "windows" }, patch);
+const read = await host.read({ on: "windows" }, "profile.txt");
+let legacyError = "";
+try { await host.read("profile.txt", { distro: "Ubuntu" }); } catch (error) { legacyError = error.message; }
+return { text: read.text, legacyError };
+`);
+    assert.equal(result.value.text, "gamma\n");
+    assert.match(result.value.legacyError, /leading \{ on/);
   });
 });
 
@@ -391,11 +431,13 @@ test("path mutex reclaims the map entry after the tail settles", async () => {
   assert.equal(pathMutexSize(), 0);
 });
 
+const TEST_WSL_ON = "wsl-ubuntu";
+
 async function wslFileMetaAvailable() {
   if (process.platform !== "win32") return false;
   try {
     const result = await runHostEdit(`
-const r = await host.run({ on: ${JSON.stringify(wslEnvironmentOn(DEFAULT_FILE_WSL_DISTRO))} }, "echo ok");
+const r = await host.run({ on: ${JSON.stringify(TEST_WSL_ON)}, user: ${JSON.stringify(DEFAULT_FILE_WSL_USER)} }, "echo ok");
 return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 `);
     return Number(result.value.status) === 0;
@@ -408,9 +450,8 @@ return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 
 async function withWslTempDir(fn) {
   const posix = `/tmp/host-fs-${Date.now()}-${cryptoRandom()}`;
-  const distro = DEFAULT_FILE_WSL_DISTRO;
   const user = DEFAULT_FILE_WSL_USER;
-  const wsl = { on: wslEnvironmentOn(distro), user };
+  const wsl = { on: TEST_WSL_ON, user };
   const setup = await runHostEdit(`
 const r = await host.run(${JSON.stringify(wsl)}, ${JSON.stringify(`mkdir -p ${posix}`)});
 return { status: r.status, stderr: r.stderr, stdout: r.stdout };
@@ -419,7 +460,7 @@ return { status: r.status, stderr: r.stderr, stdout: r.stdout };
     throw new Error(`WSL mkdir failed: ${(setup.value.stderr || setup.value.stdout || "").trim()}`);
   }
   try {
-    return await fn({ posix, distro, user, wsl });
+    return await fn({ posix, user, wsl });
   } finally {
     await runHostEdit(
       `await host.run(${JSON.stringify(wsl)}, ${JSON.stringify(`rm -rf ${posix}`)}); return 1;`,
@@ -437,9 +478,9 @@ test("WSL UNC replace/write/patch keep linux mode 755", { timeout: 60_000 }, asy
     t.skip("file WSL distro is not available");
     return;
   }
-  await withWslTempDir(async ({ posix, distro, user, wsl }) => {
+  await withWslTempDir(async ({ posix, user, wsl }) => {
     const result = await runHostEdit(`
-host.workspace.set(${JSON.stringify(posix)}, { distro: ${JSON.stringify(distro)}, user: ${JSON.stringify(user)} });
+host.workspace.set({ on: ${JSON.stringify("wsl-ubuntu")}, user: ${JSON.stringify(user)}, cwd: ${JSON.stringify(posix)} });
 await host.write("script.sh", "#!/bin/sh\\necho hi\\n");
 const chmod = await host.run(${JSON.stringify(wsl)}, "chmod 755 script.sh && stat -c %a script.sh");
 await host.replace("script.sh", "hi", "ok");
@@ -480,9 +521,9 @@ test("WSL UNC symlink is rejected as symlink unsupported", { timeout: 60_000 }, 
     t.skip("file WSL distro is not available");
     return;
   }
-  await withWslTempDir(async ({ posix, distro, user, wsl }) => {
+  await withWslTempDir(async ({ posix, user, wsl }) => {
     const result = await runHostEdit(`
-host.workspace.set(${JSON.stringify(posix)}, { distro: ${JSON.stringify(distro)}, user: ${JSON.stringify(user)} });
+host.workspace.set({ on: ${JSON.stringify("wsl-ubuntu")}, user: ${JSON.stringify(user)}, cwd: ${JSON.stringify(posix)} });
 await host.write("target.txt", "secret\\n");
 const link = await host.run(${JSON.stringify(wsl)}, "ln -s target.txt link.txt");
 let error = "";
