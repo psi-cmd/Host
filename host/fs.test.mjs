@@ -228,6 +228,50 @@ return { text: read.text, legacyError };
   });
 });
 
+test("bang write preserves the exact body and supports spaces in a workspace-relative path", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("windows environment profile is unavailable");
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const body = "'single' \"double\" `tick` ${literal} C:\\Temp\\x\r\nsecond line\r\n";
+    const source = [
+      `host.workspace.set({ on: "windows-bash", cwd: ${JSON.stringify(dir)} });`,
+      "! windows-bash write folder with spaces/raw body.txt",
+      "'single' \"double\" `tick` ${literal} C:\\Temp\\x",
+      "second line",
+      "! <EOF>",
+      'return await host.read({ on: "windows-bash" }, "folder with spaces/raw body.txt");',
+    ].join("\r\n");
+    const result = await runHostEdit(source);
+    assert.equal(result.value.text, body);
+    assert.equal(await fs.readFile(path.join(dir, "folder with spaces", "raw body.txt"), "utf8"), body);
+  });
+});
+
+test("bang patch sends a complete V4A payload through the existing atomic patch API", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("windows environment profile is unavailable");
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const source = [
+      `host.workspace.set({ on: "windows-bash", cwd: ${JSON.stringify(dir)} });`,
+      "! windows-bash patch",
+      "*** Begin Patch",
+      "*** Add File: raw-patch.txt",
+      "+first",
+      "+second",
+      "*** End Patch",
+      "! <EOF>",
+      'return await host.read({ on: "windows-bash" }, "raw-patch.txt");',
+    ].join("\n");
+    const result = await runHostEdit(source);
+    assert.equal(result.value.text, "first\nsecond\n");
+    assert.equal(await fs.readFile(path.join(dir, "raw-patch.txt"), "utf8"), "first\nsecond\n");
+  });
+});
+
 test("relative read without workspace throws; absolute does not", async () => {
   await withTempDir(async (dir) => {
     const abs = path.join(dir, "abs.txt");

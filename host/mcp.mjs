@@ -83,13 +83,13 @@ export function createJsShellMcpServer() {
     {
       title: "Host eval",
       description:
-        "JavaScript code to execute. Has access to the 'host' global object. Example: 'const r = await host.run({ on: \"windows\" }, \"Write-Output hi\"); return { stdout: r.stdout, status: r.status, on: r.on };'",
+        "JavaScript host-console edit with access to the 'host' global. First-column bang raw cells can embed unescaped run, console, write, and complete V4A patch payloads; call README_FIRST for the syntax. Example: 'const r = await host.run({ on: \"windows-bash\" }, \"pwd\"); return r;'",
       inputSchema: {
         code: z
           .string()
           .min(1)
           .describe(
-            "JavaScript code to execute. Has access to the 'host' global object. Example: 'const r = await host.run({ on: \"windows\" }, \"Write-Output hi\"); return { stdout: r.stdout, status: r.status, on: r.on };'",
+            "JavaScript host-console edit. host is in scope. First-column '! <profile> run|console|write|patch ...' raw cells end at '! <EOF>' and keep their payload outside JavaScript string escaping. Profiles are windows-bash, windows-pwsh, or wsl-<distro>. Call README_FIRST for the complete grammar.",
           ),
         timeout: z
           .number()

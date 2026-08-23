@@ -1,0 +1,198 @@
+const TARGET_RE = /^(?:[A-Za-z_$][A-Za-z0-9_$]*|host\.ns\.[A-Za-z_$][A-Za-z0-9_$]*)$/;
+const PROFILE_RE = /^(?:windows-bash|windows-pwsh|wsl-[a-z0-9][a-z0-9-]*)$/;
+const OPERATIONS = new Set(["run", "console", "write", "patch"]);
+const RESERVED_BARE_TARGETS = new Set([
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "let",
+  "new",
+  "null",
+  "return",
+  "static",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield",
+]);
+
+export class BangSyntaxError extends SyntaxError {
+  constructor(message, headerLine) {
+    super(`bang syntax at line ${headerLine}: ${message}`);
+    this.name = "BangSyntaxError";
+    this.headerLine = headerLine;
+  }
+}
+
+function sourceLines(source) {
+  const lines = [];
+  let start = 0;
+  let number = 1;
+  for (let index = 0; index < source.length; index += 1) {
+    if (source[index] !== "\n") continue;
+    const contentEnd = index > start && source[index - 1] === "\r" ? index - 1 : index;
+    lines.push({
+      number,
+      start,
+      end: index + 1,
+      text: source.slice(start, contentEnd),
+      eol: source.slice(contentEnd, index + 1),
+    });
+    start = index + 1;
+    number += 1;
+  }
+  if (start < source.length) {
+    lines.push({ number, start, end: source.length, text: source.slice(start), eol: "" });
+  }
+  return lines;
+}
+
+function invalid(line, message) {
+  throw new BangSyntaxError(message, line.number);
+}
+
+function requireTarget(line, target) {
+  if (!TARGET_RE.test(target) || (!target.startsWith("host.ns.") && RESERVED_BARE_TARGETS.has(target))) {
+    invalid(line, `invalid target ${JSON.stringify(target)}; expected an identifier or host.ns.<identifier>`);
+  }
+  return target;
+}
+
+function parseHeader(line) {
+  if (line.text === "! <EOF>") invalid(line, "unexpected ! <EOF>");
+  const body = line.text.slice(2);
+  if (!body) invalid(line, "empty bang header");
+
+  if (!/[ \t]/.test(body)) {
+    return { operation: "console", profile: null, target: requireTarget(line, body), shorthand: true };
+  }
+
+  const firstSeparator = body.search(/[ \t]/);
+  const profile = body.slice(0, firstSeparator);
+  if (!PROFILE_RE.test(profile)) {
+    invalid(
+      line,
+      `invalid profile ${JSON.stringify(profile)}; expected windows-bash, windows-pwsh, or wsl-<distro>`,
+    );
+  }
+
+  const afterProfile = body.slice(firstSeparator).replace(/^[ \t]+/, "");
+  if (!afterProfile) invalid(line, "missing operation");
+  const operationEnd = afterProfile.search(/[ \t]/);
+  const operation = operationEnd < 0 ? afterProfile : afterProfile.slice(0, operationEnd);
+  if (!OPERATIONS.has(operation)) {
+    invalid(line, `unknown operation ${JSON.stringify(operation)}; expected run, console, write, or patch`);
+  }
+  const rest = operationEnd < 0 ? "" : afterProfile.slice(operationEnd + 1);
+
+  if (operation === "patch") {
+    if (rest) invalid(line, "patch does not accept a path or target");
+    return { operation, profile };
+  }
+  if (operation === "write") {
+    if (!rest) invalid(line, "write requires a path");
+    return { operation, profile, path: rest };
+  }
+  if (!rest || /[ \t]/.test(rest)) {
+    invalid(line, `${operation} requires exactly one target`);
+  }
+  return { operation, profile, target: requireTarget(line, rest), shorthand: false };
+}
+
+function dispatcherNameFor(source) {
+  let suffix = 0;
+  while (source.includes(`__hostBangDispatcher${suffix}`)) suffix += 1;
+  return `__hostBangDispatcher${suffix}`;
+}
+
+function statementFor(cell, index, dispatcherName) {
+  const call = `${dispatcherName}`;
+  if (cell.operation === "run") return `{ ${cell.target} = await ${call}.run(${index}); }`;
+  if (cell.operation === "write") return `{ await ${call}.write(${index}); }`;
+  if (cell.operation === "patch") return `{ await ${call}.patch(${index}); }`;
+  if (cell.shorthand) {
+    return `{ await ${call}.console(${index}, typeof ${cell.target} === "undefined" ? undefined : ${cell.target}); }`;
+  }
+  return `{ if (typeof ${cell.target} === "undefined") ${cell.target} = await ${call}.open(${index}); await ${call}.console(${index}, ${cell.target}); }`;
+}
+
+/**
+ * Parse raw bang cells before JavaScript parsing and replace them with calls to
+ * a host-side dispatcher. Payloads and paths remain exclusively in `cells`.
+ */
+export function transformBangCells(input) {
+  const source = String(input ?? "");
+  const lines = sourceLines(source);
+  const transformedLines = lines.map((line) => ({ ...line }));
+  const dispatcherName = dispatcherNameFor(source);
+  const cells = [];
+  const apis = new Set();
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const headerLine = lines[index];
+    if (!headerLine.text.startsWith("! ")) continue;
+    const header = parseHeader(headerLine);
+    let eofIndex = index + 1;
+    while (eofIndex < lines.length && lines[eofIndex].text !== "! <EOF>") eofIndex += 1;
+    if (eofIndex >= lines.length) invalid(headerLine, "missing ! <EOF>");
+
+    const payloadStart = headerLine.end;
+    const payloadEnd = lines[eofIndex].start;
+    const cell = Object.freeze({
+      ...header,
+      payload: source.slice(payloadStart, payloadEnd),
+      headerLine: headerLine.number,
+    });
+    const cellIndex = cells.push(cell) - 1;
+    transformedLines[index].text = statementFor(cell, cellIndex, dispatcherName);
+    for (let consumed = index + 1; consumed <= eofIndex; consumed += 1) {
+      transformedLines[consumed].text = "";
+    }
+    apis.add(cell.operation === "console" ? "ns" : cell.operation);
+    index = eofIndex;
+  }
+
+  return Object.freeze({
+    source,
+    transformedSource: transformedLines.map((line) => line.text + line.eol).join(""),
+    cells: Object.freeze(cells),
+    apis: Object.freeze([...apis]),
+    dispatcherName,
+  });
+}
+
+export function listBangApis(source) {
+  try {
+    return transformBangCells(source).apis;
+  } catch {
+    return [];
+  }
+}

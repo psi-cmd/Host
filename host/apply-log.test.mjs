@@ -69,6 +69,29 @@ return await host.observe.image(buf);
   );
 });
 
+test("listHostApis classifies bang cells while logs keep raw source and hash", () => {
+  const source = [
+    "! windows-bash run shot",
+    "echo `raw` ${HOME}",
+    "! <EOF>",
+    "! windows-bash console host.ns.dev",
+    "pwd",
+    "! <EOF>",
+    "! windows-bash write raw.txt",
+    "body",
+    "! <EOF>",
+    "! windows-bash patch",
+    "*** Begin Patch",
+    "*** End Patch",
+    "! <EOF>",
+  ].join("\n");
+  assert.deepEqual(listHostApis(source), ["run", "write", "patch", "ns"]);
+  const entry = buildHostApplyEntry({ source, result: { id: "hbang", value: null } });
+  assert.equal(entry.source, source);
+  assert.equal(entry.sourceSha256, sourceSha256(source));
+  assert.deepEqual(entry.apis, ["run", "write", "patch", "ns"]);
+});
+
 test("previewText truncates and keeps the original char count", () => {
   assert.deepEqual(previewText("abcd", 3), { chars: 4, truncated: true, text: "abc" });
   assert.deepEqual(previewText("ab", 8), { chars: 2, truncated: false, text: "ab" });
@@ -163,6 +186,22 @@ test("handleHostEvalTool records a successful apply; runHostEdit does not", asyn
   await runHostEdit("return { skipped: true };");
   await flushHostApplyLog();
   assert.equal(readJsonl(logFile).length, 1);
+});
+
+test("handleHostEvalTool logs the original bang source and its API category", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("windows environment profile is unavailable");
+    return;
+  }
+  const source = "! windows-bash run shot\nprintf '%s\\n' '${literal}' `printf raw`\n! <EOF>\nreturn shot.status;";
+  const mcp = await handleHostEvalTool({ code: source });
+  assert.equal(mcp.isError, undefined);
+  await flushHostApplyLog();
+  const rows = readJsonl(logFile);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].source, source);
+  assert.equal(rows[0].sourceSha256, sourceSha256(source));
+  assert.deepEqual(rows[0].apis, ["run"]);
 });
 
 test("handleHostEvalTool records errors and observe stubs without image bytes", async () => {

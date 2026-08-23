@@ -507,7 +507,12 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
           argMap: { edit: "code" },
           inputSchema: {
             type: "object",
-            properties: { edit: { type: "string" } },
+            properties: {
+              edit: {
+                type: "string",
+                description: "JavaScript with optional first-column bang raw cells ending at ! <EOF>.",
+              },
+            },
             required: ["edit"],
           },
         },
@@ -525,6 +530,7 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     const apply = tools.find((tool) => tool.name === "host_apply");
     assert.equal(apply.inputSchema.required[0], "edit");
     assert.equal(Boolean(apply.inputSchema.properties.code), false);
+    assert.match(apply.inputSchema.properties.edit.description, /bang raw cells/);
 
     const skill = await callGatewayTool("host", "README_FIRST", {});
     const skillText = JSON.stringify(skill);
@@ -553,6 +559,20 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     const resumed = JSON.parse(again.content[0].text);
     assert.equal(resumed.id, payload.id);
     assert.equal(resumed.value.flow, payload.id);
+
+    if (process.platform === "win32") {
+      const rawSource = [
+        "! windows-bash run shot",
+        "printf '%s\\n' \"$(pwd)\" '${literal}' `printf raw`",
+        "! <EOF>",
+        "return { status: shot.status, stdout: shot.stdout };",
+      ].join("\n");
+      const rawResult = await callGatewayTool("host", "host_apply", { edit: rawSource });
+      const rawPayload = JSON.parse(rawResult.content[0].text);
+      assert.equal(rawPayload.value.status, 0);
+      assert.match(rawPayload.value.stdout, /\$\{literal\}/);
+      assert.match(rawPayload.value.stdout, /raw/);
+    }
 
     const pngBytes = [
       ...Buffer.from(

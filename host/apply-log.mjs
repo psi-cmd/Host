@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { promises as fsp } from "node:fs";
+import { listBangApis } from "./bang.mjs";
 
 export const DEFAULT_HOST_APPLY_LOG_FILE = path.join(os.homedir(), ".cache", "host-apply", "history.jsonl");
 export const DEFAULT_HOST_APPLY_LOG_VALUE_CHARS = 8_000;
@@ -50,7 +51,11 @@ export function previewText(value, maxChars = hostApplyLogValueChars()) {
 
 export function listHostApis(source) {
   const text = String(source ?? "");
-  return API_PATTERNS.filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
+  const found = new Set([
+    ...API_PATTERNS.filter(([, pattern]) => pattern.test(text)).map(([name]) => name),
+    ...listBangApis(text),
+  ]);
+  return API_PATTERNS.map(([name]) => name).filter((name) => found.has(name));
 }
 
 export function sourceSha256(source) {

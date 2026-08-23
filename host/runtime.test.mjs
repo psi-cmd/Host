@@ -83,6 +83,149 @@ return { bash, pwsh, locked, catalog: host.environments };
   }
 });
 
+test("bang run executes exact multiline Bash and PowerShell payloads and binds results", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows profiles are available only on Windows");
+    return;
+  }
+  try {
+    const source = [
+      "! windows-bash run bashShot",
+      "printf '%s\\n' '\"double\"' \"'single'\" 'C:\\Temp\\x' \"`printf backtick`\" \"$(printf substitution)\" '${literal}'",
+      "! <EOF>",
+      "! windows-pwsh run pwshShot",
+      "$value = 'C:\\Temp\\x'",
+      "Write-Output \"pwsh:${value}:`$literal\"",
+      "! <EOF>",
+      "return { bashShot, pwshShot };",
+    ].join("\n");
+    const result = await runHostEdit(source);
+    assert.equal(result.value.bashShot.status, 0);
+    assert.match(result.value.bashShot.stdout, /backtick/);
+    assert.match(result.value.bashShot.stdout, /substitution/);
+    assert.match(result.value.bashShot.stdout, /\$\{literal\}/);
+    assert.equal(result.value.pwshShot.status, 0);
+    assert.match(result.value.pwshShot.stdout, /pwsh:C:\\Temp\\x:\$literal/);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("bang console creates, reuses, and persists only host.ns targets across applies", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows profiles are available only on Windows");
+    return;
+  }
+  try {
+    const first = await runHostEdit(
+      [
+        "! windows-bash console dev",
+        "printf 'first\\n'",
+        "! <EOF>",
+        "! dev",
+        "printf 'second\\n'",
+        "! <EOF>",
+        "host.ns.saved = dev;",
+        "return { on: dev.on, output: dev.output };",
+      ].join("\n"),
+    );
+    assert.equal(first.value.on, "windows-bash");
+    assert.match(first.value.output, /first/);
+    assert.match(first.value.output, /second/);
+
+    const second = await runHostEdit(
+      [
+        "! windows-bash console host.ns.saved",
+        "printf 'third\\n'",
+        "! <EOF>",
+        "! host.ns.saved",
+        "printf 'fourth\\n'",
+        "! <EOF>",
+        "return { on: host.ns.saved.on, output: host.ns.saved.output, localGone: typeof dev };",
+      ].join("\n"),
+      { id: first.id },
+    );
+    assert.equal(second.value.on, "windows-bash");
+    assert.match(second.value.output, /third/);
+    assert.match(second.value.output, /fourth/);
+    assert.equal(second.value.localGone, "undefined");
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("bang console rejects missing, non-console, mismatched, and closed targets", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows profiles are available only on Windows");
+    return;
+  }
+  try {
+    await assert.rejects(
+      () => runHostEdit("! missing\npwd\n! <EOF>"),
+      /bang console target missing does not exist/,
+    );
+    await assert.rejects(
+      () => runHostEdit("host.ns.bad = {};\n! host.ns.bad\npwd\n! <EOF>"),
+      /is not a Host console/,
+    );
+
+    const first = await runHostEdit(
+      "! windows-bash console host.ns.dev\npwd\n! <EOF>\nreturn host.ns.dev.on;",
+    );
+    await assert.rejects(
+      () =>
+        runHostEdit("! windows-pwsh console host.ns.dev\nGet-Location\n! <EOF>", {
+          id: first.id,
+        }),
+      /uses "windows-bash", not "windows-pwsh"/,
+    );
+    await runHostEdit("await host.ns.dev.close(); return true;", { id: first.id });
+    await assert.rejects(
+      () => runHostEdit("! host.ns.dev\npwd\n! <EOF>", { id: first.id }),
+      /closed/,
+    );
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("bang parsing is side-effect free and a failed bang call stops later JavaScript", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows profiles are available only on Windows");
+    return;
+  }
+  let syntaxId = "";
+  await assert.rejects(
+    () => runHostEdit("host.ns.touched = true;\n! windows-bash run result\necho no eof"),
+    (error) => {
+      syntaxId = error.sessionId;
+      return error instanceof HostEditError && /bang syntax at line 2: missing ! <EOF>/.test(error.message);
+    },
+  );
+  const untouched = await runHostEdit("return typeof host.ns.touched;", { id: syntaxId });
+  assert.equal(untouched.value, "undefined");
+
+  let flowId = "";
+  try {
+    await runHostEdit(
+      [
+        "host.ns.after = false;",
+        "! windows-bash write relative-without-workspace.txt",
+        "body",
+        "! <EOF>",
+        "host.ns.after = true;",
+      ].join("\n"),
+    );
+  } catch (error) {
+    flowId = error.sessionId;
+    assert.match(error.message, /workspace/i);
+  }
+  assert.ok(flowId);
+  const stopped = await runHostEdit("return host.ns.after;", { id: flowId });
+  assert.equal(stopped.value, false);
+  await closeAllHostSessions("test done");
+});
+
 test("windows-bash persistent session stays on its locked profile", async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");

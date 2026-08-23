@@ -256,17 +256,56 @@ host.ns.lab = await host.elevated.load("lab");
 return await host.ns.lab.search("b");
 ```
 
+## Raw bang cells
+
+Use a first-column bang cell when a command, file body, or V4A patch would otherwise require JavaScript string escaping. The body is captured before JavaScript parsing and passed directly to the existing Host API:
+
+```text
+! windows-bash run result
+printf '%s\n' "$(pwd)" '${literal}' `date`
+! <EOF>
+
+! windows-pwsh console host.ns.dev
+Set-Location 'C:\Program Files'
+Get-Location
+! <EOF>
+
+! host.ns.dev
+Get-ChildItem
+! <EOF>
+
+! windows-bash write path with spaces/script.sh
+#!/usr/bin/env bash
+echo "$HOME"
+! <EOF>
+
+! windows-bash patch
+*** Begin Patch
+*** Update File: src/example.js
+@@
+-old
++new
+*** End Patch
+! <EOF>
+```
+
+Full headers always name a locked profile: `windows-bash`, `windows-pwsh`, or `wsl-<distro>`. Operations are exactly `run`, `console`, `write`, and `patch`; there is no `shell` alias. A run result or console handle target is either a plain identifier or `host.ns.<identifier>`. Plain identifiers last only for this apply. A `host.ns.*` console can be reused by later applies with the same flow id.
+
+`console` creates the target with `host.open({ on })` only when it does not exist. An existing target must be a Host console on the same profile. The short `! <target>` form only reuses an existing console. `write` treats the rest of its header as the path, including spaces. `patch` accepts no header path: its body is one complete V4A patch, and relative paths use `host.workspace`.
+
+Both the header and the exact `! <EOF>` marker must begin in column 1. Payload text between them retains LF/CRLF, the final newline, quotes, backslashes, template syntax, and shell metacharacters. The literal line `! <EOF>` cannot occur inside a raw payload; use ordinary JavaScript for that rare case. Because bang scanning happens before JavaScript lexing, a column-1 bang marker inside a comment or template is still protocol syntax.
+
 ## Each apply is new JS
 
 Helpers and assignments from a previous apply are gone unless you stored them on `host.ns`. Put continuation in the namespace, files, pid files, or the JSON you `return`. The sandbox is `{ host, console }` (no `setTimeout` / `fs`).
 
 ## edit quoting
 
-The edit is host-console statements (`host` is in scope). File bodies belong in JS strings passed to `host.write` / `host.replace` / `host.patch`, not in a shell line.
+The edit is host-console statements (`host` is in scope). Use raw bang cells for multiline run/console commands, file bodies, and complete V4A patches. Ordinary `host.write` / `host.replace` / `host.patch` calls remain available when JavaScript values are more convenient.
 
-`host.run` / `host.ns.console.run` then feed a **short** line to that profile (`on` is `windows-bash`, `windows-pwsh`, or `wsl-ubuntu` / `wsl-debian`). That is a second language whose grammar is fixed by the profile. Nested quotes break in the **outer** edit before any line runs (for example a JS template literal that contains shell backticks).
+`host.run` / `host.ns.console.run` feed a line to a profile whose grammar is fixed by `on`. For ordinary JavaScript calls, nested quotes can still break in the outer edit; use a bang cell when the payload should bypass JavaScript string escaping.
 
-Do not base64 a short command. Do not base64 a file body to pipe through the shell; use the file APIs. Keep run lines short. Return a JSON-serializable value from the edit. Pictures go through `host.observe.image`, not that JSON value.
+Do not base64 a command or file body merely to avoid quoting. Use a raw cell or the file APIs. Return a JSON-serializable value from the edit. Pictures go through `host.observe.image`, not that JSON value.
 
 ## Deadline vs stopping a process
 

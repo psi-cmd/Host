@@ -25,6 +25,7 @@ import {
 import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
+import { transformBangCells } from "./bang.mjs";
 import {
   listElevatedCapabilities,
   loadElevatedCapability,
@@ -1017,7 +1018,66 @@ function createDeadlineControl(deadlineMs, sessionId) {
   };
 }
 
-async function runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId, applyGate) {
+function createBangDispatcher(host, cells, sessionId) {
+  const requireCell = (index, operation) => {
+    const cell = cells[index];
+    if (!cell || cell.operation !== operation) {
+      throw new HostEditError(`invalid internal bang cell ${index} for ${operation}`, sessionId);
+    }
+    return cell;
+  };
+  const requireConsole = (cell, handle) => {
+    if (!consoleHandles.has(handle)) {
+      throw new HostEditError(`bang console target ${cell.target} is not a Host console`, sessionId);
+    }
+    if (cell.profile && handle.on !== cell.profile) {
+      throw new HostEditError(
+        `bang console target ${cell.target} uses ${JSON.stringify(handle.on)}, not ${JSON.stringify(cell.profile)}`,
+        sessionId,
+      );
+    }
+    return handle;
+  };
+  return Object.freeze({
+    run(index) {
+      const cell = requireCell(index, "run");
+      return host.run({ on: cell.profile }, cell.payload);
+    },
+    write(index) {
+      const cell = requireCell(index, "write");
+      return host.write({ on: cell.profile }, cell.path, cell.payload);
+    },
+    patch(index) {
+      const cell = requireCell(index, "patch");
+      return host.patch({ on: cell.profile }, cell.payload);
+    },
+    open(index) {
+      const cell = requireCell(index, "console");
+      if (!cell.profile || cell.shorthand) {
+        throw new HostEditError(`bang console cell ${index} cannot create a console`, sessionId);
+      }
+      return host.open({ on: cell.profile });
+    },
+    console(index, handle) {
+      const cell = requireCell(index, "console");
+      if (handle == null) {
+        throw new HostEditError(`bang console target ${cell.target} does not exist`, sessionId);
+      }
+      return requireConsole(cell, handle).run(cell.payload);
+    },
+  });
+}
+
+async function runEphemeralJs(
+  host,
+  consoleProxy,
+  source,
+  dispatcher,
+  dispatcherName,
+  deadlineMs,
+  sessionId,
+  applyGate,
+) {
   const sandbox = { host, console: consoleProxy };
   vm.createContext(sandbox, { name: `host-js:${sessionId}` });
   const deadline = createDeadlineControl(deadlineMs, sessionId);
@@ -1032,7 +1092,8 @@ async function runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId,
   }
   try {
     return await turnstileApplyGate.run(gateStore, () => {
-      const pending = vm.runInContext(`(async () => {\n${source}\n})()`, sandbox);
+      const run = vm.runInContext(`(async (${dispatcherName}) => {\n${source}\n})`, sandbox);
+      const pending = run(dispatcher);
       return Promise.race([pending, deadline.expired]);
     });
   } finally {
@@ -1088,10 +1149,17 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
   }
 
   const sessionId = normalizeFlowId(id) || allocateFlowId();
+  let bang;
+  try {
+    bang = transformBangCells(source);
+  } catch (error) {
+    failWithSession(sessionId, error);
+  }
   const deadlineMs = normalizeEditTimeoutMs(timeoutMs);
   const logs = [];
   const applyGate = { active: true, extraIds: new Set(), observations: [], deadlineMs };
   const host = createHostApi(sessionId, applyGate);
+  const bangDispatcher = createBangDispatcher(host, bang.cells, sessionId);
   const consoleProxy = {
     log: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
     info: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
@@ -1101,7 +1169,16 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
 
   let value;
   try {
-    value = await runEphemeralJs(host, consoleProxy, source, deadlineMs, sessionId, applyGate);
+    value = await runEphemeralJs(
+      host,
+      consoleProxy,
+      bang.transformedSource,
+      bangDispatcher,
+      bang.dispatcherName,
+      deadlineMs,
+      sessionId,
+      applyGate,
+    );
   } catch (error) {
     failWithSession(sessionId, error);
   } finally {
