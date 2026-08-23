@@ -372,6 +372,10 @@ test("camoufox launch screenshot observe", async (t) => {
     return;
   }
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "camoufox-profile-"));
+  t.after(async () => {
+    await closeAllHostSessions("test profile cleanup");
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  });
   const result = await runHostEdit(
     `
 host.ns.web = await host.browser.launch({

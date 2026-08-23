@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { listHostEnvironments } from "./environments.mjs";
 import {
@@ -14,8 +17,10 @@ function firstWslOn() {
   return listHostEnvironments().find((item) => item.via === "wsl")?.on || "";
 }
 
-function cdAndPwdLine(marker) {
-  return `New-Item -ItemType Directory -Force -Path (Join-Path $HOME '${marker}') | Out-Null; Set-Location (Join-Path $HOME '${marker}'); (Get-Location).Path`;
+function runtimeTempDir(t, label) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `host-runtime-${label}-`));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
 }
 
 function pwdLine() {
@@ -34,19 +39,21 @@ test("runHostEdit allocates a flow id and wraps the return value", async () => {
   }
 });
 
-test("host.run is one-shot: cwd does not continue to the next run", async () => {
-  const marker = `js-oneshot-${Date.now()}`;
+test("host.run is one-shot: cwd does not continue to the next run", async (t) => {
+  const dir = runtimeTempDir(t, "oneshot");
+  const marker = path.basename(dir);
   try {
     const result = await runHostEdit(
       `
-await host.run({ on: "windows-pwsh" }, "New-Item -ItemType Directory -Force -Path (Join-Path $HOME '${marker}') | Out-Null; Set-Location (Join-Path $HOME '${marker}')");
+const moved = await host.run({ on: "windows-pwsh", cwd: ${JSON.stringify(dir)} }, "(Get-Location).Path");
 const here = await host.run({ on: "windows-pwsh" }, "(Get-Location).Path");
-return { stdout: here.stdout, status: here.status, on: here.on, via: here.via };
+return { moved: moved.stdout, stdout: here.stdout, status: here.status, on: here.on, via: here.via };
 `,
     );
     assert.equal(result.value.status, 0);
     assert.equal(result.value.on, "windows-pwsh");
     assert.equal(result.value.via, "native");
+    assert.match(String(result.value.moved), new RegExp(marker));
     assert.doesNotMatch(String(result.value.stdout), new RegExp(marker));
   } finally {
     await closeAllHostSessions("test done");
@@ -231,13 +238,13 @@ test("windows-bash persistent session stays on its locked profile", async (t) =>
     t.skip("Windows profiles are available only on Windows");
     return;
   }
-  const marker = `js-git-bash-${Date.now()}`;
-  const cdLine = `mkdir -p "$HOME/${marker}" && cd "$HOME/${marker}" && pwd`;
+  const dir = runtimeTempDir(t, "git-bash");
+  const marker = path.basename(dir);
   try {
     const first = await runHostEdit(`
-const sh = await host.open({ on: "windows-bash" });
+const sh = await host.open({ on: "windows-bash", cwd: ${JSON.stringify(dir)} });
 host.ns.gitbash = sh;
-const here = await sh.run(${JSON.stringify(cdLine)});
+const here = await sh.run("pwd");
 return { profile: sh.profile, shell: sh.shell, status: here.status, stdout: here.stdout };
 `);
     assert.equal(first.value.profile, "windows-bash");
@@ -257,14 +264,15 @@ return { profile: host.ns.gitbash.profile, status: here.status, stdout: here.std
   }
 });
 
-test("host.ns.console persists cwd; host.ns bag persists; JS locals do not", async () => {
-  const marker = `js-ns-${Date.now()}`;
+test("host.ns.console persists cwd; host.ns bag persists; JS locals do not", async (t) => {
+  const dir = runtimeTempDir(t, "ns");
+  const marker = path.basename(dir);
   try {
     const first = await runHostEdit(
       `
 n = 41;
 host.ns.flag = 7;
-const here = await host.ns.console.run({ on: "windows-pwsh" }, ${JSON.stringify(cdAndPwdLine(marker))});
+const here = await host.ns.console.run({ on: "windows-pwsh", cwd: ${JSON.stringify(dir)} }, ${JSON.stringify(pwdLine())});
 return { n, flag: host.ns.flag, stdout: here.stdout, status: here.status };
 `,
     );
@@ -313,14 +321,15 @@ return { extraId: sh.id, consoleId: host.ns.console.id, listed };
   }
 });
 
-test("host.open hung on host.ns survives; unhung extra does not", async () => {
-  const marker = `js-hung-${Date.now()}`;
+test("host.open hung on host.ns survives; unhung extra does not", async (t) => {
+  const dir = runtimeTempDir(t, "hung");
+  const marker = path.basename(dir);
   try {
     const first = await runHostEdit(`
-const kept = await host.open({ on: "windows-pwsh" });
+const kept = await host.open({ on: "windows-pwsh", cwd: ${JSON.stringify(dir)} });
 const dropped = await host.open({ on: "windows-pwsh" });
 host.ns.dev = kept;
-const here = await kept.run(${JSON.stringify(cdAndPwdLine(marker))});
+const here = await kept.run(${JSON.stringify(pwdLine())});
 return { keptId: kept.id, droppedId: dropped.id, stdout: here.stdout, status: here.status };
 `);
     assert.equal(first.value.status, 0);
