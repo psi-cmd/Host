@@ -94,7 +94,7 @@ function normalizeFileEnvironment(profile) {
     const on = String(profile.on).trim().toLowerCase();
     const user = profile.user ?? (on.startsWith("wsl-") ? DEFAULT_FILE_WSL_USER : undefined);
     const env = resolveHostEnvironment({ on, user });
-    return { on: env.on, kind: env.kind, distro: env.distro, user: env.user };
+    return { on: env.on, profile: env.profile, platform: env.platform, distro: env.distro, user: env.user };
   } catch (error) {
     environmentError(error instanceof Error ? error.message : String(error));
   }
@@ -138,13 +138,13 @@ function sameEnvironment(left, right) {
 function assertEnvironment(record, environment, originalPath) {
   if (!environment) return record;
   if (record.kind === "wsl") {
-    if (environment.kind !== "wsl" || !sameEnvironment(record.distro, environment.distro)) {
+    if (environment.platform !== "wsl" || !sameEnvironment(record.distro, environment.distro)) {
       throw fileError(`path ${JSON.stringify(originalPath)} belongs to ${record.on}, not ${environment.on}`);
     }
     return { ...record, user: environment.user || record.user, on: environment.on };
   }
   if (record.kind === "windows") {
-    if (environment.kind === "windows") return { ...record, on: environment.on };
+    if (environment.platform === "windows") return { ...record, on: environment.on };
     throw fileError(`path ${JSON.stringify(originalPath)} belongs to windows, not ${environment.on}`);
   }
   return record;
@@ -180,7 +180,7 @@ export function resolveHostPath(input, opts = {}) {
   if (kind === "mnt-drive") {
     const match = text.match(MNT_DRIVE_RE);
     const record = recordFromWindows(windowsNative(match[1], match[2] || ""), environment?.on || "windows");
-    if (environment && environment.kind !== "windows" && environment.kind !== "wsl") {
+    if (environment && environment.platform !== "windows" && environment.platform !== "wsl") {
       throw fileError(`path ${JSON.stringify(text)} is not available in ${environment.on}`);
     }
     return record;
@@ -188,7 +188,7 @@ export function resolveHostPath(input, opts = {}) {
 
   if (kind === "home" || kind === "posix") {
     if (environment) {
-      if (environment.kind !== "wsl") {
+      if (environment.platform !== "wsl") {
         throw fileError(`POSIX path ${JSON.stringify(text)} requires a wsl-<distro> environment, not ${environment.on}`);
       }
       const posix = kind === "home"
@@ -224,10 +224,20 @@ export function resolveHostPath(input, opts = {}) {
   }
   return recordFromWindows(native, workspace.on || "windows");
 }
-export function cwdForKind(record, kind) {
+function windowsPathToGitBash(native) {
+  let text = String(native || "").replace(/\\/g, "/");
+  if (text.startsWith("//?/")) text = text.slice(4);
+  const drive = text.match(/^([A-Za-z]):(?:\/(.*))?$/);
+  if (drive) return `/${drive[1].toLowerCase()}${drive[2] ? `/${drive[2]}` : ""}`;
+  return text;
+}
+
+export function cwdForProfile(record, profile) {
   if (!record) return "";
-  if (kind === "windows") return record.windows || record.native;
-  return record.posix || windowsPathToPosix(record.native);
+  if (profile?.cwdStyle === "windows") return record.windows || record.native;
+  if (profile?.cwdStyle === "git-bash") return windowsPathToGitBash(record.windows || record.native);
+  if (profile?.cwdStyle === "wsl") return record.posix || windowsPathToPosix(record.native);
+  throw fileError(`profile ${JSON.stringify(profile?.on || "")} has no cwd strategy`);
 }
 
 function byteLength(text) {

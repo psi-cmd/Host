@@ -6,7 +6,7 @@ import test from "node:test";
 import { closeAllHostSessions, HostEditError, runHostEdit } from "./runtime.mjs";
 import {
   classifyHostPath,
-  cwdForKind,
+  cwdForProfile,
   DEFAULT_FILE_WSL_USER,
   pathMutexSize,
   resolveHostPath,
@@ -15,8 +15,8 @@ import {
 } from "./fs.mjs";
 import { applyChunksToText, detectNewline, parsePatch, PatchParseError, seekSequence } from "./v4a.mjs";
 
-const UBUNTU_FILE_ENV = Object.freeze({ on: "wsl-ubuntu", kind: "wsl", distro: "Ubuntu", user: "psi-cmd" });
-const WINDOWS_FILE_ENV = Object.freeze({ on: "windows", kind: "windows", distro: "Windows", user: "Windows" });
+const UBUNTU_FILE_ENV = Object.freeze({ on: "wsl-ubuntu", platform: "wsl", distro: "Ubuntu", user: "psi-cmd" });
+const WINDOWS_FILE_ENV = Object.freeze({ on: "windows-bash", platform: "windows", distro: "Windows", user: "Windows" });
 
 async function withTempDir(fn) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "host-fs-"));
@@ -84,10 +84,11 @@ test("relative paths inherit workspace environment and reject an explicit mismat
   assert.throws(() => resolveHostPath("src/a.ts", { workspace, environment: WINDOWS_FILE_ENV }), /inherits workspace wsl-ubuntu/);
   assert.throws(() => resolveHostPath("../secret", { workspace }), /\.\./);
 });
-test("cwdForKind converts Windows workspace for wsl spawn", () => {
+test("cwdForProfile converts a Windows workspace for each locked profile", () => {
   const record = resolveHostPath("C:/work/app");
-  assert.equal(cwdForKind(record, "windows"), "C:\\work\\app");
-  assert.equal(cwdForKind(record, "wsl"), "/mnt/c/work/app");
+  assert.equal(cwdForProfile(record, { on: "windows-pwsh", cwdStyle: "windows" }), "C:\\work\\app");
+  assert.equal(cwdForProfile(record, { on: "windows-bash", cwdStyle: "git-bash" }), "/c/work/app");
+  assert.equal(cwdForProfile(record, { on: "wsl-ubuntu", cwdStyle: "wsl" }), "/mnt/c/work/app");
 });
 
 test("parsePatch matches Codex add/delete/update/move", () => {
@@ -205,9 +206,9 @@ test("file APIs share the leading { on } environment profile", async (t) => {
   }
   await withTempDir(async (dir) => {
     const result = await runHostEdit(`
-host.workspace.set({ on: "windows", cwd: ${JSON.stringify(dir)} });
-await host.write({ on: "windows" }, "profile.txt", "alpha\\n");
-await host.replace({ on: "windows" }, "profile.txt", "alpha", "beta");
+host.workspace.set({ on: "windows-bash", cwd: ${JSON.stringify(dir)} });
+await host.write({ on: "windows-bash" }, "profile.txt", "alpha\\n");
+await host.replace({ on: "windows-bash" }, "profile.txt", "alpha", "beta");
 const patch = [
   "*** Begin Patch",
   "*** Update File: profile.txt",
@@ -216,8 +217,8 @@ const patch = [
   "+gamma",
   "*** End Patch",
 ].join("\\n");
-await host.patch({ on: "windows" }, patch);
-const read = await host.read({ on: "windows" }, "profile.txt");
+await host.patch({ on: "windows-bash" }, patch);
+const read = await host.read({ on: "windows-bash" }, "profile.txt");
 let legacyError = "";
 try { await host.read("profile.txt", { distro: "Ubuntu" }); } catch (error) { legacyError = error.message; }
 return { text: read.text, legacyError };
@@ -387,7 +388,7 @@ test("host.run without cwd uses workspace after set", async () => {
   await withTempDir(async (dir) => {
     const result = await runHostEdit(`
 host.workspace.set(${JSON.stringify(dir)});
-const here = await host.run({ on: "windows" }, "(Get-Location).Path");
+const here = await host.run({ on: "windows-bash" }, "pwd");
 return { stdout: here.stdout, status: here.status };
 `);
     assert.equal(result.value.status, 0);
@@ -536,5 +537,3 @@ return { linkStatus: link.status, error, target: target.text };
     assert.equal(result.value.target, "secret\n");
   });
 });
-
-

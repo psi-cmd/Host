@@ -14,13 +14,31 @@ test("wslEnvironmentOn slugs the real distro name", () => {
   assert.equal(wslEnvironmentOn("docker-desktop"), "wsl-docker-desktop");
 });
 
-test("resolveHostEnvironment maps windows to native pwsh", () => {
-  const env = resolveHostEnvironment({ on: "windows" });
-  assert.equal(env.on, "windows");
-  assert.equal(env.via, "native");
-  assert.equal(env.kind, "windows");
-  assert.equal(env.shell, "pwsh");
-  assert.ok(env.exe);
+test("resolveHostEnvironment maps locked Windows profiles", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows profiles are available only on Windows");
+    return;
+  }
+  const bash = resolveHostEnvironment({ on: "windows-bash" });
+  assert.equal(bash.on, "windows-bash");
+  assert.equal(bash.profile, "windows-bash");
+  assert.equal(bash.via, "native");
+  assert.equal(bash.platform, "windows");
+  assert.equal(bash.shell, "bash");
+  assert.ok(bash.exe.toLowerCase().endsWith("bash.exe"));
+
+  const pwsh = resolveHostEnvironment({ on: "windows-pwsh" });
+  assert.equal(pwsh.on, "windows-pwsh");
+  assert.equal(pwsh.profile, "windows-pwsh");
+  assert.equal(pwsh.via, "native");
+  assert.equal(pwsh.platform, "windows");
+  assert.equal(pwsh.shell, "pwsh");
+  assert.ok(pwsh.exe);
+
+  assert.throws(() => resolveHostEnvironment({ on: "windows" }), /windows-bash|windows-pwsh/);
+  assert.throws(() => resolveHostEnvironment({ on: "windows-bash", shell: "pwsh" }), /locks shell/);
+  assert.throws(() => resolveHostEnvironment({ on: "windows-bash", via: "wsl" }), /locks via/);
+  assert.throws(() => resolveHostEnvironment({ on: "windows-bash", profile: "windows-pwsh" }), /locks profile/);
 });
 
 test("resolveHostEnvironment rejects kind/distro, empty on, and bare ubuntu", () => {
@@ -34,16 +52,18 @@ test("resolveHostEnvironment rejects kind/distro, empty on, and bare ubuntu", ()
 
 test("requireProfileLine requires ({ on }, line)", () => {
   assert.throws(() => requireProfileLine("pwd", undefined, "host.run"), /requires \(\{ on \}, line\)/);
-  assert.throws(() => requireProfileLine({ on: "windows" }, "", "host.run"), /non-empty command line/);
-  const parsed = requireProfileLine({ on: "windows", timeoutMs: 8_000 }, "Get-Location", "host.run");
-  assert.equal(parsed.line, "Get-Location");
+  assert.throws(() => requireProfileLine({ on: "windows-bash" }, "", "host.run"), /non-empty command line/);
+  const parsed = requireProfileLine({ on: "windows-bash", timeoutMs: 8_000 }, "pwd", "host.run");
+  assert.equal(parsed.line, "pwd");
   assert.equal(parsed.profile.timeoutMs, 8_000);
 });
 
 test("normalizeSpawnProfile requires on and lists the catalog on unknown", () => {
   assert.throws(() => normalizeSpawnProfile({}), /on is required/);
-  const win = normalizeSpawnProfile({ on: "windows" });
-  assert.equal(win.kind, "windows");
+  if (process.platform !== "win32") return;
+  const win = normalizeSpawnProfile({ on: "windows-bash" });
+  assert.equal(win.profile, "windows-bash");
+  assert.equal(win.platform, "windows");
   assert.equal(win.via, "native");
   assert.throws(() => normalizeSpawnProfile({ on: "plan9" }), /Available:/);
 });
@@ -53,7 +73,8 @@ test("WSL catalog maps wsl-<slug> to a listed distro", () => {
   if (!guest) return;
   const env = resolveHostEnvironment({ on: guest.on });
   assert.equal(env.via, "wsl");
-  assert.equal(env.kind, "wsl");
+  assert.equal(env.profile, guest.on);
+  assert.equal(env.platform, "wsl");
   assert.equal(env.on, guest.on);
   assert.equal(env.distro, guest.distro);
   assert.equal(env.shell, "bash");

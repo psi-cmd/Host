@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { WSL_USER } from "../config.mjs";
 
 const ON_RE = /^[a-z][a-z0-9-]*$/;
 const WSL_ON_RE = /^wsl-(.+)$/;
 const SSH_ON_RE = /^ssh-/;
+const LOCKED_PROFILE_FIELDS = ["profile", "platform", "via", "shell", "exe", "runtime", "cwdStyle"];
 
 let listedDistros = null;
 
@@ -51,14 +54,7 @@ function findWslDistro(slug) {
   return listWslDistros().find((name) => wslEnvironmentOn(name) === want) || "";
 }
 
-export function resolveWindowsShellExe(shell = "pwsh") {
-  const name = String(shell || "pwsh").trim().toLowerCase() || "pwsh";
-  if (name === "powershell" || name === "powershell.exe") {
-    return process.env.HOST_POWERSHELL_EXE || "powershell.exe";
-  }
-  if (name !== "pwsh" && name !== "pwsh.exe") {
-    throw new Error(`windows shell must be pwsh or powershell; got ${JSON.stringify(shell)}`);
-  }
+export function resolveWindowsShellExe() {
   if (process.env.HOST_PWSH_EXE) return process.env.HOST_PWSH_EXE;
   try {
     const out = execFileSync("where.exe", ["pwsh"], { encoding: "utf8", windowsHide: true });
@@ -70,10 +66,79 @@ export function resolveWindowsShellExe(shell = "pwsh") {
   return "pwsh.exe";
 }
 
+function existingFile(candidate) {
+  const text = String(candidate || "").trim();
+  if (!text) return "";
+  try {
+    return fs.statSync(text).isFile() ? text : "";
+  } catch {
+    return "";
+  }
+}
+
+function gitBashCandidatesFromGitExe(gitExe) {
+  const out = [];
+  let cursor = path.dirname(String(gitExe || ""));
+  for (let depth = 0; cursor && depth < 4; depth += 1) {
+    out.push(path.join(cursor, "bin", "bash.exe"), path.join(cursor, "usr", "bin", "bash.exe"));
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  return out;
+}
+
+export function resolveGitBashExe() {
+  const override = String(process.env.HOST_GIT_BASH_EXE || "").trim();
+  if (override) {
+    const resolved = existingFile(override);
+    if (resolved) return resolved;
+    throw new Error(`HOST_GIT_BASH_EXE does not point to a file: ${JSON.stringify(override)}`);
+  }
+
+  const candidates = [];
+  try {
+    const output = execFileSync("where.exe", ["git"], { encoding: "utf8", windowsHide: true });
+    for (const gitExe of output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)) {
+      candidates.push(...gitBashCandidatesFromGitExe(gitExe));
+    }
+  } catch {
+    // Fall through to the standard Git for Windows installation roots.
+  }
+  candidates.push(
+    path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "bin", "bash.exe"),
+    path.join(process.env.LOCALAPPDATA || "", "Programs", "Git", "bin", "bash.exe"),
+    path.join(process.env["ProgramFiles(x86)"] || "", "Git", "bin", "bash.exe"),
+  );
+  for (const candidate of candidates) {
+    const resolved = existingFile(candidate);
+    if (resolved) return resolved;
+  }
+  throw new Error("Git Bash was not found. Install Git for Windows or set HOST_GIT_BASH_EXE.");
+}
+
+function lockedProfile(on, fields) {
+  return Object.freeze({ on, profile: on, ...fields });
+}
+
+function rejectProfileOverrides(bag, on) {
+  for (const field of LOCKED_PROFILE_FIELDS) {
+    if (Object.hasOwn(bag, field)) {
+      throw new Error(`profile ${JSON.stringify(on || bag.on || "")} locks ${field}; choose a different on profile instead.`);
+    }
+  }
+}
+
 export function listHostEnvironments() {
   const out = [];
   if (process.platform === "win32") {
-    out.push({ on: "windows", via: "native", shell: "pwsh" });
+    try {
+      resolveGitBashExe();
+      out.push({ on: "windows-bash", via: "native", shell: "bash" });
+    } catch {
+      // Do not advertise an unavailable profile.
+    }
+    out.push({ on: "windows-pwsh", via: "native", shell: "pwsh" });
   }
   for (const distro of listWslDistros()) {
     out.push({ on: wslEnvironmentOn(distro), via: "wsl", distro });
@@ -89,11 +154,11 @@ function availableOnText() {
 export function resolveHostEnvironment(input = {}) {
   const bag = input && typeof input === "object" && !Array.isArray(input) ? input : {};
   if (Object.hasOwn(bag, "kind") || Object.hasOwn(bag, "distro")) {
-    throw new Error('use on, not kind/distro. Examples: { on: "windows" }, { on: "wsl-ubuntu" }.');
+    throw new Error('use on, not kind/distro. Examples: { on: "windows-bash" }, { on: "windows-pwsh" }, { on: "wsl-ubuntu" }.');
   }
   const on = String(bag.on ?? "").trim().toLowerCase();
   if (!on) {
-    throw new Error(`on is required (windows or wsl-<distro>). Available: ${availableOnText()}`);
+    throw new Error(`on is required (windows-bash, windows-pwsh, or wsl-<distro>). Available: ${availableOnText()}`);
   }
   if (!ON_RE.test(on)) {
     throw new Error(`on must be lowercase letters, digits, and hyphen; got ${JSON.stringify(bag.on)}`);
@@ -101,6 +166,7 @@ export function resolveHostEnvironment(input = {}) {
   if (SSH_ON_RE.test(on)) {
     throw new Error("ssh environments are not configured.");
   }
+  rejectProfileOverrides(bag, on);
   if (on === "wsl") {
     throw new Error(`on "wsl" is a mechanism, not an environment. Use wsl-<distro> (same PC as windows). Available: ${availableOnText()}`);
   }
@@ -109,17 +175,31 @@ export function resolveHostEnvironment(input = {}) {
     userRaw != null && String(userRaw).trim() !== "" ? String(userRaw).trim() : "";
 
   if (on === "windows") {
-    const shellRaw = bag.shell;
-    const shell = shellRaw == null || String(shellRaw).trim() === "" ? "pwsh" : String(shellRaw).trim();
-    return {
-      on: "windows",
+    throw new Error('on "windows" is ambiguous. Choose the locked profile windows-bash or windows-pwsh.');
+  }
+  if (on === "windows-bash") {
+    return lockedProfile(on, {
       via: "native",
-      kind: "windows",
+      platform: "windows",
       distro: "Windows",
       user: user || process.env.USERNAME || process.env.USER || "Windows",
-      shell: shell === "powershell" || shell === "powershell.exe" ? "powershell" : "pwsh",
-      exe: resolveWindowsShellExe(shell),
-    };
+      shell: "bash",
+      exe: resolveGitBashExe(),
+      runtime: "windows-bash",
+      cwdStyle: "git-bash",
+    });
+  }
+  if (on === "windows-pwsh") {
+    return lockedProfile(on, {
+      via: "native",
+      platform: "windows",
+      distro: "Windows",
+      user: user || process.env.USERNAME || process.env.USER || "Windows",
+      shell: "pwsh",
+      exe: resolveWindowsShellExe(),
+      runtime: "windows-pwsh",
+      cwdStyle: "windows",
+    });
   }
 
   const wsl = WSL_ON_RE.exec(on);
@@ -132,23 +212,21 @@ export function resolveHostEnvironment(input = {}) {
   if (!distro) {
     throw new Error(`unknown environment ${JSON.stringify(on)}. Available: ${availableOnText()}`);
   }
-  if (bag.shell != null && String(bag.shell).trim() !== "") {
-    throw new Error("shell is only valid with on: \"windows\".");
-  }
-  return {
-    on: wslEnvironmentOn(distro),
+  return lockedProfile(wslEnvironmentOn(distro), {
     via: "wsl",
-    kind: "wsl",
+    platform: "wsl",
     distro,
     user: user || WSL_USER,
     shell: "bash",
     exe: "",
-  };
+    runtime: "wsl-bash",
+    cwdStyle: "wsl",
+  });
 }
 
 export function requireProfileLine(first, second, label) {
   if (!first || typeof first !== "object" || Array.isArray(first)) {
-    throw new Error(`${label} requires ({ on }, line). on is windows or wsl-<distro>.`);
+    throw new Error(`${label} requires ({ on }, line). on is windows-bash, windows-pwsh, or wsl-<distro>.`);
   }
   if (typeof second !== "string" || !String(second).trim()) {
     throw new Error(`${label} requires a non-empty command line as the second argument.`);

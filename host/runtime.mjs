@@ -6,7 +6,7 @@ import {
   WSL_MAX_COMMAND_TIMEOUT_MS,
   WSL_MAX_OUTPUT_CHARS,
 } from "../config.mjs";
-import { listHostEnvironments, requireProfileLine, resolveHostEnvironment } from "./environments.mjs";
+import { listHostEnvironments, requireProfileLine, resolveHostEnvironment, wslEnvironmentOn } from "./environments.mjs";
 import {
   closeAllHostBrowserSessions,
   closeHostBrowserSession,
@@ -23,7 +23,7 @@ import {
   openHostCdpPage,
 } from "./cdp.mjs";
 import { createHostMcpApi } from "./ns-mcp.mjs";
-import { createHostFsApi, cwdForKind } from "./fs.mjs";
+import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
 import {
   listElevatedCapabilities,
@@ -34,8 +34,8 @@ import {
   removeElevatedCapability,
 } from "./elevated.mjs";
 
-export const HOST_KIND = process.platform === "win32" ? "windows" : "wsl";
 export const HOST_DISTRO = process.platform === "win32" ? "Windows" : process.env.WSL_DISTRO_NAME || "WSL";
+export const HOST_PROFILE = process.platform === "win32" ? "windows-bash" : wslEnvironmentOn(HOST_DISTRO);
 export const HOST_USER = process.platform === "win32" ? process.env.USERNAME || process.env.USER || "Windows" : process.env.USER || "WSL";
 export const DEFAULT_EDIT_TIMEOUT_MS = 25_000;
 export const MAX_EDIT_TIMEOUT_MS = 30_000;
@@ -84,13 +84,16 @@ export function normalizeSpawnProfile(opts = {}) {
   }
 }
 
-function wrapCommandWithCwd(command, cwd, kind) {
+function wrapBashCommandWithCwd(command, cwd) {
   const cwdText = String(cwd ?? "").trim();
   if (!cwdText) return command;
-  if (kind === "windows") {
-    return `Set-Location -LiteralPath ${powershellSingleQuote(cwdText)}; ${command}`;
-  }
   return `cd ${bashSingleQuote(cwdText)} && ${command}`;
+}
+
+function wrapPowerShellCommandWithCwd(command, cwd) {
+  const cwdText = String(cwd ?? "").trim();
+  if (!cwdText) return command;
+  return `Set-Location -LiteralPath ${powershellSingleQuote(cwdText)}; ${command}`;
 }
 
 function bashSingleQuote(value) {
@@ -101,15 +104,17 @@ function powershellSingleQuote(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
 }
 
-function buildInitCwdCommand(cwd = "", kind = HOST_KIND) {
+function buildBashInitCwdCommand(cwd = "") {
   const cwdText = String(cwd ?? "").trim();
-  if (kind === "windows") {
-    if (cwdText) {
-      return `Set-Location -LiteralPath ${powershellSingleQuote(cwdText)}; (Get-Location).Path`;
-    }
-    return "Set-Location $HOME; (Get-Location).Path";
-  }
   return cwdText ? `cd ${bashSingleQuote(cwdText)} && pwd` : "cd ~ && pwd";
+}
+
+function buildPowerShellInitCwdCommand(cwd = "") {
+  const cwdText = String(cwd ?? "").trim();
+  if (cwdText) {
+    return `Set-Location -LiteralPath ${powershellSingleQuote(cwdText)}; (Get-Location).Path`;
+  }
+  return "Set-Location $HOME; (Get-Location).Path";
 }
 
 function encodePowerShellCommand(script) {
@@ -166,11 +171,7 @@ function spawnWindowsPowerShellHost(exe) {
   );
 }
 
-function buildShellRunScript(command, marker, kind = HOST_KIND) {
-  if (kind === "windows") {
-    const b64 = Buffer.from(String(command), "utf8").toString("base64");
-    return `MCPB64:${marker}\u001e${b64}`;
-  }
+function buildBashRunScript(command, marker) {
   return [
     `__mcp_command=${bashSingleQuote(command)}`,
     'eval "$__mcp_command"',
@@ -178,6 +179,88 @@ function buildShellRunScript(command, marker, kind = HOST_KIND) {
     `printf '\\n${marker}:%s\\n' "$__mcp_status"`,
     "unset __mcp_command __mcp_status",
   ].join("\n");
+}
+
+function buildPowerShellRunScript(command, marker) {
+  const b64 = Buffer.from(String(command), "utf8").toString("base64");
+  return `MCPB64:${marker}\u001e${b64}`;
+}
+
+const PROCESS_OPTIONS = Object.freeze({
+  stdio: ["pipe", "pipe", "pipe"],
+  windowsHide: true,
+});
+
+function spawnGitBashHost(profile) {
+  return spawn(profile.exe, ["--login"], {
+    ...PROCESS_OPTIONS,
+    env: { ...process.env, AGENT_HARNESS: "host" },
+  });
+}
+
+function spawnWslBashHost(profile) {
+  return spawn(
+    "wsl.exe",
+    ["-d", profile.distro, "-u", profile.user, "--", "env", "AGENT_HARNESS=host", "bash", "--login"],
+    PROCESS_OPTIONS,
+  );
+}
+
+function spawnPowerShellOneShot(profile, command) {
+  return spawn(profile.exe, ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    env: {
+      ...process.env,
+      SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows",
+    },
+  });
+}
+
+function spawnGitBashOneShot(profile, command) {
+  return spawn(profile.exe, ["--login", "-c", command], {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    env: { ...process.env, AGENT_HARNESS: "host" },
+  });
+}
+
+function spawnWslBashOneShot(profile, command) {
+  return spawn(
+    "wsl.exe",
+    ["-d", profile.distro, "-u", profile.user, "--", "env", "AGENT_HARNESS=host", "bash", "--login", "-c", command],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+  );
+}
+
+const RUNTIME_PROFILE_STRATEGIES = Object.freeze({
+  "windows-bash": Object.freeze({
+    wrapCommandWithCwd: wrapBashCommandWithCwd,
+    buildInitCwdCommand: buildBashInitCwdCommand,
+    buildRunScript: buildBashRunScript,
+    spawnPersistent: spawnGitBashHost,
+    spawnOneShot: spawnGitBashOneShot,
+  }),
+  "windows-pwsh": Object.freeze({
+    wrapCommandWithCwd: wrapPowerShellCommandWithCwd,
+    buildInitCwdCommand: buildPowerShellInitCwdCommand,
+    buildRunScript: buildPowerShellRunScript,
+    spawnPersistent: (profile) => spawnWindowsPowerShellHost(profile.exe),
+    spawnOneShot: spawnPowerShellOneShot,
+  }),
+  "wsl-bash": Object.freeze({
+    wrapCommandWithCwd: wrapBashCommandWithCwd,
+    buildInitCwdCommand: buildBashInitCwdCommand,
+    buildRunScript: buildBashRunScript,
+    spawnPersistent: spawnWslBashHost,
+    spawnOneShot: spawnWslBashOneShot,
+  }),
+});
+
+function runtimeStrategyFor(profile) {
+  const strategy = RUNTIME_PROFILE_STRATEGIES[profile?.runtime];
+  if (!strategy) throw new Error(`profile ${JSON.stringify(profile?.on || "")} has no runtime strategy`);
+  return strategy;
 }
 
 function truncateText(value, maxChars = WSL_MAX_OUTPUT_CHARS) {
@@ -202,32 +285,27 @@ function publicRunResult(result, env = {}) {
     durationMs: result.durationMs,
     stdoutTruncated: Boolean(result.stdoutTruncated),
     stderrTruncated: Boolean(result.stderrTruncated),
-    ...(env.on ? { on: env.on, via: env.via } : {}),
+    ...(env.on ? { on: env.on, profile: env.profile || env.on, via: env.via } : {}),
   };
 }
 
 class HostShellSession {
-  constructor({ id, cwd = "", kind, distro, user, on, via, shell, exe }) {
+  constructor({ id, cwd = "", ...profile }) {
     this.id = String(id);
-    this.on = on;
-    this.via = via;
-    this.shell = shell;
-    this.exe = exe || "";
-    this.kind = kind === "windows" ? "windows" : "wsl";
-    this.distro = this.kind === "windows" ? "Windows" : distro;
-    this.user = user;
+    this.on = profile.on;
+    this.profile = profile.profile;
+    this.via = profile.via;
+    this.shell = profile.shell;
+    this.exe = profile.exe || "";
+    this.distro = profile.distro;
+    this.user = profile.user;
+    this.strategy = runtimeStrategyFor(profile);
     this.startedAt = new Date();
     this.lastUsedAt = this.startedAt;
     this.closed = false;
     this.closeReason = "";
     this.queue = Promise.resolve();
-    this.proc =
-      this.kind === "windows"
-        ? spawnWindowsPowerShellHost(this.exe)
-        : spawn("wsl.exe", ["-d", this.distro, "-u", this.user, "--", "env", "AGENT_HARNESS=host", "bash", "--login"], {
-            stdio: ["pipe", "pipe", "pipe"],
-            windowsHide: true,
-          });
+    this.proc = this.strategy.spawnPersistent(profile);
     this.currentRun = null;
     this.outputLog = "";
     this.outputTruncated = false;
@@ -241,7 +319,7 @@ class HostShellSession {
       this.handleExit(`exit code=${code ?? ""} signal=${signal ?? ""}`.trim()),
     );
 
-    this.ready = this.run(buildInitCwdCommand(cwd, this.kind), { timeoutMs: 10_000, maxOutputChars: 2000 });
+    this.ready = this.run(this.strategy.buildInitCwdCommand(cwd), { timeoutMs: 10_000, maxOutputChars: 2000 });
   }
 
   appendOutput(text) {
@@ -332,7 +410,7 @@ class HostShellSession {
     const marker = `__MCP_HOST_END_${crypto.randomUUID().replaceAll("-", "")}__`;
     const startedAt = Date.now();
     const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
-    const script = buildShellRunScript(command, marker, this.kind);
+    const script = this.strategy.buildRunScript(command, marker);
 
     return new Promise((resolve) => {
       const finish = (result) => {
@@ -390,7 +468,7 @@ class HostShellSession {
       id: this.id,
       on: this.on,
       via: this.via,
-      kind: this.kind,
+      profile: this.profile,
       distro: this.distro,
       shell: this.shell,
       user: this.user,
@@ -405,7 +483,7 @@ function sessionHandle(session) {
     id: session.id,
     on: session.on,
     via: session.via,
-    kind: session.kind,
+    profile: session.profile,
     distro: session.distro,
     shell: session.shell,
     user: session.user,
@@ -512,7 +590,7 @@ function withWorkspaceCwd(flowId, opts = {}) {
   if (profile.cwd) return opts;
   const workspace = ensureNamespace(flowId).workspace;
   if (!workspace) return opts;
-  return { ...opts, cwd: cwdForKind(workspace, profile.kind) };
+  return { ...opts, cwd: cwdForProfile(workspace, profile) };
 }
 
 function hostFs(flowId) {
@@ -521,7 +599,7 @@ function hostFs(flowId) {
 
 function requireOpenProfile(opts, label) {
   if (!opts || typeof opts !== "object" || Array.isArray(opts) || opts.on == null || String(opts.on).trim() === "") {
-    throw new HostEditError(`${label} requires { on }. Examples: { on: "windows" }, { on: "wsl-ubuntu" }.`);
+    throw new HostEditError(`${label} requires { on }. Examples: { on: "windows-bash" }, { on: "windows-pwsh" }, { on: "wsl-ubuntu" }.`);
   }
   return opts;
 }
@@ -538,8 +616,8 @@ function namespaceConsoleHandle(flowId) {
     get via() {
       return ensureNamespace(flowId).consoleSession?.via || null;
     },
-    get kind() {
-      return ensureNamespace(flowId).consoleSession?.kind || null;
+    get profile() {
+      return ensureNamespace(flowId).consoleSession?.profile || null;
     },
     get distro() {
       return ensureNamespace(flowId).consoleSession?.distro || null;
@@ -628,35 +706,14 @@ function createNamespaceApi(flowId) {
   });
 }
 
-function spawnOneShotProc(command, profile) {
-  if (profile.kind === "windows") {
-    return spawn(
-      profile.exe,
-      ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
-      {
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-        env: {
-          ...process.env,
-          SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows",
-        },
-      },
-    );
-  }
-  return spawn(
-    "wsl.exe",
-    ["-d", profile.distro, "-u", profile.user, "--", "env", "AGENT_HARNESS=host", "bash", "--login", "-c", command],
-    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
-  );
-}
-
 function runOneShot(line, opts = {}) {
   const command = String(line ?? "");
   if (!command) throw new Error("host.run requires a non-empty line.");
   const profile = normalizeSpawnProfile(opts);
+  const strategy = runtimeStrategyFor(profile);
   const startedAt = Date.now();
   const effectiveTimeoutMs = normalizeTimeoutMs(opts.timeoutMs);
-  const proc = spawnOneShotProc(wrapCommandWithCwd(command, profile.cwd, profile.kind), profile);
+  const proc = strategy.spawnOneShot(profile, strategy.wrapCommandWithCwd(command, profile.cwd));
   proc.stdout.setEncoding("utf8");
   proc.stderr.setEncoding("utf8");
   let stdout = "";
@@ -716,7 +773,7 @@ export function createHostApi(
   const fsFor = () => hostFs(flowId);
   const hostApi = {
     id: flowId,
-    kind: HOST_KIND,
+    profile: HOST_PROFILE,
     distro: HOST_DISTRO,
     user: HOST_USER,
     get environments() {

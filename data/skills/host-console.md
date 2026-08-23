@@ -12,23 +12,25 @@ Call this skill once per agent flow, then use `host_apply`. Plugin arguments are
 
 ## `host.run` is one-shot
 
-Name the environment first. `on` is required; there is no process default spawn.
+Name the execution profile first. `on` is required; there is no implicit spawn. A profile locks the platform, transport, shell syntax, quoting, cwd conversion, and process launcher. Do not try to combine those fields yourself.
 
-- `{ on: "windows" }` — this PC's native hub. Default interpreter is **pwsh** (PowerShell 7). Legacy 5.1: `{ on: "windows", shell: "powershell" }`. Missing pwsh fails; it does not fall back to 5.1.
-- `{ on: "wsl-ubuntu" }` / `{ on: "wsl-debian" }` — a WSL guest on the **same** PC as `windows` (`C:\` ↔ `/mnt/c`, `\\wsl$\Ubuntu\...`). Not a separate machine.
+- `{ on: "windows-bash" }` — the default Windows profile: native Git Bash and Bash syntax. Use `/c/...` or `C:/...` paths in command lines.
+- `{ on: "windows-pwsh" }` — native PowerShell 7 and PowerShell syntax. Choose it only for PowerShell-specific commands.
+- `{ on: "wsl-ubuntu" }` / `{ on: "wsl-debian" }` — a WSL guest on the **same** PC as the Windows profiles (`C:\` ↔ `/mnt/c`, `\\wsl$\Ubuntu\...`). Not a separate machine.
 - Future `{ on: "ssh-lab" }` would be elsewhere; do not assume `C:\` / `wsl$` interop.
 
 `await host.run({ on }, line)` always starts a fresh process and throws it away. `cd` in one `host.run` does not affect the next. Chain with `&&` in a single line, or hang a console.
 
 ```javascript
-const win = await host.run({ on: "windows" }, "Write-Output $PWD");
+const win = await host.run({ on: "windows-bash" }, "pwd");
+const pwsh = await host.run({ on: "windows-pwsh" }, "Write-Output $PWD");
 const linux = await host.run({ on: "wsl-ubuntu" }, "pwd");
-return { win: win.stdout, linux: linux.stdout, catalog: host.environments };
+return { win: win.stdout, pwsh: pwsh.stdout, linux: linux.stdout, catalog: host.environments };
 ```
 
-Timeout lives on the same object: `host.run({ on: "windows", timeoutMs: 8000 }, line)`. Do not put `line` inside the object. Empty `{}` is rejected. `host.kind` is the Host process OS; it does not select spawn. `host.environments` lists `on` values.
+Timeout lives on the same object: `host.run({ on: "windows-bash", timeoutMs: 8000 }, line)`. Do not put `line` inside the object. Empty `{}` is rejected. `host.profile` names the Host's default profile; every spawn still requires an explicit `on`. `host.environments` lists available locked profiles.
 
-Parallel one-shots: `Promise.all([host.run({ on: "windows" }, "…"), host.run({ on: "wsl-ubuntu" }, "…")])`.
+Parallel one-shots: `Promise.all([host.run({ on: "windows-bash" }, "…"), host.run({ on: "wsl-ubuntu" }, "…")])`.
 
 ## Namespace (`host.ns`)
 
@@ -45,20 +47,20 @@ Same `id` gives the same `host.ns` object. It is this agent's persistent runtime
 `await host.close()` drops this id's whole namespace (user keys + workspace + default console + hung consoles + hung CDP **handles** + hung browser sessions). MCP clients stay up. There is no TTL. Forgotten consoles live until `host.close()` or MCP process restart. That leftover is expected.
 
 ```javascript
-await host.ns.console.run("cd ~/work");
+await host.ns.console.run({ on: "windows-bash" }, "cd ~/work");
 host.ns.flag = 1;
-const sh = await host.open({ on: "windows" });
+const sh = await host.open({ on: "windows-bash" });
 host.ns.dev = sh;
-await sh.run("Get-Location");
-await host.ns.console.run({ on: "windows" }, "Get-Location");
+await sh.run("pwd");
+await host.ns.console.run("pwd");
 return { output: host.ns.console.output };
 ```
 
 Later apply with the same `id`:
 
 ```javascript
-const here = await host.ns.console.run("Get-Location");
-const dev = await host.ns.dev.run("Get-Location");
+const here = await host.ns.console.run("pwd");
+const dev = await host.ns.dev.run("pwd");
 return { flag: host.ns.flag, here: here.stdout, dev: dev.stdout, unread: host.ns.console.read() };
 ```
 
@@ -127,7 +129,7 @@ Add File lines must start with `+`. Hunk lines start with ` `, `-`, or `+`. Do n
 
 ## Extra consoles
 
-`const sh = await host.open({ on: "windows" }); await sh.run("Get-ChildItem");` is edit-local unless you hang it on `host.ns`:
+`const sh = await host.open({ on: "windows-bash" }); await sh.run("ls");` is edit-local unless you hang it on `host.ns`:
 
 ```javascript
 host.ns.dev = sh;
@@ -179,7 +181,7 @@ host.ns.wsl = await host.open(host.ns.proj);
 await host.ns.wsl.run("pwd");
 ```
 
-Optional fields on the same object: `cwd`, `user`, `timeoutMs`, `maxOutputChars`, and on windows only `shell`. Do not pass `kind` or `distro`. Handles expose readonly `on`, `via` (`native` | `wsl`), and the real distro string for UNC/debug. Hang the profile object on `host.ns` to reopen after a console is closed. For a stretch of work on one environment, hang that console.
+Optional fields on the same object: `cwd`, `user`, `timeoutMs`, and `maxOutputChars`. Do not pass `profile`, `platform`, `via`, `shell`, `exe`, `runtime`, `cwdStyle`, `kind`, or `distro`; those are locked by `on`. Handles expose readonly `on`, `profile`, `via` (`native` | `wsl`), `shell`, and the real distro string for UNC/debug. Hang the `{ on, cwd, ... }` input object on `host.ns` to reopen after a console is closed. For a stretch of work on one profile, hang that console.
 
 Unknown `on` throws and lists `host.environments`.
 
@@ -262,7 +264,7 @@ Helpers and assignments from a previous apply are gone unless you stored them on
 
 The edit is host-console statements (`host` is in scope). File bodies belong in JS strings passed to `host.write` / `host.replace` / `host.patch`, not in a shell line.
 
-`host.run` / `host.ns.console.run` then feed a **short** line to that environment (`on` is `windows` or `wsl-ubuntu` / `wsl-debian`). That is a second language. Nested quotes break in the **outer** edit before any line runs (for example a JS template literal that contains shell backticks).
+`host.run` / `host.ns.console.run` then feed a **short** line to that profile (`on` is `windows-bash`, `windows-pwsh`, or `wsl-ubuntu` / `wsl-debian`). That is a second language whose grammar is fixed by the profile. Nested quotes break in the **outer** edit before any line runs (for example a JS template literal that contains shell backticks).
 
 Do not base64 a short command. Do not base64 a file body to pipe through the shell; use the file APIs. Keep run lines short. Return a JSON-serializable value from the edit. Pictures go through `host.observe.image`, not that JSON value.
 

@@ -3,7 +3,7 @@ import test from "node:test";
 import { listHostEnvironments } from "./environments.mjs";
 import {
   closeAllHostSessions,
-  HOST_KIND,
+  HOST_PROFILE,
   HostEditError,
   hostEditToMcpResult,
   normalizeSpawnProfile,
@@ -24,10 +24,10 @@ function pwdLine() {
 
 test("runHostEdit allocates a flow id and wraps the return value", async () => {
   try {
-    const result = await runHostEdit("return { ok: true, kind: host.kind, flow: host.id };");
+    const result = await runHostEdit("return { ok: true, profile: host.profile, flow: host.id };");
     assert.match(result.id, /^h[0-9a-f]{8}$/);
     assert.equal(result.value.ok, true);
-    assert.equal(result.value.kind, HOST_KIND);
+    assert.equal(result.value.profile, HOST_PROFILE);
     assert.equal(result.value.flow, result.id);
   } finally {
     await closeAllHostSessions("test done");
@@ -39,15 +39,76 @@ test("host.run is one-shot: cwd does not continue to the next run", async () => 
   try {
     const result = await runHostEdit(
       `
-await host.run({ on: "windows" }, "New-Item -ItemType Directory -Force -Path (Join-Path $HOME '${marker}') | Out-Null; Set-Location (Join-Path $HOME '${marker}')");
-const here = await host.run({ on: "windows" }, "(Get-Location).Path");
+await host.run({ on: "windows-pwsh" }, "New-Item -ItemType Directory -Force -Path (Join-Path $HOME '${marker}') | Out-Null; Set-Location (Join-Path $HOME '${marker}')");
+const here = await host.run({ on: "windows-pwsh" }, "(Get-Location).Path");
 return { stdout: here.stdout, status: here.status, on: here.on, via: here.via };
 `,
     );
     assert.equal(result.value.status, 0);
-    assert.equal(result.value.on, "windows");
+    assert.equal(result.value.on, "windows-pwsh");
     assert.equal(result.value.via, "native");
     assert.doesNotMatch(String(result.value.stdout), new RegExp(marker));
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("Windows Bash and PowerShell profiles execute their locked syntax", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows profiles are available only on Windows");
+    return;
+  }
+  try {
+    const result = await runHostEdit(`
+const bash = await host.run({ on: "windows-bash" }, "printf 'bash-ok\\n'");
+const pwsh = await host.run({ on: "windows-pwsh" }, "Write-Output pwsh-ok");
+let locked = "";
+try { await host.run({ on: "windows-bash", shell: "pwsh" }, "pwd"); }
+catch (error) { locked = error.message; }
+return { bash, pwsh, locked, catalog: host.environments };
+`);
+    assert.equal(result.value.bash.status, 0);
+    assert.equal(result.value.bash.stdout.trim(), "bash-ok");
+    assert.equal(result.value.bash.on, "windows-bash");
+    assert.equal(result.value.pwsh.status, 0);
+    assert.equal(result.value.pwsh.stdout.trim(), "pwsh-ok");
+    assert.equal(result.value.pwsh.on, "windows-pwsh");
+    assert.match(result.value.locked, /locks shell/);
+    assert.deepEqual(
+      result.value.catalog.filter((item) => item.on.startsWith("windows-")).map((item) => item.on),
+      ["windows-bash", "windows-pwsh"],
+    );
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("windows-bash persistent session stays on its locked profile", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows profiles are available only on Windows");
+    return;
+  }
+  const marker = `js-git-bash-${Date.now()}`;
+  const cdLine = `mkdir -p "$HOME/${marker}" && cd "$HOME/${marker}" && pwd`;
+  try {
+    const first = await runHostEdit(`
+const sh = await host.open({ on: "windows-bash" });
+host.ns.gitbash = sh;
+const here = await sh.run(${JSON.stringify(cdLine)});
+return { profile: sh.profile, shell: sh.shell, status: here.status, stdout: here.stdout };
+`);
+    assert.equal(first.value.profile, "windows-bash");
+    assert.equal(first.value.shell, "bash");
+    assert.equal(first.value.status, 0);
+    assert.match(first.value.stdout, new RegExp(marker));
+
+    const second = await runHostEdit(`
+const here = await host.ns.gitbash.run("pwd");
+return { profile: host.ns.gitbash.profile, status: here.status, stdout: here.stdout };
+`, { id: first.id });
+    assert.equal(second.value.profile, "windows-bash");
+    assert.equal(second.value.status, 0);
+    assert.match(second.value.stdout, new RegExp(marker));
   } finally {
     await closeAllHostSessions("test done");
   }
@@ -60,7 +121,7 @@ test("host.ns.console persists cwd; host.ns bag persists; JS locals do not", asy
       `
 n = 41;
 host.ns.flag = 7;
-const here = await host.ns.console.run({ on: "windows" }, ${JSON.stringify(cdAndPwdLine(marker))});
+const here = await host.ns.console.run({ on: "windows-pwsh" }, ${JSON.stringify(cdAndPwdLine(marker))});
 return { n, flag: host.ns.flag, stdout: here.stdout, status: here.status };
 `,
     );
@@ -93,8 +154,8 @@ return { nType: typeof n, flag: host.ns.flag, stdout: here.stdout, output: host.
 test("host.open extras close when the apply returns; namespace console does not", async () => {
   try {
     const first = await runHostEdit(`
-const sh = await host.open({ on: "windows" });
-await host.ns.console.run({ on: "windows" }, ${JSON.stringify(pwdLine())});
+const sh = await host.open({ on: "windows-pwsh" });
+await host.ns.console.run({ on: "windows-pwsh" }, ${JSON.stringify(pwdLine())});
 const listed = host.list().map((item) => item.id);
 return { extraId: sh.id, consoleId: host.ns.console.id, listed };
 `);
@@ -113,8 +174,8 @@ test("host.open hung on host.ns survives; unhung extra does not", async () => {
   const marker = `js-hung-${Date.now()}`;
   try {
     const first = await runHostEdit(`
-const kept = await host.open({ on: "windows" });
-const dropped = await host.open({ on: "windows" });
+const kept = await host.open({ on: "windows-pwsh" });
+const dropped = await host.open({ on: "windows-pwsh" });
 host.ns.dev = kept;
 const here = await kept.run(${JSON.stringify(cdAndPwdLine(marker))});
 return { keptId: kept.id, droppedId: dropped.id, stdout: here.stdout, status: here.status };
@@ -141,7 +202,7 @@ return { keptId: host.ns.dev.id, stdout: here.stdout, listed: host.list().map((i
 test("host.close drops hung consoles on this id", async () => {
   try {
     const first = await runHostEdit(`
-const sh = await host.open({ on: "windows" });
+const sh = await host.open({ on: "windows-pwsh" });
 host.ns.dev = sh;
 await sh.run(${JSON.stringify(pwdLine())});
 return { extraId: sh.id };
@@ -182,7 +243,7 @@ const sh = await host.open(host.ns.proj);
 host.ns.other = sh;
 const fromOpen = await sh.run("pwd");
 return {
-  hostKind: host.kind,
+  hostProfile: host.profile,
   catalog: host.environments.map((item) => item.on),
   runOn: shot.on,
   runVia: shot.via,
@@ -192,8 +253,9 @@ return {
   openStatus: fromOpen.status,
 };
 `);
-    assert.equal(first.value.hostKind, HOST_KIND);
-    assert.ok(first.value.catalog.includes("windows"));
+    assert.equal(first.value.hostProfile, HOST_PROFILE);
+    assert.ok(first.value.catalog.includes("windows-bash"));
+    assert.ok(first.value.catalog.includes("windows-pwsh"));
     assert.ok(first.value.catalog.includes(wslOn));
     assert.equal(first.value.runOn, wslOn);
     assert.equal(first.value.runVia, "wsl");
@@ -230,7 +292,7 @@ test("host.run and host.open reject missing on and old kind/distro", async () =>
 });
 
 test("normalizeSpawnProfile requires on", () => {
-  assert.equal(normalizeSpawnProfile({ on: "windows" }).kind, "windows");
+  assert.equal(normalizeSpawnProfile({ on: "windows-bash" }).profile, "windows-bash");
   assert.throws(() => normalizeSpawnProfile({}), /on is required/);
   assert.throws(() => normalizeSpawnProfile({ kind: "pwsh" }), /use on, not kind\/distro/);
 });
@@ -286,4 +348,3 @@ test("host.observe.image rejects non-image bytes", async () => {
     /PNG, JPEG, and WebP/,
   );
 });
-
