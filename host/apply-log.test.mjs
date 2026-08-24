@@ -69,6 +69,10 @@ return await host.observe.image(buf);
   );
 });
 
+test("listHostApis tags String.prototype.seek usage", () => {
+  assert.deepEqual(listHostApis('return result.stdout.seek(["error", /failed/i]);'), ["seek"]);
+});
+
 test("listHostApis classifies bang cells while logs keep raw source and hash", () => {
   const source = [
     "! windows-bash run shot",

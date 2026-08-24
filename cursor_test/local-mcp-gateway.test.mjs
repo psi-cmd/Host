@@ -510,7 +510,8 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
             properties: {
               edit: {
                 type: "string",
-                description: "JavaScript with optional first-column bang raw cells ending at ! <EOF>.",
+                description:
+                  "JavaScript where strings have seek(patterns, { maxChars? }), with optional first-column bang raw cells ending at ! <EOF>.",
               },
             },
             required: ["edit"],
@@ -531,6 +532,7 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     assert.equal(apply.inputSchema.required[0], "edit");
     assert.equal(Boolean(apply.inputSchema.properties.code), false);
     assert.match(apply.inputSchema.properties.edit.description, /bang raw cells/);
+    assert.match(apply.inputSchema.properties.edit.description, /seek\(patterns/);
 
     const skill = await callGatewayTool("host", "README_FIRST", {});
     const skillText = JSON.stringify(skill);
@@ -538,6 +540,8 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     assert.match(skillText, /Each apply is new JS/);
     assert.match(skillText, /Namespace \(`host\.ns`\)/);
     assert.match(skillText, /host\.observe\.image/);
+    assert.match(skillText, /Large strings/);
+    assert.match(skillText, /seek\(patterns/);
     assert.match(skillText, /### Available/);
     assert.doesNotMatch(skillText, /\{\{elevated_catalog\}\}/);
     assert.doesNotMatch(skillText, /Write tools \(live catalog\)/);
@@ -559,6 +563,14 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     const resumed = JSON.parse(again.content[0].text);
     assert.equal(resumed.id, payload.id);
     assert.equal(resumed.value.flow, payload.id);
+
+    const sought = await callGatewayTool("host", "host_apply", {
+      id: payload.id,
+      edit: `return ${JSON.stringify(`${"before\n".repeat(80)}gateway needle\n${"after\n".repeat(80)}`)}.seek("gateway needle", { maxChars: 300 });`,
+    });
+    const soughtPayload = JSON.parse(sought.content[0].text);
+    assert.match(soughtPayload.value, /gateway needle/);
+    assert.ok(soughtPayload.value.length <= 300);
 
     if (process.platform === "win32") {
       const rawSource = [

@@ -26,6 +26,7 @@ import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
 import { transformBangCells } from "./bang.mjs";
+import { seekText } from "./seek.mjs";
 import {
   listElevatedCapabilities,
   loadElevatedCapability,
@@ -1068,6 +1069,36 @@ function createBangDispatcher(host, cells, sessionId) {
   });
 }
 
+const STRING_SEEK_BRIDGE = "__hostStringSeekBridge";
+
+function installStringSeek(sandbox) {
+  Object.defineProperty(sandbox, STRING_SEEK_BRIDGE, {
+    value: seekText,
+    configurable: true,
+  });
+  try {
+    vm.runInContext(
+      `((helper) => {
+        Object.defineProperty(String.prototype, "seek", {
+          value: function seek(patterns, options) {
+            "use strict";
+            if (this === null || this === undefined) {
+              throw new TypeError("String.prototype.seek called on null or undefined.");
+            }
+            return helper(String(this), patterns, options);
+          },
+          enumerable: false,
+          writable: true,
+          configurable: true,
+        });
+      })(globalThis[${JSON.stringify(STRING_SEEK_BRIDGE)}]);`,
+      sandbox,
+    );
+  } finally {
+    delete sandbox[STRING_SEEK_BRIDGE];
+  }
+}
+
 async function runEphemeralJs(
   host,
   consoleProxy,
@@ -1080,6 +1111,7 @@ async function runEphemeralJs(
 ) {
   const sandbox = { host, console: consoleProxy };
   vm.createContext(sandbox, { name: `host-js:${sessionId}` });
+  installStringSeek(sandbox);
   const deadline = createDeadlineControl(deadlineMs, sessionId);
   const gateStore = {
     pauseDeadline: () => deadline.pause(),

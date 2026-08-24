@@ -39,6 +39,70 @@ test("runHostEdit allocates a flow id and wraps the return value", async () => {
   }
 });
 
+test("each Host VM exposes an isolated non-enumerable String.prototype.seek", async () => {
+  assert.equal(Object.prototype.hasOwnProperty.call(String.prototype, "seek"), false);
+  try {
+    const first = await runHostEdit(`
+const descriptor = Object.getOwnPropertyDescriptor(String.prototype, "seek");
+const projected = ${JSON.stringify("x".repeat(300) + "\nneedle context\n" + "y".repeat(300))}.seek("needle", { maxChars: 256 });
+String.prototype.seek = () => "overridden";
+return {
+  projected,
+  descriptor: {
+    enumerable: descriptor.enumerable,
+    writable: descriptor.writable,
+    configurable: descriptor.configurable,
+  },
+  overridden: "value".seek("value"),
+};
+`);
+    assert.match(first.value.projected, /needle context/);
+    assert.ok(first.value.projected.length <= 256);
+    assert.deepEqual(first.value.descriptor, { enumerable: false, writable: true, configurable: true });
+    assert.equal(first.value.overridden, "overridden");
+
+    const second = await runHostEdit('return { value: "fresh realm".seek("realm") };');
+    assert.equal(second.value.value, "fresh realm");
+    assert.equal(Object.prototype.hasOwnProperty.call(String.prototype, "seek"), false);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("Host file and process result strings can call seek directly", async (t) => {
+  const dir = runtimeTempDir(t, "seek-results");
+  const file = path.join(dir, "long.txt");
+  fs.writeFileSync(file, `${"before\n".repeat(80)}file needle\n${"after\n".repeat(80)}`, "utf8");
+  try {
+    const result = await runHostEdit(`
+const fileText = (await host.read(${JSON.stringify(file)})).text;
+const run = await host.run({ on: host.profile }, "printf 'before\\nprocess needle\\nafter\\n'");
+return {
+  file: fileText.seek("file needle", { maxChars: 300 }),
+  process: run.stdout.seek(/process needle/, { maxChars: 256 }),
+};
+`);
+    assert.match(result.value.file, /file needle/);
+    assert.match(result.value.process, /process needle/);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("seek validation errors retain the allocated Host flow id", async () => {
+  let caught;
+  try {
+    await runHostEdit('return "abc".seek("", { maxChars: 256 });');
+  } catch (error) {
+    caught = error;
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+  assert.ok(caught instanceof HostEditError);
+  assert.match(caught.sessionId, /^h[0-9a-f]{8}$/);
+  assert.match(caught.message, /must not be empty/);
+});
+
 test("host.run is one-shot: cwd does not continue to the next run", async (t) => {
   const dir = runtimeTempDir(t, "oneshot");
   const marker = path.basename(dir);

@@ -23,6 +23,17 @@ return { stdout: r.stdout, stderr: r.stderr, status: r.status, on: r.on };
 
 `host.run({ on, cwd?, timeoutMs?, maxOutputChars? }, line)` starts a fresh process every time. Its `cd` does not affect the next call; chain dependent commands in one payload, use a workspace, or keep a console. Parallel independent runs may use `Promise.all`.
 
+## Large strings
+
+Every string in an apply has `seek(patterns, { maxChars? })`. Use it when a complete file, command output, log, HTML, or JSON string is too large to return. It finds literal strings or regular expressions and returns a plain string containing bounded, merged context with original UTF-16 offsets and line numbers:
+
+```javascript
+const result = await host.run({ on: "windows-bash" }, "some-command");
+return result.stdout.seek(["fatal", /error|failed/gi], { maxChars: 12_000 });
+```
+
+`patterns` is one non-empty string or RegExp, or a non-empty mixed array. `maxChars` defaults to 12,000 and may be 256–100,000; it includes context markers. Each matching query keeps its first complete match, first matches receive readable line context before later occurrences, and nearby windows merge. Partial misses are listed. If the first complete match for every matching query cannot fit, narrow the queries or raise `maxChars`. Do not add `before`, `after`, offsets, or line-window options; use ordinary `indexOf` / `exec` / `slice` when you already know a location.
+
 ## Raw bang cells
 
 Use first-column bang cells for commands, file bodies, or V4A patches that should not pass through JavaScript string escaping. They may be interleaved with ordinary JavaScript.

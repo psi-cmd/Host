@@ -22,6 +22,7 @@ const API_PATTERNS = [
   ["ns", /\bhost\.ns\b/],
   ["workspace", /\bhost\.workspace\b/],
   ["mcp", /\bhost\.ns\.mcp\b|\bhost\.mcp\b/],
+  ["seek", /\.seek\s*\(/],
 ];
 
 export function hostApplyLogEnabled() {
