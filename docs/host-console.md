@@ -1,0 +1,48 @@
+# Host console
+
+The Host console is an independent stdio MCP implemented in `host/` and commonly mounted as the `host` scope through `local_mcp.json`. It does not share console state with the gateway's builtin WSL tools.
+
+Call `README_FIRST` once for an agent flow, then call `host_apply`. Omit `id` on the first apply and reuse the returned flow id. The authoritative agent manual is `skills/host-console.md`; this document is the operator-level overview.
+
+## Execution model
+
+Each apply runs in a fresh JavaScript VM realm with a `host` global. `host.run({ on }, command)` is one-shot. `host.open({ on })` creates a live console that closes at apply cleanup unless assigned to a user key on `host.ns`.
+
+Profiles lock transport, shell syntax, quoting, cwd conversion, and spawn behavior as one decision:
+
+- `windows-bash`
+- `windows-pwsh`
+- `wsl-<distro>`, such as `wsl-ubuntu` or `wsl-debian`
+
+There is no default profile and no `shell` alias.
+
+## Files and workspace
+
+Use `host.read`, `host.replace`, `host.write`, and `host.patch`. Relative paths require the flow-local `host.workspace` to be set; absolute paths describe themselves. `host.patch` accepts complete Codex V4A patches.
+
+Every apply-local string has synchronous `seek(patterns, { maxChars? })`, which projects literal/RegExp matches into a bounded plain string with source coordinates and context. The default budget is 12,000 characters.
+
+## Raw cells
+
+First-column bang cells can be interleaved with JavaScript. Payload text stays outside JavaScript string escaping:
+
+```text
+! windows-bash run result
+printf '%s\n' "$(pwd)" '${literal}' `date`
+! <EOF>
+return { status: result.status, stdout: result.stdout };
+```
+
+The manual documents the full `run`, `console`, `write`, and `patch` grammar. Every full cell explicitly names a profile; persistent console targets can use apply-local identifiers or `host.ns.<identifier>`.
+
+## Persistent and optional capabilities
+
+- User-assigned `host.ns.*` keys persist across applies for the same flow.
+- `host.ns.console` and `host.ns.workspace` are flow runtime mounts; `host.ns.mcp` is process-wide.
+- `host_mcp.json` mounts Cursor/Codex-style stdio or HTTP MCP servers on `host.ns.mcp`.
+- `host.browser.launch({ engine: "camoufox" })` returns native Playwright objects; hang the session on `host.ns` to retain it.
+- `host.cdp.attach` and `host.cdp.newPage` open persistent CDP WebSockets. Closing a handle does not close its Chrome tab.
+- `host.observe.image(...)` returns image content beside the JSON result.
+- `host.elevated` loads tracked project capabilities from `host-elevated/`; runtime data belongs under `.cache/host-elevated/`.
+
+Host apply history defaults to `%USERPROFILE%\.cache\host-apply\history.jsonl`. Set `HOST_APPLY_LOG_ENABLED=false` to disable or `HOST_APPLY_LOG_FILE` to relocate it.
