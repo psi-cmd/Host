@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { registerMountScopes } from "../config.mjs";
-import { formatBearerChallenge, scopesFromOAuthQuery } from "../oauth-discovery.mjs";
+import { registerMountScopes } from "../../config.mjs";
+import { formatBearerChallenge, scopesFromOAuthQuery } from "../../gateway/oauth/discovery.mjs";
 
 test("scopesFromOAuthQuery reads ?scope= and recovers from ?resource=", () => {
   registerMountScopes(["subagent", "memory_forum"]);

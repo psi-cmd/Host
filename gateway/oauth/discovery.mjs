@@ -1,4 +1,4 @@
-import { normalizeScopeList } from "./config.mjs";
+import { normalizeScopeList } from "../../config.mjs";
 
 export function quoteAuthHeaderValue(value) {
   return String(value).replaceAll("\\", "\\\\").replaceAll('"', '\\"');

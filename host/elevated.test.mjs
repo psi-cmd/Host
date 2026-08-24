@@ -86,7 +86,7 @@ test("applyElevatedCatalogToSkill replaces the skill token", () => {
 });
 
 test("host-console skill has the elevated catalog token", () => {
-  const skill = fs.readFileSync(new URL("../data/skills/host-console.md", import.meta.url), "utf8");
+  const skill = fs.readFileSync(new URL("../skills/host-console.md", import.meta.url), "utf8");
   assert.equal(skill.includes(ELEVATED_CATALOG_TOKEN), true);
   assert.match(skill, /### Available/);
   assert.match(skill, /Match an existing capability's field roles/);

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { promises as fsp } from "node:fs";
-import { MCP_HTTP_LOG_CONSOLE, MCP_HTTP_LOG_ENABLED, MCP_HTTP_LOG_FILE } from "./config.mjs";
-import { scopesFromOAuthQuery } from "./oauth-discovery.mjs";
+import { MCP_HTTP_LOG_CONSOLE, MCP_HTTP_LOG_ENABLED, MCP_HTTP_LOG_FILE } from "../../config.mjs";
+import { scopesFromOAuthQuery } from "../oauth/discovery.mjs";
 
 const SKIP_LOG_PATHS = new Set(["/", "/healthz"]);
 

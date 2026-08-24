@@ -33,13 +33,13 @@ import {
   PersistentOAuthStore,
   renderPasscodePage,
   safeAuthorizeReturnTo,
-} from "./oauth-provider.mjs";
-import { startPageBridgeServer } from "./page-bridge.mjs";
-import { createToolsServer, missingToolScopeForMcpBody } from "./tools-server.mjs";
-import { closeAllWslSessions } from "./wsl-tools.mjs";
-import { loadLocalMcpConfigFile, describeUpstream } from "./local-mcp-config.mjs";
-import { formatBearerChallenge, scopesFromOAuthQuery } from "./oauth-discovery.mjs";
-import { httpAccessLog, MCP_HTTP_LOG_FILE } from "./http-access-log.mjs";
+} from "./gateway/oauth/provider.mjs";
+import { startPageBridgeServer } from "./gateway/page-bridge.mjs";
+import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
+import { closeAllWslSessions } from "./gateway/wsl-tools.mjs";
+import { loadLocalMcpConfigFile, describeUpstream } from "./gateway/local-mcp/config.mjs";
+import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/discovery.mjs";
+import { httpAccessLog, MCP_HTTP_LOG_FILE } from "./gateway/logging/http-access-log.mjs";
 import {
   closeAllGatewaySessions,
   formatLocalMcpHealthLog,
@@ -47,7 +47,7 @@ import {
   probeAllLocalMcpHealth,
   reloadLocalMcpConfig,
   setLocalMcpSources,
-} from "./mcp-gateway.mjs";
+} from "./gateway/local-mcp/gateway.mjs";
 
 const articlePdfRuntime = await createArticlePdfRuntime();
 

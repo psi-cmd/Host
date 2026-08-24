@@ -12,7 +12,7 @@ import { closeAllHostSessions, hostEditToMcpResult, MAX_EDIT_TIMEOUT_MS, runHost
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
-const HOST_SKILL_PATH = fileURLToPath(new URL("../data/skills/host-console.md", import.meta.url));
+const HOST_SKILL_PATH = fileURLToPath(new URL("../skills/host-console.md", import.meta.url));
 
 export async function handleHostEvalTool({ code, timeout, id }) {
   const started = Date.now();

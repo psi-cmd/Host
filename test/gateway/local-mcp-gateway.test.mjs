@@ -5,8 +5,15 @@ import test from "node:test";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseLocalMcpConfig, toolAllowedByExport, describeUpstream } from "../local-mcp-config.mjs";
-import { isBuiltinScopeName, normalizeScopeList, registerMountScopes } from "../config.mjs";
+import {
+  DEFAULT_LOCAL_MCP_FILE,
+  REPO_ROOT,
+  describeUpstream,
+  loadLocalMcpConfigFile,
+  parseLocalMcpConfig,
+  toolAllowedByExport,
+} from "../../gateway/local-mcp/config.mjs";
+import { isBuiltinScopeName, normalizeScopeList, registerMountScopes } from "../../config.mjs";
 import {
   callGatewayTool,
   closeAllGatewaySessions,
@@ -20,9 +27,19 @@ import {
   restartLocalMcpSessions,
   setLocalMcpSources,
   stdioTransportEnv,
-} from "../mcp-gateway.mjs";
+} from "../../gateway/local-mcp/gateway.mjs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+
+test("default local MCP paths remain anchored at the repository root", () => {
+  const expectedConfig = fileURLToPath(new URL("../../local_mcp.json", import.meta.url));
+  assert.equal(DEFAULT_LOCAL_MCP_FILE, expectedConfig);
+  assert.equal(REPO_ROOT, path.dirname(expectedConfig));
+
+  const config = loadLocalMcpConfigFile(DEFAULT_LOCAL_MCP_FILE);
+  const memoryForum = config.sources.find((source) => source.id === "memory_forum");
+  assert.equal(memoryForum.README_FIRST, path.join(REPO_ROOT, "skills", "memory-forum-frontend-write.md"));
+});
 
 test("parseLocalMcpConfig requires scope and rejects builtin collision", () => {
   assert.throws(
@@ -483,7 +500,7 @@ test("gateway lists and calls a stdio upstream", async () => {
 });
 
 test("js-shell stdio mount lists host_apply and remaps edit to code", async () => {
-  const fixture = fileURLToPath(new URL("../host/mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../../host/mcp.mjs", import.meta.url));
   const source = {
     id: "js-shell",
     title: "Host Console",
