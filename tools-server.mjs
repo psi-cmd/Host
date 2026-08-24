@@ -8,8 +8,6 @@ import {
 } from "./config.mjs";
 import { registerArticleContentTools, ARTICLE_CONTENT_TOOL_REQUIRED_SCOPES } from "./article-content-tools.mjs";
 import { registerArticlePdfTools, ARTICLE_PDF_TOOL_REQUIRED_SCOPES } from "./article-pdf-tools.mjs";
-import { registerScholarTools, SCHOLAR_TOOL_REQUIRED_SCOPES } from "./scholar-tools.mjs";
-import { registerSubtitleTools, SUBTITLE_TOOL_REQUIRED_SCOPES } from "./subtitle-tools.mjs";
 import { registerWslTools, WSL_TOOL_REQUIRED_SCOPES } from "./wsl-tools.mjs";
 import {
   gatewayToolRequiresScope,
@@ -20,9 +18,7 @@ import {
 import { resolveUpstreamToolName, toolExposedOnMcp } from "./local-mcp-config.mjs";
 
 export const TOOL_REQUIRED_SCOPES = {
-  ...SUBTITLE_TOOL_REQUIRED_SCOPES,
   ...WSL_TOOL_REQUIRED_SCOPES,
-  ...SCHOLAR_TOOL_REQUIRED_SCOPES,
   ...ARTICLE_PDF_TOOL_REQUIRED_SCOPES,
   ...ARTICLE_CONTENT_TOOL_REQUIRED_SCOPES,
 };
@@ -133,9 +129,7 @@ export async function createToolsServer({
   const toolRegistration = createScopedToolRegistration(server, exposedList);
   const scopedRequireToolScope = (extra, scope) => requireToolScope(extra, scope, { enabled: enabledAuth });
 
-  registerSubtitleTools(toolRegistration, { requireToolScope: scopedRequireToolScope });
   registerWslTools(toolRegistration, { requireToolScope: scopedRequireToolScope });
-  registerScholarTools(toolRegistration, { requireToolScope: scopedRequireToolScope });
   if (articlePdfRuntime) {
     registerArticlePdfTools(toolRegistration, {
       requireToolScope: scopedRequireToolScope,

@@ -1,6 +1,6 @@
 # ChatGPT Tools App
 
-MCP/ChatGPT app server for utility tools. The first tool family retrieves YouTube subtitles via DownSub and Bilibili subtitles via Bilibili's subtitle APIs.
+MCP gateway and Host console for exposing local capabilities to ChatGPT and coding agents. Domain capabilities are implemented as tracked `host-elevated/` modules instead of permanent top-level MCP tool families.
 
 The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextprotocol/ext-apps/server`:
 
@@ -12,7 +12,6 @@ The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextpro
 
 - `server.mjs` - Express, OAuth routes, CORS, MCP HTTP transport, startup and shutdown.
 - `tools-server.mjs` - MCP server assembly, shared tool scope checks, app resource registration.
-- `subtitle-tools.mjs` - YouTube and Bilibili subtitle tool descriptors and handlers.
 - `wsl-tools.mjs` - WSL shell and PTY session management plus WSL tool descriptors and handlers.
 - `page-bridge.mjs` - localhost-only HTTP bridge for browser page scripts to write into existing WSL shell/PTY sessions.
 - `oauth-provider.mjs` - local OAuth provider, passcode gate, persistent client/token store.
@@ -23,23 +22,11 @@ The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextpro
 - `host-elevated/` - tracked Host sub-capabilities. Each capability owns its factory definition, implementation/tests, docs, and source resources; runtime and derived data belong under ignored `.cache/host-elevated/`.
 - `cdp-repl.mjs` - standalone Chrome DevTools Protocol REPL prototype, installed in WSL as `~/agent/bin/cdp-repl.mjs`.
 - `cdp-windows-proxy.mjs` - Windows-side TCP relay source, installed in WSL as `~/agent/bin/cdp-windows-proxy.mjs`.
-- `scholar-labs-flow.mjs` - Google Scholar Labs CDP workflow and session state.
-- `scholar-tools.mjs` - Google Scholar Labs MCP tool descriptors and handlers.
 - `article-pdf-tools.mjs` - Zotero translator-backed article PDF job tool descriptors and handlers.
 - `article-content-tools.mjs` - Zotero translator-routed structured full-text extraction and paged content tool handlers.
 
 ## Tools
 
-- `list_youtube_subtitle_tracks` - lists source and auto-translate subtitle tracks for a YouTube URL.
-- `get_youtube_subtitles` - downloads subtitles. If no language is supplied, it defaults to the video's source subtitle track.
-  - Default MCP output is `format: "text"`: subtitle cue text concatenated without SRT timestamps.
-  - `startTime` and `endTime` select a subtitle time range. Values can be seconds, `MM:SS`, `HH:MM:SS`, or SRT timestamps.
-  - `format: "srt"` returns SRT text. `includeTimestamps: true` also returns structured timestamped segments.
-- `list_bilibili_subtitle_tracks` - lists subtitle tracks for a Bilibili URL/BVID, or `aid` plus optional `cid`/`page`.
-- `get_bilibili_subtitles` - downloads Bilibili subtitles. If no language is supplied, it prefers Chinese, then English, then the first available track.
-  - Default MCP output is `format: "text"`: subtitle cue text concatenated without SRT timestamps.
-  - `startTime` and `endTime` select a subtitle time range. Values can be seconds, `MM:SS`, `HH:MM:SS`, or SRT timestamps.
-  - `format: "srt"` returns SRT text. `includeTimestamps: true` also returns structured timestamped segments.
 - `start_wsl_shell` - starts a persistent bash shell in WSL `debian` as user `psi-cmd` and returns a short `id`, normally `101`-`110`.
 - `run_wsl_shell_command` - runs a bash command in an existing WSL shell. Shell state such as `cwd`, exported variables, aliases, and functions is preserved for the same `id`.
 - `read_wsl_shell_output` - reads shell output buffered by the local page bridge for a shell `id`.
@@ -53,9 +40,6 @@ The server uses the MCP SDK plus the Apps SDK tool helper from `@modelcontextpro
 - `list_wsl_ptys` - lists WSL PTY sessions known by the current server process.
 - `close_wsl_pty` - closes a WSL PTY session.
 - `read` - read file of provided ID. This is exposed under the separate `read` scope only. The ID may be an active shell or PTY id; if there is no such running shell or PTY, it returns `No Such File`. For one-shot page-bridge ids `100` and `200`, pass the matching `requestId`.
-- `scholar_start_session` - starts a Google Scholar Labs search in the selected Chrome CDP target, binds it to a caller-owned `id`, and returns the first result batch.
-- `scholar_next_results` - loads the next Scholar Labs result batch for an existing `id`.
-- `scholar_ask_followup` - asks a follow-up query inside an existing Scholar Labs session and returns a fresh result batch.
 - `article_pdf_start` - starts a browser-backed article PDF download by DOI or publisher URL and returns a job snapshot.
 - `article_pdf_wait` - waits up to 55 seconds for an article PDF job to change or finish.
 - `article_pdf_cancel` - cancels an article PDF job by id.
@@ -195,25 +179,19 @@ The bridge decides whether a persistent target is a shell or PTY by matching `id
 
 ## OAuth Scopes
 
-The server advertises seven OAuth scopes:
+The server advertises five builtin OAuth scopes, plus scopes declared by local MCP mounts:
 
-- `subtitle` - required by YouTube and Bilibili subtitle tools.
 - `wsl.shell` - required by WSL shell/PTY session discovery, creation, reading, close, resize, and interrupt tools.
 - `wsl.shell.control` - required only by the two WSL write tools: `run_wsl_shell_command` and `write_wsl_pty`.
 - `read` - required only by the unified `read` tool, which reads output by shell or PTY `id`.
-- `google_scholar_lab` - required by Google Scholar Labs CDP tools: `scholar_start_session`, `scholar_next_results`, and `scholar_ask_followup`.
 - `article_pdf` - required by browser-backed article PDF job tools: `article_pdf_start`, `article_pdf_wait`, and `article_pdf_cancel`.
 - `article_content` - required by structured article tools: `article_content_start`, `article_content_wait`, `article_content_get`, and `article_content_cancel`.
-
-Existing tokens with the older `youtube.subtitles` scope are still accepted for subtitle tools, but new ChatGPT discovery shows the provider-neutral `subtitle` scope.
 
 `tools/list` only requires a valid bearer token, but tool exposure is controlled by the MCP endpoint query string. If no `scope` query is supplied, no tools are exposed. Pass one or more scopes with repeated or comma-separated `scope` values:
 
 ```text
 /mcp?scope=read
 /mcp?scope=wsl.shell,wsl.shell.control
-/mcp?scope=subtitle&scope=read
-/mcp?scope=google_scholar_lab
 /mcp?scope=article_pdf
 /mcp?scope=article_content
 ```
@@ -250,7 +228,7 @@ In addition to builtin scopes, you can mount loopback MCP servers and expose the
 Rules:
 
 - Each source must set an explicit mount `scope` (any name you choose).
-- That scope must not collide with builtin scopes/aliases (`subtitle`, `read`, `wsl.shell`, …) or with another source.
+- That scope must not collide with builtin scopes/aliases (`read`, `wsl.shell`, …) or with another source.
 - HTTP `upstream.url` must be loopback (`127.0.0.1`, `localhost`, or `::1`).
 - Stdio `upstream` uses the same `command` / `args` / `env` shape as Cursor/Claude `mcp.json`. The gateway spawns that process on first connect (startup health probe) and kills it on shutdown. Secrets go in `env` (support `${ENV_VAR}` interpolation from the gateway process). Do not use `upstreamAuth` on stdio sources.
 - Reload mounts without restarting the gateway: loopback `POST`/`GET` `http://127.0.0.1:<port>/v1/local-mcp/reload` (optional `?scope=host`) re-reads `local_mcp.json`, respawns stdio children, and reconnects HTTP upstreams. `SIGHUP` does the same for every source. Invalid JSON keeps the current mounts. This is loopback-only; ChatGPT OAuth is not involved.
@@ -381,7 +359,7 @@ The included provider persists OAuth clients and access tokens to `data/oauth-st
 
 Tokens and passcodes live in `secrets.env` (gitignored). Copy `secrets.env.example` and fill `MCP_AUTH_PASSCODE`, `BILIBILI_SESSDATA`, and `FIGMA_ACCESS_TOKEN`. `run_server.sh` / `run_server.ps1` source that file before launch; `server.mjs` and Host MCP also load it so Cursor-started processes see the same values. An already-set environment variable wins over the file.
 
-Bilibili subtitles and `bilibili-observer` use `BILIBILI_SESSDATA` or `SESSDATA` (bare value or a `SESSDATA=...` cookie header). When it expires, log in again and update `secrets.env`.
+`bilibili-observer` uses `BILIBILI_SESSDATA` or `SESSDATA` (bare value or a `SESSDATA=...` cookie header). When it expires, log in again and update `secrets.env`.
 
 For deployment from a shell:
 
@@ -510,17 +488,3 @@ await screenshot("/home/psi-cmd/cdp-test.png")
 ```
 
 If WSL cannot reach Windows Chrome on `127.0.0.1:9222`, the REPL can auto-start `~/agent/bin/cdp-windows-proxy.mjs` through Windows PowerShell and bind the relay to the WSL gateway address on port `9223`.
-
-## CLI
-
-The moved DownSub script is still usable directly:
-
-```powershell
-npm run subtitles -- "https://www.youtube.com/watch?v=hp1N0M9trrc&t=1835s" --format srt --lang ja
-```
-
-Plain range output from the CLI:
-
-```powershell
-npm run subtitles -- "https://www.youtube.com/watch?v=hp1N0M9trrc&t=1835s" --plain --lang ja --start 00:30 --end 00:45
-```

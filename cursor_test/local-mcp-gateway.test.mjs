@@ -47,19 +47,18 @@ test("parseLocalMcpConfig requires scope and rejects builtin collision", () => {
     /builtin/,
   );
 
-  assert.throws(
-    () =>
-      parseLocalMcpConfig({
-        sources: [
-          {
-            id: "x",
-            scope: "youtube.subtitles",
-            upstream: { type: "http", url: "http://127.0.0.1:9/mcp" },
-          },
-        ],
-      }),
-    /builtin/,
-  );
+  const retiredScope = parseLocalMcpConfig({
+    sources: [
+      {
+        id: "retired-scope",
+        scope: "youtube.subtitles",
+        upstream: { type: "http", url: "http://127.0.0.1:9/mcp" },
+      },
+    ],
+  });
+  assert.equal(retiredScope.sources[0].scope, "youtube.subtitles");
+  assert.equal(isBuiltinScopeName("youtube.subtitles"), false);
+  assert.deepEqual(normalizeScopeList(["subtitle", "youtube.subtitles", "google_scholar_lab"]), []);
 
   assert.throws(
     () =>

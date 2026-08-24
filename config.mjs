@@ -14,30 +14,23 @@ export const port = Number(process.env.PORT ?? 8787);
 export const host = process.env.HOST ?? "0.0.0.0";
 export const authEnabled = process.env.MCP_REQUIRE_AUTH !== "false";
 
-export const SUBTITLES_SCOPE = "subtitle";
-export const LEGACY_SUBTITLES_SCOPE = "youtube.subtitles";
 export const WSL_SHELL_SCOPE = "wsl.shell";
 export const WSL_SHELL_CONTROL_SCOPE = "wsl.shell.control";
 export const READ_SCOPE = "read";
-export const GOOGLE_SCHOLAR_LAB_SCOPE = "google_scholar_lab";
 /** Builtin scopes only; local_mcp mount scopes are registered separately at runtime. */
 export const BUILTIN_OAUTH_SCOPES = [
-  SUBTITLES_SCOPE,
   WSL_SHELL_SCOPE,
   WSL_SHELL_CONTROL_SCOPE,
   READ_SCOPE,
-  GOOGLE_SCHOLAR_LAB_SCOPE,
   ARTICLE_PDF_SCOPE,
   ARTICLE_CONTENT_SCOPE,
 ];
 /** @deprecated Prefer BUILTIN_OAUTH_SCOPES or getKnownScopes(); kept as builtin list for compatibility. */
 export const OAUTH_SCOPES = BUILTIN_OAUTH_SCOPES;
 export const ACCEPTED_SCOPE_ALIASES = {
-  [SUBTITLES_SCOPE]: [SUBTITLES_SCOPE, LEGACY_SUBTITLES_SCOPE],
   [WSL_SHELL_SCOPE]: [WSL_SHELL_SCOPE],
   [WSL_SHELL_CONTROL_SCOPE]: [WSL_SHELL_CONTROL_SCOPE],
   [READ_SCOPE]: [READ_SCOPE],
-  [GOOGLE_SCHOLAR_LAB_SCOPE]: [GOOGLE_SCHOLAR_LAB_SCOPE],
   [ARTICLE_PDF_SCOPE]: [ARTICLE_PDF_SCOPE],
   [ARTICLE_CONTENT_SCOPE]: [ARTICLE_CONTENT_SCOPE],
 };
