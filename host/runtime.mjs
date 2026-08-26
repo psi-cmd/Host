@@ -24,7 +24,7 @@ import {
 } from "./cdp.mjs";
 import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
-import { decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
+import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
 import { transformBangCells } from "./bang.mjs";
 import { seekText } from "./seek.mjs";
 import {
@@ -821,7 +821,33 @@ export function createHostApi(
             throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
           }
         }
-        applyGate.observations.push({ mimeType: decoded.mimeType, bytes: decoded.bytes });
+        applyGate.observations.push({ observe: "image", mimeType: decoded.mimeType, bytes: decoded.bytes });
+        return decoded.stub;
+      },
+      async audio(input, opts = {}) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.observe.audio is only valid during this apply", flowId);
+        }
+        let decoded;
+        try {
+          decoded = decodeObservedAudio(input);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+        if (decoded.path) {
+          let bytes;
+          try {
+            bytes = await fsFor().readBytes(decoded.path, opts);
+          } catch (error) {
+            throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          }
+          try {
+            decoded = decodeObservedAudio(bytes);
+          } catch (error) {
+            throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          }
+        }
+        applyGate.observations.push({ observe: "audio", mimeType: decoded.mimeType, bytes: decoded.bytes });
         return decoded.stub;
       },
     },
@@ -1133,7 +1159,7 @@ async function runEphemeralJs(
   }
 }
 
-const observedImages = new WeakMap();
+const observedMedia = new WeakMap();
 
 function wrapEditResult(sessionId, value, logs, observations = []) {
   const frozen = freezeResult(value);
@@ -1141,20 +1167,20 @@ function wrapEditResult(sessionId, value, logs, observations = []) {
   if (logs.length > 0) payload.logs = logs;
   if (observations.length > 0) {
     payload.observe = observations.map((item) => ({
-      observe: "image",
+      observe: item.observe,
       mimeType: item.mimeType,
       bytes: item.bytes.length,
     }));
-    observedImages.set(
+    observedMedia.set(
       payload,
-      observations.map((item) => ({ mimeType: item.mimeType, bytes: item.bytes })),
+      observations.map((item) => ({ observe: item.observe, mimeType: item.mimeType, bytes: item.bytes })),
     );
   }
   return payload;
 }
 
 export function hostEditToMcpResult(result) {
-  return mcpContentFromHostEdit(result, observedImages.get(result) || []);
+  return mcpContentFromHostEdit(result, observedMedia.get(result) || []);
 }
 
 function failWithSession(sessionId, error) {

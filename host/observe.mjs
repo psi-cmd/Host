@@ -20,10 +20,45 @@ export function imageStub(mimeType, byteLength) {
   return { observe: "image", mimeType, bytes: byteLength };
 }
 
+export function sniffAudioMime(bytes) {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  if (
+    buf.length >= 12 &&
+    buf.toString("ascii", 0, 4) === "RIFF" &&
+    buf.toString("ascii", 8, 12) === "WAVE"
+  ) {
+    return "audio/wav";
+  }
+  if (buf.length >= 4 && buf.toString("ascii", 0, 4) === "fLaC") return "audio/flac";
+  if (buf.length >= 4 && buf.toString("ascii", 0, 4) === "OggS") return "audio/ogg";
+  if (buf.length >= 3 && buf.toString("ascii", 0, 3) === "ID3") return "audio/mpeg";
+  if (
+    buf.length >= 2 &&
+    buf[0] === 0xff &&
+    (buf[1] & 0xe0) === 0xe0 &&
+    (buf[1] & 0x18) !== 0x08 &&
+    (buf[1] & 0x06) !== 0x00
+  ) {
+    return "audio/mpeg";
+  }
+  return null;
+}
+
+export function audioStub(mimeType, byteLength) {
+  return { observe: "audio", mimeType, bytes: byteLength };
+}
+
 function fromDataUrl(text) {
   const marker = ";base64,";
   const index = text.indexOf(marker);
   if (!text.startsWith("data:image/") || index < 0) return null;
+  return Buffer.from(text.slice(index + marker.length), "base64");
+}
+
+function audioFromDataUrl(text) {
+  const marker = ";base64,";
+  const index = text.indexOf(marker);
+  if (!text.startsWith("data:audio/") || index < 0) return null;
   return Buffer.from(text.slice(index + marker.length), "base64");
 }
 
@@ -59,6 +94,38 @@ export function decodeObservedImage(input) {
   return { bytes, mimeType, stub: imageStub(mimeType, bytes.length) };
 }
 
+/**
+ * Turn runtime audio input into a Buffer, or null when `input` is a filesystem path.
+ */
+export function audioBytesFromInput(input) {
+  if (input == null) throw new Error("host.observe.audio requires bytes, a path, or { data }.");
+  if (Buffer.isBuffer(input)) return input;
+  if (input instanceof ArrayBuffer) return Buffer.from(input);
+  if (ArrayBuffer.isView(input)) {
+    return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  }
+  if (typeof input === "string") {
+    const fromUrl = audioFromDataUrl(input);
+    if (fromUrl) return fromUrl;
+    return null;
+  }
+  if (typeof input === "object" && typeof input.data === "string") {
+    const fromUrl = audioFromDataUrl(input.data);
+    if (fromUrl) return fromUrl;
+    return Buffer.from(input.data, "base64");
+  }
+  throw new Error("host.observe.audio accepts a path, Uint8Array/Buffer, data URL, or { data } base64.");
+}
+
+export function decodeObservedAudio(input) {
+  const bytes = audioBytesFromInput(input);
+  if (bytes === null) return { path: String(input) };
+  if (bytes.length === 0) throw new Error("host.observe.audio bytes must be non-empty.");
+  const mimeType = sniffAudioMime(bytes);
+  if (!mimeType) throw new Error("host.observe.audio supports WAV, MP3, FLAC, and Ogg only.");
+  return { bytes, mimeType, stub: audioStub(mimeType, bytes.length) };
+}
+
 function replaceBinary(value, seen) {
   if (value == null || typeof value !== "object") return value;
   if (Buffer.isBuffer(value)) return { type: "bytes", bytes: value.length };
@@ -83,16 +150,16 @@ export function freezeJsonValue(value) {
   }
 }
 
-export function mcpContentFromHostEdit(result, images = []) {
+export function mcpContentFromHostEdit(result, observations = []) {
   const payload = { id: result.id, value: result.value ?? null };
   if (Array.isArray(result.logs) && result.logs.length > 0) payload.logs = result.logs;
   if (Array.isArray(result.observe) && result.observe.length > 0) payload.observe = result.observe;
   const content = [{ type: "text", text: JSON.stringify(payload, null, 2) }];
-  for (const image of images) {
+  for (const observation of observations) {
     content.push({
-      type: "image",
-      mimeType: image.mimeType,
-      data: Buffer.from(image.bytes).toString("base64"),
+      type: observation.observe,
+      mimeType: observation.mimeType,
+      data: Buffer.from(observation.bytes).toString("base64"),
     });
   }
   return { content };

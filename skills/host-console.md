@@ -136,6 +136,12 @@ const shot = await page.screenshot();
 return { image: await host.observe.image(shot) };
 ```
 
+Use `host.observe.audio(input)` the same way for WAV/MP3/FLAC/Ogg bytes, a path, or an audio data URL. It returns a small JSON stub while the actual audio is emitted as a sibling MCP audio block.
+
+```javascript
+return { audio: await host.observe.audio("C:/renders/preview.wav") };
+```
+
 ## Optional capabilities
 
 - `host.cdp.list/attach/newPage` provides native Chrome DevTools handles. Hang the handle on `host.ns`; closing it does not close the browser tab. Use `Page.close` or `Target.closeTarget` to destroy a target.
@@ -153,7 +159,7 @@ Register it with `await host.elevated.register({ name, summary, usageLine, doc, 
 
 ## Each apply is new JS
 
-The sandbox is `{ host, console }`; there is no direct `fs`, `fetch`, or `setTimeout`. Persist through `host.ns`, files, process state, or the returned JSON. Return JSON-serializable values; use `host.observe.image` for pictures.
+The sandbox is `{ host, console }`; there is no direct `fs`, `fetch`, or `setTimeout`. Persist through `host.ns`, files, process state, or the returned JSON. Return JSON-serializable values; use `host.observe.image` for pictures and `host.observe.audio` for audio.
 
 `timeout` on `host_apply` is the deadline for this apply, not cancellation of an in-flight console command. A persistent console may still be busy after the deadline. Put an OS-level timeout inside the command when the child itself must stop, or start background work on a retained console and poll it in a later apply with the same id.
 

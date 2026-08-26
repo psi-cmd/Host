@@ -43,6 +43,7 @@ The manual documents the full `run`, `console`, `write`, and `patch` grammar. Ev
 - `host.browser.launch({ engine: "camoufox" })` returns native Playwright objects; hang the session on `host.ns` to retain it.
 - `host.cdp.attach` and `host.cdp.newPage` open persistent CDP WebSockets. Closing a handle does not close its Chrome tab.
 - `host.observe.image(...)` returns image content beside the JSON result.
+- `host.observe.audio(...)` returns audio content beside the JSON result.
 - `host.elevated` loads tracked project capabilities from `host-elevated/`; runtime data belongs under `.cache/host-elevated/`.
 
 Host apply history defaults to `%USERPROFILE%\.cache\host-apply\history.jsonl`. Set `HOST_APPLY_LOG_ENABLED=false` to disable or `HOST_APPLY_LOG_FILE` to relocate it.

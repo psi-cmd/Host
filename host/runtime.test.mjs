@@ -516,6 +516,12 @@ test("normalizeSpawnProfile requires on", () => {
 const PNG_1X1_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const PNG_1X1_BYTES = [...Buffer.from(PNG_1X1_B64, "base64")];
+const WAV_EMPTY_BYTES = [
+  0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45,
+  0x66, 0x6d, 0x74, 0x20, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+  0x44, 0xac, 0x00, 0x00, 0x88, 0x58, 0x01, 0x00, 0x02, 0x00, 0x10, 0x00,
+  0x64, 0x61, 0x74, 0x61, 0x00, 0x00, 0x00, 0x00,
+];
 
 test("host.observe.image registers a stub and sibling image for MCP", async () => {
   try {
@@ -562,5 +568,54 @@ test("host.observe.image rejects non-image bytes", async () => {
   await assert.rejects(
     () => runHostEdit(`return await host.observe.image(Uint8Array.from([1, 2, 3, 4]));`),
     /PNG, JPEG, and WebP/,
+  );
+});
+
+test("host.observe.audio registers a stub and sibling audio for MCP", async () => {
+  try {
+    const result = await runHostEdit(`
+const wav = Uint8Array.from(${JSON.stringify(WAV_EMPTY_BYTES)});
+const audio = await host.observe.audio(wav);
+return { audio, also: wav };
+`);
+    assert.equal(result.value.audio.observe, "audio");
+    assert.equal(result.value.audio.mimeType, "audio/wav");
+    assert.equal(result.value.also.type, "bytes");
+    assert.equal(result.observe.length, 1);
+    assert.equal(result.observe[0].observe, "audio");
+    assert.equal(result.observe[0].mimeType, "audio/wav");
+
+    const mcp = hostEditToMcpResult(result);
+    assert.equal(mcp.content[0].type, "text");
+    assert.equal(mcp.content[1].type, "audio");
+    assert.equal(mcp.content[1].mimeType, "audio/wav");
+    assert.equal(mcp.content[1].data, Buffer.from(WAV_EMPTY_BYTES).toString("base64"));
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.observe.audio reads a WAV path", async () => {
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "host-observe-audio-"));
+  const file = path.join(dir, "render.wav");
+  await fs.writeFile(file, Buffer.from(WAV_EMPTY_BYTES));
+  try {
+    const result = await runHostEdit(`return await host.observe.audio(${JSON.stringify(file)});`);
+    assert.equal(result.value.observe, "audio");
+    assert.equal(result.value.mimeType, "audio/wav");
+    assert.equal(result.observe[0].bytes, WAV_EMPTY_BYTES.length);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.observe.audio rejects non-audio bytes", async () => {
+  await assert.rejects(
+    () => runHostEdit(`return await host.observe.audio(Uint8Array.from([1, 2, 3, 4]));`),
+    /WAV, MP3, FLAC, and Ogg/,
   );
 });
