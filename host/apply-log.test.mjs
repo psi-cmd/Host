@@ -73,6 +73,10 @@ test("listHostApis tags String.prototype.seek usage", () => {
   assert.deepEqual(listHostApis('return result.stdout.seek(["error", /failed/i]);'), ["seek"]);
 });
 
+test("listHostApis tags peer message sends", () => {
+  assert.deepEqual(listHostApis('return host.message("h1234abcd", "peer note");'), ["message"]);
+});
+
 test("listHostApis classifies bang cells while logs keep raw source and hash", () => {
   const source = [
     "! windows-bash run shot",
@@ -111,6 +115,7 @@ test("buildHostApplyEntry keeps full source and truncates value", () => {
     result: {
       id: "hdeadbeef",
       value: { blob: "x".repeat(50) },
+      message: "peer correction",
       logs: ["hello"],
       observe: [{ mimeType: "image/png", bytes: 67 }],
     },
@@ -125,6 +130,7 @@ test("buildHostApplyEntry keeps full source and truncates value", () => {
   assert.equal(entry.value.truncated, true);
   assert.equal(entry.value.text.length, 20);
   assert.ok(entry.value.chars > 20);
+  assert.equal(entry.message.text, "peer correction");
   assert.equal(entry.logs.text, "hello");
   assert.deepEqual(entry.observe, [{ mimeType: "image/png", bytes: 67 }]);
   assert.equal(JSON.stringify(entry).includes("iVBORw0KGgo"), false);
@@ -225,4 +231,33 @@ test("handleHostEvalTool records errors and observe stubs without image bytes", 
   assert.deepEqual(rows[1].observe, [{ mimeType: "image/png", bytes: PNG_1X1.length }]);
   assert.equal(JSON.stringify(rows[1]).includes(PNG_1X1.toString("base64")), false);
   assert.ok(rows[1].apis.includes("observe"));
+});
+
+test("handleHostEvalTool returns and logs a queued peer message even when the target apply fails", async () => {
+  const targetResult = await handleHostEvalTool({ code: "return host.id;" });
+  const target = JSON.parse(targetResult.content[0].text);
+  const senderResult = await handleHostEvalTool({
+    code: `return host.message(${JSON.stringify(target.id)}, "correction delivered with error");`,
+  });
+  assert.equal(senderResult.isError, undefined);
+
+  const failed = await handleHostEvalTool({ id: target.id, code: "throw new Error('target boom');" });
+  assert.equal(failed.isError, true);
+  const payload = JSON.parse(failed.content[0].text);
+  assert.equal(payload.id, target.id);
+  assert.match(payload.error, /target boom/);
+  assert.equal(payload.message, "correction delivered with error");
+
+  await flushHostApplyLog();
+  const rows = readJsonl(logFile);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[2].ok, false);
+  assert.equal(rows[2].message.text, "correction delivered with error");
+});
+
+test("handleHostEvalTool still reports an invalid caller id instead of failing while checking messages", async () => {
+  const failed = await handleHostEvalTool({ id: "../nope", code: "return true;" });
+  assert.equal(failed.isError, true);
+  const payload = JSON.parse(failed.content[0].text);
+  assert.match(payload.error, /host id must be/);
 });

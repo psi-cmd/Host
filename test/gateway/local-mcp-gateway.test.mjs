@@ -558,6 +558,8 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     assert.match(skillText, /host\.observe\.image/);
     assert.match(skillText, /Large strings/);
     assert.match(skillText, /seek\(patterns/);
+    assert.match(skillText, /host\.message/);
+    assert.match(skillText, /optional top-level `message`/);
     assert.match(skillText, /### Available/);
     assert.doesNotMatch(skillText, /\{\{elevated_catalog\}\}/);
     assert.doesNotMatch(skillText, /Write tools \(live catalog\)/);
@@ -579,6 +581,19 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     const resumed = JSON.parse(again.content[0].text);
     assert.equal(resumed.id, payload.id);
     assert.equal(resumed.value.flow, payload.id);
+
+    const peer = await callGatewayTool("host", "host_apply", {
+      edit: `return host.message(${JSON.stringify(payload.id)}, "gateway peer correction");`,
+    });
+    const peerPayload = JSON.parse(peer.content[0].text);
+    assert.deepEqual(peerPayload.value, { to: payload.id, queued: true });
+    const withMessage = await callGatewayTool("host", "host_apply", {
+      id: payload.id,
+      edit: "return { flow: host.id, afterPeer: true };",
+    });
+    const withMessagePayload = JSON.parse(withMessage.content[0].text);
+    assert.equal(withMessagePayload.value.afterPeer, true);
+    assert.equal(withMessagePayload.message, "gateway peer correction");
 
     const sought = await callGatewayTool("host", "host_apply", {
       id: payload.id,

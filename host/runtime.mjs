@@ -42,10 +42,12 @@ export const HOST_USER = process.platform === "win32" ? process.env.USERNAME || 
 export const DEFAULT_EDIT_TIMEOUT_MS = 25_000;
 export const MAX_EDIT_TIMEOUT_MS = 30_000;
 export const MAX_EDIT_CHARS = 100_000;
+export const MAX_PEER_MESSAGE_CHARS = 100_000;
 
 const FLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const sessions = new Map();
 const namespaces = new Map();
+const pendingMessages = new Map();
 const consoleHandles = new WeakSet();
 
 export class HostEditError extends Error {
@@ -74,6 +76,39 @@ function allocateFlowId() {
 
 function allocateInternalSessionId() {
   return `s${crypto.randomBytes(4).toString("hex")}`;
+}
+
+function normalizePeerMessage(message, sessionId = "") {
+  const text = String(message ?? "");
+  if (!text.trim()) throw new HostEditError("host.message requires a non-empty message.", sessionId);
+  if (text.length > MAX_PEER_MESSAGE_CHARS) {
+    throw new HostEditError(`host.message exceeds ${MAX_PEER_MESSAGE_CHARS} characters.`, sessionId);
+  }
+  return text;
+}
+
+function queueHostMessage(fromFlowId, targetId, message) {
+  const targetFlowId = normalizeFlowId(targetId);
+  if (!targetFlowId) throw new HostEditError("host.message requires a target flow id.", fromFlowId);
+  const text = normalizePeerMessage(message, fromFlowId);
+  const queue = pendingMessages.get(targetFlowId) || [];
+  queue.push(text);
+  pendingMessages.set(targetFlowId, queue);
+  return { to: targetFlowId, queued: true };
+}
+
+export function takeHostMessage(flowId) {
+  let targetFlowId = "";
+  try {
+    targetFlowId = normalizeFlowId(flowId);
+  } catch {
+    return "";
+  }
+  if (!targetFlowId) return "";
+  const queue = pendingMessages.get(targetFlowId);
+  if (!queue?.length) return "";
+  pendingMessages.delete(targetFlowId);
+  return queue.join("\n\n");
 }
 
 export function normalizeSpawnProfile(opts = {}) {
@@ -583,6 +618,7 @@ async function clearNamespace(flowId) {
   if (slot.consoleSession?.id) ids.add(slot.consoleSession.id);
   else ids.add(namespaceConsoleId(flowId));
   namespaces.delete(String(flowId));
+  pendingMessages.delete(String(flowId));
   await Promise.all([...ids].map((id) => closeSessionById(id).catch(() => {})));
   return { id: String(flowId), closed: true };
 }
@@ -957,6 +993,9 @@ export function createHostApi(
         throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
       }
     },
+    message(targetId, message) {
+      return queueHostMessage(flowId, targetId, message);
+    },
     async close() {
       return clearNamespace(flowId);
     },
@@ -981,6 +1020,7 @@ export async function closeAllHostSessions(reason = "runtime shutdown") {
   const open = [...sessions.values()];
   sessions.clear();
   namespaces.clear();
+  pendingMessages.clear();
   await Promise.all(open.map((session) => session.close(reason).catch(() => {})));
   await closeAllHostCdpSessions();
   await closeAllHostBrowserSessions();
@@ -1161,9 +1201,10 @@ async function runEphemeralJs(
 
 const observedMedia = new WeakMap();
 
-function wrapEditResult(sessionId, value, logs, observations = []) {
+function wrapEditResult(sessionId, value, logs, observations = [], message = "") {
   const frozen = freezeResult(value);
   const payload = { id: sessionId, value: frozen };
+  if (message) payload.message = message;
   if (logs.length > 0) payload.logs = logs;
   if (observations.length > 0) {
     payload.observe = observations.map((item) => ({
@@ -1244,5 +1285,5 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
     const bag = namespaces.get(sessionId)?.bag;
     await closeUnretainedExtras(applyGate.extraIds, bag);
   }
-  return wrapEditResult(sessionId, value, logs, applyGate.observations);
+  return wrapEditResult(sessionId, value, logs, applyGate.observations, takeHostMessage(sessionId));
 }

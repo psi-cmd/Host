@@ -19,6 +19,7 @@ const API_PATTERNS = [
   ["cdp", /\bhost\.cdp\b/],
   ["elevated", /\bhost\.elevated\b/],
   ["observe", /\bhost\.observe\b/],
+  ["message", /\bhost\.message\b/],
   ["ns", /\bhost\.ns\b/],
   ["workspace", /\bhost\.workspace\b/],
   ["mcp", /\bhost\.ns\.mcp\b|\bhost\.mcp\b/],
@@ -78,6 +79,7 @@ export function buildHostApplyEntry({
   ms = 0,
   result = null,
   error = null,
+  message = "",
   valueChars = hostApplyLogValueChars(),
 } = {}) {
   const text = String(source ?? "");
@@ -100,6 +102,7 @@ export function buildHostApplyEntry({
   };
   if (ok && result) {
     entry.value = previewText(stringifyValue(result.value), valueChars);
+    if (result.message) entry.message = previewText(result.message, valueChars);
     if (Array.isArray(result.logs) && result.logs.length > 0) {
       entry.logs = previewText(result.logs.map((item) => String(item)).join("\n"), valueChars);
     }
@@ -110,6 +113,7 @@ export function buildHostApplyEntry({
       }));
     }
   }
+  if (!ok && message) entry.message = previewText(message, valueChars);
   return entry;
 }
 

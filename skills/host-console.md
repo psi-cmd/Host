@@ -6,6 +6,12 @@ Read this once per agent flow, then use `host_apply`. Arguments are `edit`, opti
 
 Omit `id` on the first apply. Every success returns `{ id, value }`; failures also carry `id` once allocated. Reuse that exact id for every later apply in this agent flow so its `host.ns` and workspace remain isolated from other agents. `id` names a namespace, not a console.
 
+Another agent that knows a flow id may push free-form context into that flow with `host.message(targetId, text)`, even when that flow has no current namespace in this Host process. The target's current apply, if still running, or otherwise its next `host_apply` returns the text as an optional top-level `message` alongside `id` and `value`. Messages are delivered once. If several arrive before delivery, they are preserved in arrival order and joined with a blank line. The message body has no required schema; when useful, begin by saying in ordinary language what work you followed the target through so it can judge whether the comment is stale.
+
+```javascript
+return host.message("h1234abcd", "I followed your work through the failed name→id hook experiment. That negative result does not test whether the lookup exists; the trigger may never exercise it.");
+```
+
 ## Profiles and one-shot run
 
 Every process launch explicitly selects one locked profile:

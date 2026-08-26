@@ -8,6 +8,8 @@ Call `README_FIRST` once for an agent flow, then call `host_apply`. Omit `id` on
 
 Each apply runs in a fresh JavaScript VM realm with a `host` global. `host.run({ on }, command)` is one-shot. `host.open({ on })` creates a live console that closes at apply cleanup unless assigned to a user key on `host.ns`.
 
+Flows can exchange free-form model context through `host.message(targetId, text)`, and the target id does not need a current namespace in this Host process. Delivery is tied to the target flow id, not to a console: if the target apply is still running, the text is attached when that result is wrapped; otherwise it is attached to the target's next result as an optional top-level `message`. Delivery is one-shot and process-local. The runtime intentionally does not classify message kinds or impose an evidence schema.
+
 Profiles lock transport, shell syntax, quoting, cwd conversion, and spawn behavior as one decision:
 
 - `windows-bash`

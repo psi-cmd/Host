@@ -8,7 +8,7 @@ import { z } from "zod";
 import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated.mjs";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
 import { logHostApply } from "./apply-log.mjs";
-import { closeAllHostSessions, hostEditToMcpResult, MAX_EDIT_TIMEOUT_MS, runHostEdit } from "./runtime.mjs";
+import { closeAllHostSessions, hostEditToMcpResult, MAX_EDIT_TIMEOUT_MS, runHostEdit, takeHostMessage } from "./runtime.mjs";
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
@@ -30,6 +30,7 @@ export async function handleHostEvalTool({ code, timeout, id }) {
     return hostEditToMcpResult(result);
   } catch (error) {
     const sessionId = error?.sessionId || id || null;
+    const message = sessionId ? takeHostMessage(sessionId) : "";
     void logHostApply({
       source: code,
       idAllocated,
@@ -37,6 +38,7 @@ export async function handleHostEvalTool({ code, timeout, id }) {
       ms: Date.now() - started,
       result: null,
       error,
+      message,
     });
     return {
       isError: true,
@@ -44,7 +46,11 @@ export async function handleHostEvalTool({ code, timeout, id }) {
         {
           type: "text",
           text: JSON.stringify(
-            { id: sessionId, error: error instanceof Error ? error.message : String(error) },
+            {
+              id: sessionId,
+              error: error instanceof Error ? error.message : String(error),
+              ...(message ? { message } : {}),
+            },
             null,
             2,
           ),

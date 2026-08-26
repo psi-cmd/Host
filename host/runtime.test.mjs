@@ -39,6 +39,80 @@ test("runHostEdit allocates a flow id and wraps the return value", async () => {
   }
 });
 
+test("host.message delivers free-form peer context once on the target flow", async () => {
+  try {
+    const target = await runHostEdit("return host.id;");
+    const sender = await runHostEdit(`
+return host.message(${JSON.stringify(target.id)}, "I followed your work through the failed lookup hook. Re-check whether the trigger exercises that path.");
+`);
+    assert.deepEqual(sender.value, { to: target.id, queued: true });
+    assert.equal(sender.message, undefined);
+
+    const delivered = await runHostEdit("return { resumed: true };", { id: target.id });
+    assert.equal(delivered.value.resumed, true);
+    assert.equal(
+      delivered.message,
+      "I followed your work through the failed lookup hook. Re-check whether the trigger exercises that path.",
+    );
+    const mcpPayload = JSON.parse(hostEditToMcpResult(delivered).content[0].text);
+    assert.equal(mcpPayload.message, delivered.message);
+
+    const consumed = await runHostEdit("return { resumed: true };", { id: target.id });
+    assert.equal(consumed.message, undefined);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.message preserves multiple free-form messages in arrival order", async () => {
+  try {
+    const target = await runHostEdit("return host.id;");
+    await runHostEdit(`
+host.message(${JSON.stringify(target.id)}, "first peer note");
+host.message(${JSON.stringify(target.id)}, "second peer note");
+return true;
+`);
+
+    const delivered = await runHostEdit("return true;", { id: target.id });
+    assert.equal(delivered.message, "first peer note\n\nsecond peer note");
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.message can reach an already-running target apply before its result is wrapped", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows timing fixture uses windows-pwsh");
+    return;
+  }
+  try {
+    const target = await runHostEdit("return host.id;");
+    const running = runHostEdit(
+      `await host.run({ on: "windows-pwsh", timeoutMs: 2000 }, "Start-Sleep -Milliseconds 300"); return "target-done";`,
+      { id: target.id },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "mid-flight correction");`);
+    const delivered = await running;
+    assert.equal(delivered.value, "target-done");
+    assert.equal(delivered.message, "mid-flight correction");
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.message can queue to a flow id with no current namespace", async () => {
+  try {
+    const sent = await runHostEdit(`return host.message("hffffffff", "queued before target resumes");`);
+    assert.deepEqual(sent.value, { to: "hffffffff", queued: true });
+    const delivered = await runHostEdit(`return { resumed: true };`, { id: "hffffffff" });
+    assert.equal(delivered.value.resumed, true);
+    assert.equal(delivered.message, "queued before target resumes");
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("each Host VM exposes an isolated non-enumerable String.prototype.seek", async () => {
   assert.equal(Object.prototype.hasOwnProperty.call(String.prototype, "seek"), false);
   try {

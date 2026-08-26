@@ -152,6 +152,7 @@ export function freezeJsonValue(value) {
 
 export function mcpContentFromHostEdit(result, observations = []) {
   const payload = { id: result.id, value: result.value ?? null };
+  if (result.message) payload.message = result.message;
   if (Array.isArray(result.logs) && result.logs.length > 0) payload.logs = result.logs;
   if (Array.isArray(result.observe) && result.observe.length > 0) payload.observe = result.observe;
   const content = [{ type: "text", text: JSON.stringify(payload, null, 2) }];
