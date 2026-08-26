@@ -5,7 +5,7 @@ import test from "node:test";
 import { DEFAULT_HOST_ELEVATED_DIR, importElevatedFactory } from "../host/elevated.mjs";
 
 const LIBRARY = DEFAULT_HOST_ELEVATED_DIR;
-const NAMES = ["bilibili-observer", "youtube-observer", "doi-article", "scholar-lab"];
+const NAMES = ["bilibili-observer", "youtube-observer", "doi-article", "scholar-lab", "example-workbench"];
 
 test("existing elevated capabilities import as Host ESM factories", async () => {
   const loaded = [];
