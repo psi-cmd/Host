@@ -40,6 +40,7 @@ import { closeAllWslSessions } from "./gateway/wsl-tools.mjs";
 import { loadLocalMcpConfigFile, describeUpstream } from "./gateway/local-mcp/config.mjs";
 import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/discovery.mjs";
 import { httpAccessLog, MCP_HTTP_LOG_FILE } from "./gateway/logging/http-access-log.mjs";
+import { createIpBanGuard } from "./gateway/security/ip-ban.mjs";
 import {
   closeAllGatewaySessions,
   formatLocalMcpHealthLog,
@@ -255,6 +256,7 @@ function sendProtectedResourceMetadata(req, res) {
 }
 
 function sendAuthError(req, res, status, errorCode, message) {
+  if (status === 401) ipBanGuard.recordInvalidAuth(req, res);
   res.set(
     "WWW-Authenticate",
     formatBearerChallenge({
@@ -347,9 +349,11 @@ const mcpUrl = publicMcpUrl();
 const issuerUrl = issuerUrlFor(mcpUrl);
 const oauthStore = new PersistentOAuthStore(OAUTH_STORE_FILE);
 const oauthProvider = new LocalOAuthProvider(mcpUrl, oauthStore, { issuerUrl, authPasscode: AUTH_PASSCODE });
+const ipBanGuard = createIpBanGuard();
 const app = createMcpExpressApp({ host });
 
 app.use(httpAccessLog);
+app.use(ipBanGuard.middleware);
 app.use(sendCors);
 app.use(express.urlencoded({ extended: false }));
 
@@ -365,6 +369,7 @@ app.post("/oauth-passcode", (req, res) => {
   const ok = submitted.length === expected.length && crypto.timingSafeEqual(submitted, expected);
 
   if (!ok) {
+    ipBanGuard.recordInvalidAuth(req, res);
     renderPasscodePage(res, returnTo, "Invalid passcode.");
     return;
   }
@@ -480,7 +485,8 @@ app.post(MCP_PATH, authMiddleware, requireMcpToolScope, handleMcpRequest);
 app.get(MCP_PATH, authMiddleware, handleMcpRequest);
 app.delete(MCP_PATH, authMiddleware, handleMcpRequest);
 
-app.use((_req, res) => {
+app.use((req, res) => {
+  ipBanGuard.banUnauthenticatedScan(req, res);
   res.status(404).type("text/plain").send("Not Found");
 });
 
