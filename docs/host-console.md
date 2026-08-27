@@ -44,6 +44,8 @@ The manual documents the full `run`, `console`, `write`, and `patch` grammar. Ev
 - `host_mcp.json` mounts Cursor/Codex-style stdio or HTTP MCP servers on `host.ns.mcp`.
 - `host.browser.launch({ engine: "camoufox" })` returns native Playwright objects; hang the session on `host.ns` to retain it.
 - `host.cdp.attach` and `host.cdp.newPage` open persistent CDP WebSockets. Closing a handle does not close its Chrome tab.
+- `host.desktop` is the high-level Windows computer-use layer. It deliberately hides transport detail and delegates goal-oriented click/type/key/scroll/screenshot behavior to a persistent Bun + Umbriel worker.
+- `host.gui` is the low-level Windows GUI mechanism layer. Its process/window objects hold selectors and native ancestry, re-resolve on every operation, and refuse ambiguous final matches rather than caching or guessing an HWND. It exposes explicit UIA, posted-message, physical-input, PrintWindow/WGC capture, and raw `PostMessage` paths without automatic transport fallback. The Bun worker lives under `host/gui-worker/`; run `bun install` there after a fresh checkout. `HOST_BUN_BIN` can point Host at a non-PATH Bun executable.
 - `host.frida.list()` and `host.frida.attach(pidOrExactName)` expose the local Frida runtime as a retained Host substrate. One-shot `eval()` handles probe lifecycle; persistent `script()` handles keep message/RPC state, and `module(name)` prebinds a Frida Module for repeated native instrumentation.
 - `host.observe.image(...)` returns image content beside the JSON result.
 - `host.observe.audio(...)` returns audio content beside the JSON result.

@@ -29,6 +29,8 @@ import {
   isHostFridaHandle,
   listHostFridaProcesses,
 } from "./frida.mjs";
+import { closeHostGuiWorker, createHostGuiApi } from "./gui.mjs";
+import { createHostDesktopApi } from "./desktop.mjs";
 import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
@@ -935,6 +937,8 @@ export function createHostApi(
         return handle;
       },
     },
+    gui: createHostGuiApi(),
+    desktop: createHostDesktopApi(),
     frida: {
       async list() {
         if (!applyGate.active) {
@@ -1057,6 +1061,7 @@ export async function closeAllHostSessions(reason = "runtime shutdown") {
   await closeAllHostCdpSessions();
   await closeAllHostBrowserSessions();
   await closeAllHostFridaSessions();
+  await closeHostGuiWorker();
 }
 
 function createDeadlineControl(deadlineMs, sessionId) {

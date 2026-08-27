@@ -1,0 +1,9 @@
+{
+  "name": "host-gui-worker",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@bun-win32/user32": "4.0.1",
+    "umbriel": "1.14.0"
+  }
+}
