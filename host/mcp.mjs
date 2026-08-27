@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -8,11 +9,50 @@ import { z } from "zod";
 import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated.mjs";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
 import { logHostApply } from "./apply-log.mjs";
-import { closeAllHostSessions, hostEditToMcpResult, MAX_EDIT_TIMEOUT_MS, runHostEdit, takeHostMessage } from "./runtime.mjs";
+import {
+  allocateFlowId,
+  closeAllHostSessions,
+  hostEditToMcpResult,
+  MAX_EDIT_TIMEOUT_MS,
+  normalizeFlowId,
+  runHostEdit,
+  takeHostMessage,
+} from "./runtime.mjs";
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
 const HOST_SKILL_PATH = fileURLToPath(new URL("../skills/host-console.md", import.meta.url));
+const README_PINNED_HEADING = "## Pinned invariants";
+const readmeReceipts = new Map();
+
+function extractPinnedInvariants(manualText) {
+  const text = String(manualText ?? "");
+  const start = text.indexOf(README_PINNED_HEADING);
+  if (start < 0) throw new Error(`Host skill is missing ${README_PINNED_HEADING}.`);
+  const next = text.indexOf("\n## ", start + README_PINNED_HEADING.length);
+  return text.slice(start, next < 0 ? text.length : next).trim();
+}
+
+export function resolveReadmeFirst({ id, manualText } = {}) {
+  const manual = String(manualText ?? "");
+  if (!manual.trim()) throw new Error("Host README manual must be non-empty.");
+  const requestedId = normalizeFlowId(id);
+  const flowId = requestedId || allocateFlowId();
+  const hash = crypto.createHash("sha256").update(manual).digest("hex");
+  const full = !requestedId || readmeReceipts.get(flowId) !== hash;
+  if (full) readmeReceipts.set(flowId, hash);
+  const body = full ? manual.trim() : extractPinnedInvariants(manual);
+  const status = full ? "full" : "unchanged; pinned invariants only";
+  return {
+    id: flowId,
+    full,
+    text: `Host flow id: ${flowId}\nREADME status: ${status}\n\n${body}`,
+  };
+}
+
+function currentHostManual() {
+  return applyElevatedCatalogToSkill(fs.readFileSync(HOST_SKILL_PATH, "utf8"), listElevatedCapabilities());
+}
 
 export async function handleHostEvalTool({ code, timeout, id }) {
   const started = Date.now();
@@ -66,23 +106,27 @@ export function createJsShellMcpServer() {
     README_FIRST_TOOL_NAME,
     {
       title: "README_FIRST",
-      description: "Return the host console skill for this connector. Call once per agent flow before host_apply.",
-      inputSchema: {},
+      description:
+        "Orient one Host flow. Omit id to allocate a flow id and receive the full Host manual. On later turns pass that id: if the effective manual is unchanged, only pinned invariants are returned; after a manual/catalog update, that id receives the full manual once again.",
+      inputSchema: {
+        id: z
+          .string()
+          .min(1)
+          .max(64)
+          .optional()
+          .describe("Existing Host flow id to resume README orientation. Omit to allocate a new flow id."),
+      },
       annotations: {
         readOnlyHint: true,
         openWorldHint: false,
         destructiveHint: false,
-        idempotentHint: true,
+        idempotentHint: false,
       },
     },
-    async () => ({
-      content: [
-        {
-          type: "text",
-          text: applyElevatedCatalogToSkill(fs.readFileSync(HOST_SKILL_PATH, "utf8"), listElevatedCapabilities()),
-        },
-      ],
-    }),
+    async ({ id }) => {
+      const result = resolveReadmeFirst({ id, manualText: currentHostManual() });
+      return { content: [{ type: "text", text: result.text }] };
+    },
   );
   server.registerTool(
     HOST_EVAL_TOOL_NAME,

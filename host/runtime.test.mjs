@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { listHostEnvironments } from "./environments.mjs";
+import { setHostFridaForTest } from "./frida.mjs";
 import {
   closeAllHostSessions,
   HOST_PROFILE,
@@ -25,6 +26,75 @@ function runtimeTempDir(t, label) {
 
 function pwdLine() {
   return "(Get-Location).Path";
+}
+
+function runtimeFridaFake() {
+  class Signal {
+    constructor() {
+      this.handlers = new Set();
+    }
+    connect(handler) {
+      this.handlers.add(handler);
+    }
+    disconnect(handler) {
+      this.handlers.delete(handler);
+    }
+    emit(...args) {
+      for (const handler of this.handlers) handler(...args);
+    }
+  }
+  const attached = [];
+  return {
+    attached,
+    runtime: {
+      async getLocalDevice() {
+        return {
+          async enumerateProcesses() {
+            return [{ pid: 4242, name: "target.exe" }];
+          },
+          async attach(pid) {
+            const session = {
+              pid,
+              detached: new Signal(),
+              isDetached: false,
+              async createScript(source) {
+                const script = {
+                  source,
+                  message: new Signal(),
+                  destroyed: new Signal(),
+                  isDestroyed: false,
+                  exports: {},
+                  async load() {
+                    const token = /__hostFridaEval:\s*"([^"]+)"/.exec(source)?.[1];
+                    if (token) {
+                      queueMicrotask(() =>
+                        script.message.emit({
+                          type: "send",
+                          payload: { __hostFridaEval: token, ok: true, value: { pid } },
+                        }),
+                      );
+                    }
+                  },
+                  async unload() {
+                    script.isDestroyed = true;
+                    script.destroyed.emit();
+                  },
+                  post() {},
+                };
+                return script;
+              },
+              async detach() {
+                session.isDetached = true;
+                session.detached.emit("application-requested");
+              },
+            };
+            attached.push(session);
+            return session;
+          },
+        };
+      },
+    },
+  };
 }
 
 test("runHostEdit allocates a flow id and wraps the return value", async () => {
@@ -486,6 +556,40 @@ return { keptId: host.ns.dev.id, stdout: here.stdout, listed: host.list().map((i
     assert.equal(second.value.listed.includes(first.value.droppedId), false);
   } finally {
     await closeAllHostSessions("test done");
+  }
+});
+
+test("host.frida sessions follow browser-like top-level host.ns retention", async () => {
+  const fake = runtimeFridaFake();
+  setHostFridaForTest(fake.runtime);
+  try {
+    const first = await runHostEdit(`
+const kept = await host.frida.attach("target.exe");
+const dropped = await host.frida.attach(4242);
+host.ns.instrument = kept;
+const once = await kept.eval("return Process.id;");
+return { keptId: kept.id, droppedId: dropped.id, pid: kept.pid, once, listed: await host.frida.list() };
+`);
+    assert.equal(first.value.pid, 4242);
+    assert.deepEqual(first.value.once.value, { pid: 4242 });
+    assert.deepEqual(first.value.listed, [{ pid: 4242, name: "target.exe" }]);
+    assert.equal(fake.attached.length, 2);
+    assert.equal(fake.attached[0].isDetached, false);
+    assert.equal(fake.attached[1].isDetached, true);
+
+    const second = await runHostEdit(
+      `const once = await host.ns.instrument.eval("return Process.id;"); return { id: host.ns.instrument.id, once };`,
+      { id: first.id },
+    );
+    assert.equal(second.value.id, first.value.keptId);
+    assert.deepEqual(second.value.once.value, { pid: 4242 });
+    assert.equal(fake.attached[0].isDetached, false);
+
+    await runHostEdit("await host.close(); return true;", { id: first.id });
+    assert.equal(fake.attached[0].isDetached, true);
+  } finally {
+    await closeAllHostSessions("test done");
+    setHostFridaForTest();
   }
 });
 

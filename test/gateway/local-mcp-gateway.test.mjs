@@ -545,14 +545,20 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
       ["README_FIRST", "host_apply"],
     );
     const apply = tools.find((tool) => tool.name === "host_apply");
+    const readme = tools.find((tool) => tool.name === "README_FIRST");
     assert.equal(apply.inputSchema.required[0], "edit");
     assert.equal(Boolean(apply.inputSchema.properties.code), false);
     assert.match(apply.inputSchema.properties.edit.description, /bang raw cells/);
     assert.match(apply.inputSchema.properties.edit.description, /seek\(patterns/);
+    assert.equal(readme.inputSchema.properties.id.type, "string");
 
     const skill = await callGatewayTool("host", "README_FIRST", {});
     const skillText = JSON.stringify(skill);
+    const readmeFlow = skillText.match(/Host flow id: (h[0-9a-f]{8})/)?.[1];
+    assert.match(readmeFlow, /^h[0-9a-f]{8}$/);
+    assert.match(skillText, /README status: full/);
     assert.match(skillText, /Flow id/);
+    assert.match(skillText, /Pinned invariants/);
     assert.match(skillText, /Each apply is new JS/);
     assert.match(skillText, /Namespace \(`host\.ns`\)/);
     assert.match(skillText, /host\.observe\.image/);
@@ -565,6 +571,20 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     assert.doesNotMatch(skillText, /Write tools \(live catalog\)/);
     assert.doesNotMatch(skillText, /persistent realm/);
     assert.doesNotMatch(skillText, /persist \(opt-in\)/);
+
+    const compactReadme = await callGatewayTool("host", "README_FIRST", { id: readmeFlow });
+    const compactReadmeText = JSON.stringify(compactReadme);
+    assert.match(compactReadmeText, /pinned invariants only/);
+    assert.match(compactReadmeText, /Pinned invariants/);
+    assert.doesNotMatch(compactReadmeText, /Raw bang cells/);
+
+    const onboardedApply = await callGatewayTool("host", "host_apply", {
+      id: readmeFlow,
+      edit: "return { flow: host.id, onboarded: true };",
+    });
+    const onboardedPayload = JSON.parse(onboardedApply.content[0].text);
+    assert.equal(onboardedPayload.id, readmeFlow);
+    assert.equal(onboardedPayload.value.onboarded, true);
 
     const result = await callGatewayTool("host", "host_apply", {
       edit: "return { ping: true, kind: host.kind, flow: host.id };",

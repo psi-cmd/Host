@@ -256,7 +256,7 @@ function sendProtectedResourceMetadata(req, res) {
 }
 
 function sendAuthError(req, res, status, errorCode, message) {
-  if (status === 401) ipBanGuard.recordInvalidAuth(req, res);
+  if (status === 401) ipBanGuard.recordInvalidBearerAuth(req, res);
   res.set(
     "WWW-Authenticate",
     formatBearerChallenge({

@@ -22,6 +22,13 @@ import {
   listHostCdpTargets,
   openHostCdpPage,
 } from "./cdp.mjs";
+import {
+  attachHostFrida,
+  closeAllHostFridaSessions,
+  closeHostFridaSession,
+  isHostFridaHandle,
+  listHostFridaProcesses,
+} from "./frida.mjs";
 import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
@@ -70,7 +77,7 @@ export function normalizeFlowId(id) {
   return text;
 }
 
-function allocateFlowId() {
+export function allocateFlowId() {
   return `h${crypto.randomBytes(4).toString("hex")}`;
 }
 
@@ -550,7 +557,7 @@ function collectRetainedSessionIds(bag) {
   for (const key of Object.keys(bag)) {
     const value = bag[key];
     if (
-      (consoleHandles.has(value) || isHostCdpHandle(value) || isHostBrowserSession(value)) &&
+      (consoleHandles.has(value) || isHostCdpHandle(value) || isHostBrowserSession(value) || isHostFridaHandle(value)) &&
       typeof value.id === "string"
     ) {
       ids.add(value.id);
@@ -601,6 +608,7 @@ async function closeSessionById(id) {
   }
   await closeHostCdpSession(id);
   await closeHostBrowserSession(id);
+  await closeHostFridaSession(id);
   return { id: String(id), closed: true };
 }
 
@@ -927,6 +935,30 @@ export function createHostApi(
         return handle;
       },
     },
+    frida: {
+      async list() {
+        if (!applyGate.active) {
+          throw new HostEditError("host.frida.list is only valid during this apply", flowId);
+        }
+        try {
+          return await listHostFridaProcesses();
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      async attach(target) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.frida.attach is only valid during this apply", flowId);
+        }
+        try {
+          const handle = await attachHostFrida(target);
+          applyGate.extraIds.add(handle.id);
+          return handle;
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+    },
     elevated: {
       list() {
         if (!applyGate.active) {
@@ -1024,6 +1056,7 @@ export async function closeAllHostSessions(reason = "runtime shutdown") {
   await Promise.all(open.map((session) => session.close(reason).catch(() => {})));
   await closeAllHostCdpSessions();
   await closeAllHostBrowserSessions();
+  await closeAllHostFridaSessions();
 }
 
 function createDeadlineControl(deadlineMs, sessionId) {

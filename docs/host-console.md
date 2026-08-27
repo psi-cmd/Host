@@ -2,7 +2,7 @@
 
 The Host console is an independent stdio MCP implemented in `host/` and commonly mounted as the `host` scope through `local_mcp.json`. It does not share console state with the gateway's builtin WSL tools.
 
-Call `README_FIRST` once for an agent flow, then call `host_apply`. Omit `id` on the first apply and reuse the returned flow id. The authoritative agent manual is `skills/host-console.md`; this document is the operator-level overview.
+Normally start a flow with `README_FIRST()`; it allocates a flow id and returns the full agent manual. Later `README_FIRST({ id })` calls compare that flow's receipt with a hash of the current effective manual: unchanged flows receive only a pinned invariant section, while each flow receives the full manual once after the manual or injected elevated catalog changes. `host_apply` still permits id-less low-level/test allocation and does not create a README receipt. The authoritative agent manual is `skills/host-console.md`; this document is the operator-level overview.
 
 ## Execution model
 
@@ -44,6 +44,7 @@ The manual documents the full `run`, `console`, `write`, and `patch` grammar. Ev
 - `host_mcp.json` mounts Cursor/Codex-style stdio or HTTP MCP servers on `host.ns.mcp`.
 - `host.browser.launch({ engine: "camoufox" })` returns native Playwright objects; hang the session on `host.ns` to retain it.
 - `host.cdp.attach` and `host.cdp.newPage` open persistent CDP WebSockets. Closing a handle does not close its Chrome tab.
+- `host.frida.list()` and `host.frida.attach(pidOrExactName)` expose the local Frida runtime as a retained Host substrate. One-shot `eval()` handles probe lifecycle; persistent `script()` handles keep message/RPC state, and `module(name)` prebinds a Frida Module for repeated native instrumentation.
 - `host.observe.image(...)` returns image content beside the JSON result.
 - `host.observe.audio(...)` returns audio content beside the JSON result.
 - `host.elevated` loads tracked project capabilities from `host-elevated/`; runtime data belongs under `.cache/host-elevated/`.

@@ -62,10 +62,11 @@ test("listHostApis tags cheap host surfaces without parsing JS", () => {
   assert.deepEqual(
     listHostApis(`
 host.ns.web = await host.browser.launch({ engine: "camoufox" });
+host.ns.native = await host.frida.attach("target.exe");
 await host.run("echo hi");
 return await host.observe.image(buf);
 `),
-    ["run", "browser", "observe", "ns"],
+    ["run", "browser", "frida", "observe", "ns"],
   );
 });
 

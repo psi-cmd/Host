@@ -1,10 +1,20 @@
 # Host console
 
-Read this once per agent flow, then use `host_apply`. Arguments are `edit`, optional `id`, and optional `timeout`; do not call `GET_FUNCTION_SCHEMA` for this mount. The edit is JavaScript with `host` and `console` in scope, plus the raw bang-cell syntax below.
+`README_FIRST()` allocates the Host flow id shown above and returns this full manual. On later turns call `README_FIRST({ id })` with that same id: when this effective manual is unchanged it returns only the pinned invariants below; after the manual or injected elevated catalog changes, each id receives the full manual once before returning to the compact form.
+
+Normally pass that id to `host_apply`. `host_apply` still permits omitting `id` as a low-level/test allocation path, but doing so creates a separate flow and does not count as having read the current README. `host_apply` arguments are `edit`, optional `id`, and optional `timeout`; do not call `GET_FUNCTION_SCHEMA` for this mount. The edit is JavaScript with `host` and `console` in scope, plus the raw bang-cell syntax below.
+
+## Pinned invariants
+
+- Reuse the exact flow id returned by `README_FIRST` (or by a deliberately id-less `host_apply`) for later calls in that trajectory; `host.ns` is flow-local state.
+- Each `host_apply` is fresh JavaScript. Persist only deliberate flow state through `host.ns`, files, or external process state.
+- `host.run` is one-shot and every process launch must name an explicit profile: `windows-bash`, `windows-pwsh`, or `wsl-<distro>`.
+- `host.message(targetId, text)` queues free-form peer context to any valid flow id; your current or next `host_apply` may return it as optional top-level `message`.
+- Consult the full manual only when detailed file, bang-cell, console, browser/CDP/Frida, media, MCP, or elevated-capability semantics are needed.
 
 ## Flow id
 
-Omit `id` on the first apply. Every success returns `{ id, value }`; failures also carry `id` once allocated. Reuse that exact id for every later apply in this agent flow so its `host.ns` and workspace remain isolated from other agents. `id` names a namespace, not a console.
+The normal flow id comes from `README_FIRST()`. Every `host_apply` success returns `{ id, value }`; failures also carry `id` once allocated. Reuse that exact id for every later apply in this agent flow so its `host.ns` and workspace remain isolated from other agents. Omitting `id` on `host_apply` still allocates a new flow for low-level/test use. `id` names a namespace/trajectory address, not a console.
 
 Another agent that knows a flow id may push free-form context into that flow with `host.message(targetId, text)`, even when that flow has no current namespace in this Host process. The target's current apply, if still running, or otherwise its next `host_apply` returns the text as an optional top-level `message` alongside `id` and `value`. Messages are delivered once. If several arrive before delivery, they are preserved in arrival order and joined with a blank line. The message body has no required schema; when useful, begin by saying in ordinary language what work you followed the target through so it can judge whether the comment is stale.
 
@@ -115,7 +125,7 @@ Reads return `{ path, text, bytes }`; writes and patches return compact metadata
 
 ## Namespace (`host.ns`)
 
-Each apply is new JS: local variables and helpers disappear. Put state that must survive on a top-level user key such as `host.ns.dev`; nesting a live handle inside another object does not retain it. An unhung `host.open`, CDP, or browser handle is closed when the apply ends.
+Each apply is new JS: local variables and helpers disappear. Put state that must survive on a top-level user key such as `host.ns.dev`; nesting a live handle inside another object does not retain it. An unhung `host.open`, CDP, browser, or Frida handle is closed when the apply ends.
 
 Reserved runtime keys must not be overwritten:
 
@@ -152,6 +162,7 @@ return { audio: await host.observe.audio("C:/renders/preview.wav") };
 
 - `host.cdp.list/attach/newPage` provides native Chrome DevTools handles. Hang the handle on `host.ns`; closing it does not close the browser tab. Use `Page.close` or `Target.closeTarget` to destroy a target.
 - `host.browser.launch({ engine: "camoufox", headless? })` returns native Playwright objects. It is headless unless the operator asks for a visible window. Retain the root browser handle on `host.ns`, not only a `Page`.
+- `host.frida.list()` lists local processes and `host.frida.attach(pidOrExactName)` returns a native Frida session handle. Retain the session (or a derived module/script handle) on a top-level `host.ns` key to keep it attached across applies. `session.eval(source)` runs one injected probe and returns `{ value, messages }`; `session.script(source)` loads a persistent script whose `read()` drains Frida messages and whose `exports` exposes Frida RPC exports. `session.module(name)` gives the same eval/script surface with `module = Process.getModuleByName(name)` prebound. Injected code remains ordinary Frida JavaScript (`Interceptor`, `NativeFunction`, `Memory`, etc.).
 - `host.ns.mcp["server-name"].list()` shows a configured nested MCP catalog. If that server exposes `README_FIRST`, call it before its other tools; then use `.call(name, args)`.
 - `host.elevated` loads project-local capabilities. Prefer a matching catalog entry over rebuilding stable mechanics with browser/CDP primitives. `list()` gives summaries, `doc(name)` gives the contract, and `load(name)` returns the capability to retain on `host.ns`. Inspect `source(name)` or use `register(...)` only when the user explicitly asks to revise or create a capability.
 
