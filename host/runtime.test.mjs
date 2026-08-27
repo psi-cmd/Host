@@ -298,6 +298,124 @@ return { bash, pwsh, locked, catalog: host.environments };
   }
 });
 
+test("flow-local profiles route run, console, and bang through a registered execution adapter", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("dynamic PowerShell fixture uses pwsh.exe");
+    return;
+  }
+  let flowId = "";
+  try {
+    const first = await runHostEdit(`
+const p = host.profiles.protocols.pwsh;
+const registered = host.profiles.register("local-ps", {
+  description: "test adapter over local pwsh",
+  oneShot(command, context) {
+    return {
+      exe: "pwsh.exe",
+      args: ["-NoLogo", "-NoProfile", "-Command", "-"],
+      stdin: p.wrap(command, context.cwd),
+    };
+  },
+  console: {
+    ...p,
+    spawn() {
+      return ["pwsh.exe", "-NoLogo", "-NoProfile", "-EncodedCommand", p.hostCommandEncoded];
+    },
+  },
+});
+const one = await host.run({ on: "local-ps" }, "Write-Output dynamic-run");
+const cwd = await host.run({ on: "local-ps", cwd: "C:/Windows" }, "(Get-Location).Path");
+const sh = await host.open({ on: "local-ps" });
+host.ns.dynamic = sh;
+const two = await sh.run("$global:DynamicValue = 41; Write-Output dynamic-console");
+return { registered, one, cwd, two, listed: host.profiles.list().find((x) => x.on === "local-ps") };
+`);
+    flowId = first.id;
+    assert.deepEqual(first.value.registered.capabilities, ["run", "console"]);
+    assert.equal(first.value.one.status, 0);
+    assert.match(first.value.one.stdout, /dynamic-run/);
+    assert.equal(first.value.cwd.status, 0);
+    assert.match(first.value.cwd.stdout, /C:\\Windows/i);
+    assert.equal(first.value.two.status, 0);
+    assert.match(first.value.two.stdout, /dynamic-console/);
+    assert.equal(first.value.listed.dynamic, true);
+
+    const second = await runHostEdit(
+      `
+const persisted = await host.ns.dynamic.run("Write-Output ($global:DynamicValue + 1)");
+let filesError = "";
+try { await host.write({ on: "local-ps" }, "C:/nope.txt", "x"); }
+catch (error) { filesError = error.message; }
+return { persisted, filesError, listed: host.environments.some((x) => x.on === "local-ps") };
+`,
+      { id: first.id },
+    );
+    assert.equal(second.value.persisted.status, 0);
+    assert.match(second.value.persisted.stdout, /42/);
+    assert.match(second.value.filesError, /does not provide files/);
+    assert.equal(second.value.listed, true);
+
+    const bang = await runHostEdit(
+      `
+! local-ps run shot
+Write-Output dynamic-bang
+! <EOF>
+return { stdout: shot.stdout, status: shot.status };
+`,
+      { id: first.id },
+    );
+    assert.equal(bang.value.status, 0);
+    assert.match(bang.value.stdout, /dynamic-bang/);
+
+    await assert.rejects(
+      () => runHostEdit(`await host.run({ on: "local-ps" }, "Write-Output leak"); return true;`),
+      /unknown environment|not an environment/,
+    );
+  } finally {
+    if (flowId) await runHostEdit("await host.close(); return true;", { id: flowId }).catch(() => {});
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("a flow-local console profile can adapt a REPL without declaring a shell or transport kind", async () => {
+  let flowId = "";
+  try {
+    const first = await runHostEdit(`
+host.profiles.register("node-repl", {
+  description: "Node interactive REPL adapter",
+  console: {
+    spawn() { return ["node", "-i"]; },
+    frame(command, marker) {
+      return "try { const __hostValue = eval(" + JSON.stringify(command) + "); " +
+        "if (__hostValue !== undefined) console.log(__hostValue); " +
+        "console.log(" + JSON.stringify(marker + ":0") + "); " +
+        "} catch (__hostError) { console.error(__hostError); " +
+        "console.log(" + JSON.stringify(marker + ":1") + "); }";
+    },
+  },
+});
+const repl = await host.open({ on: "node-repl" });
+host.ns.repl = repl;
+const firstValue = await repl.run("6 * 7");
+return { firstValue, profile: host.profiles.get("node-repl") };
+`);
+    flowId = first.id;
+    assert.equal(first.value.firstValue.status, 0);
+    assert.match(first.value.firstValue.stdout, /42/);
+    assert.deepEqual(first.value.profile.capabilities, ["console"]);
+
+    const second = await runHostEdit(
+      `const value = await host.ns.repl.run("20 + 22"); return value;`,
+      { id: first.id },
+    );
+    assert.equal(second.value.status, 0);
+    assert.match(second.value.stdout, /42/);
+  } finally {
+    if (flowId) await runHostEdit("await host.close(); return true;", { id: flowId }).catch(() => {});
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("bang run executes exact multiline Bash and PowerShell payloads and binds results", async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");

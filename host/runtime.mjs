@@ -54,6 +54,7 @@ export const MAX_EDIT_CHARS = 100_000;
 export const MAX_PEER_MESSAGE_CHARS = 100_000;
 
 const FLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PROFILE_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const sessions = new Map();
 const namespaces = new Map();
 const pendingMessages = new Map();
@@ -120,9 +121,18 @@ export function takeHostMessage(flowId) {
   return queue.join("\n\n");
 }
 
-export function normalizeSpawnProfile(opts = {}) {
+export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
   try {
     const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
+    const on = String(bag.on ?? "").trim().toLowerCase();
+    const dynamic = dynamicProfiles?.get?.(on);
+    if (dynamic) {
+      const allowed = new Set(["on", "cwd", "timeoutMs", "maxOutputChars"]);
+      for (const field of Object.keys(bag)) {
+        if (!allowed.has(field)) throw new Error(`profile ${JSON.stringify(on)} locks ${field}; change the registered profile instead.`);
+      }
+      return { ...dynamic, cwd: String(bag.cwd ?? "").trim() };
+    }
     const env = resolveHostEnvironment(bag);
     return { ...env, cwd: String(bag.cwd ?? "").trim() };
   } catch (error) {
@@ -232,10 +242,139 @@ function buildPowerShellRunScript(command, marker) {
   return `MCPB64:${marker}\u001e${b64}`;
 }
 
+function defaultEndRegex(marker) {
+  return new RegExp(`\\n?${marker}:(\\d+)\\r?\\n?`);
+}
+
+const PROFILE_PROTOCOLS = Object.freeze({
+  bash: Object.freeze({
+    quote: bashSingleQuote,
+    wrap: wrapBashCommandWithCwd,
+    init: buildBashInitCwdCommand,
+    frame: buildBashRunScript,
+    end: defaultEndRegex,
+  }),
+  pwsh: Object.freeze({
+    quote: powershellSingleQuote,
+    wrap: wrapPowerShellCommandWithCwd,
+    init: buildPowerShellInitCwdCommand,
+    frame: buildPowerShellRunScript,
+    end: defaultEndRegex,
+    encodeCommand: encodePowerShellCommand,
+    hostCommand: buildWindowsPowerShellHostCommand(),
+    hostCommandEncoded: encodePowerShellCommand(buildWindowsPowerShellHostCommand()),
+  }),
+});
+
 const PROCESS_OPTIONS = Object.freeze({
   stdio: ["pipe", "pipe", "pipe"],
   windowsHide: true,
 });
+
+function normalizeProfileProcessSpec(input, label) {
+  let exe;
+  let args;
+  let env;
+  let cwd;
+  let stdin;
+  if (Array.isArray(input)) {
+    if (!input.length) throw new Error(`${label} returned an empty process argv`);
+    [exe, ...args] = input;
+  } else if (input && typeof input === "object") {
+    exe = input.exe ?? input.command;
+    args = input.args ?? [];
+    env = input.env;
+    cwd = input.cwd;
+    stdin = input.stdin;
+  } else {
+    throw new Error(`${label} must return [exe, ...args] or { exe, args?, env?, cwd?, stdin? }`);
+  }
+  exe = String(exe ?? "").trim();
+  if (!exe) throw new Error(`${label} returned an empty executable`);
+  if (!Array.isArray(args)) throw new Error(`${label} args must be an array`);
+  const normalizedArgs = args.map((value) => String(value));
+  let normalizedEnv = process.env;
+  if (env != null) {
+    if (!env || typeof env !== "object" || Array.isArray(env)) throw new Error(`${label} env must be an object`);
+    normalizedEnv = { ...process.env };
+    for (const [key, value] of Object.entries(env)) {
+      if (value == null) delete normalizedEnv[key];
+      else normalizedEnv[key] = String(value);
+    }
+  }
+  return {
+    exe,
+    args: normalizedArgs,
+    env: normalizedEnv,
+    cwd: cwd == null || String(cwd).trim() === "" ? undefined : String(cwd),
+    stdin: stdin == null ? null : String(stdin),
+  };
+}
+
+function spawnProfileProcess(input, label, { persistent = false } = {}) {
+  const spec = normalizeProfileProcessSpec(input, label);
+  if (persistent && spec.stdin != null) {
+    throw new Error(`${label} persistent process must leave stdin open; remove stdin from its process spec`);
+  }
+  const proc = spawn(spec.exe, spec.args, {
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+    env: spec.env,
+    ...(spec.cwd ? { cwd: spec.cwd } : {}),
+  });
+  if (!persistent) {
+    proc.stdin.on("error", () => {});
+    if (spec.stdin == null) proc.stdin.end();
+    else proc.stdin.end(spec.stdin);
+  }
+  return proc;
+}
+
+function profileContext(profile, mode) {
+  return Object.freeze({ on: profile.on, profile: profile.profile || profile.on, cwd: profile.cwd || "", mode });
+}
+
+function normalizeDynamicProfile(name, input) {
+  const on = String(name ?? "").trim().toLowerCase();
+  if (!PROFILE_NAME_RE.test(on)) {
+    throw new Error(`profile name must be lowercase letters, digits, and hyphen; got ${JSON.stringify(name)}`);
+  }
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error(`profile ${JSON.stringify(on)} requires an adapter object`);
+  }
+  const oneShot = input.oneShot;
+  if (oneShot != null && typeof oneShot !== "function") {
+    throw new Error(`profile ${JSON.stringify(on)} oneShot must be a function`);
+  }
+  let consoleAdapter = null;
+  if (input.console != null) {
+    if (!input.console || typeof input.console !== "object" || Array.isArray(input.console)) {
+      throw new Error(`profile ${JSON.stringify(on)} console must be an object`);
+    }
+    const { spawn: spawnConsole, init, frame, end } = input.console;
+    if (typeof spawnConsole !== "function") throw new Error(`profile ${JSON.stringify(on)} console.spawn must be a function`);
+    if (typeof frame !== "function") throw new Error(`profile ${JSON.stringify(on)} console.frame must be a function`);
+    if (init != null && typeof init !== "function") throw new Error(`profile ${JSON.stringify(on)} console.init must be a function`);
+    if (end != null && typeof end !== "function") throw new Error(`profile ${JSON.stringify(on)} console.end must be a function`);
+    consoleAdapter = Object.freeze({ spawn: spawnConsole, init: init || null, frame, end: end || defaultEndRegex });
+  }
+  if (typeof oneShot !== "function" && !consoleAdapter) {
+    throw new Error(`profile ${JSON.stringify(on)} must provide oneShot and/or console`);
+  }
+  const description = input.description == null ? "" : String(input.description);
+  const capabilities = Object.freeze([
+    ...(typeof oneShot === "function" ? ["run"] : []),
+    ...(consoleAdapter ? ["console"] : []),
+  ]);
+  return Object.freeze({
+    on,
+    profile: on,
+    runtime: "dynamic-profile",
+    description,
+    capabilities,
+    adapter: Object.freeze({ oneShot: oneShot || null, console: consoleAdapter }),
+  });
+}
 
 function spawnGitBashHost(profile) {
   return spawn(profile.exe, ["--login"], {
@@ -304,9 +443,53 @@ const RUNTIME_PROFILE_STRATEGIES = Object.freeze({
 });
 
 function runtimeStrategyFor(profile) {
+  if (profile?.runtime === "dynamic-profile") {
+    const adapter = profile.adapter;
+    return {
+      wrapCommandWithCwd(command) {
+        return command;
+      },
+      buildInitCwdCommand(cwd, runtimeProfile) {
+        const init = adapter.console?.init;
+        return init ? init(String(cwd ?? ""), profileContext(runtimeProfile, "console-init")) : null;
+      },
+      buildRunScript(command, marker, runtimeProfile) {
+        if (!adapter.console) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide console`);
+        const framed = adapter.console.frame(String(command), String(marker), profileContext(runtimeProfile, "console-run"));
+        if (framed == null || String(framed) === "") {
+          throw new Error(`profile ${JSON.stringify(profile.on)} console.frame returned an empty payload`);
+        }
+        return String(framed);
+      },
+      endRegex(marker, runtimeProfile) {
+        if (!adapter.console) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide console`);
+        const value = adapter.console.end(String(marker), profileContext(runtimeProfile, "console-end"));
+        if (value instanceof RegExp || Object.prototype.toString.call(value) === "[object RegExp]") {
+          return new RegExp(value.source, value.flags);
+        }
+        if (typeof value === "string" && value) return new RegExp(value);
+        throw new Error(`profile ${JSON.stringify(profile.on)} console.end must return RegExp or regex source`);
+      },
+      spawnPersistent(runtimeProfile) {
+        if (!adapter.console) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide console`);
+        return spawnProfileProcess(
+          adapter.console.spawn(profileContext(runtimeProfile, "console-spawn")),
+          `profile ${JSON.stringify(profile.on)} console.spawn`,
+          { persistent: true },
+        );
+      },
+      spawnOneShot(runtimeProfile, command) {
+        if (!adapter.oneShot) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide run`);
+        return spawnProfileProcess(
+          adapter.oneShot(String(command), profileContext(runtimeProfile, "run")),
+          `profile ${JSON.stringify(profile.on)} oneShot`,
+        );
+      },
+    };
+  }
   const strategy = RUNTIME_PROFILE_STRATEGIES[profile?.runtime];
   if (!strategy) throw new Error(`profile ${JSON.stringify(profile?.on || "")} has no runtime strategy`);
-  return strategy;
+  return { ...strategy, endRegex: defaultEndRegex };
 }
 
 function truncateText(value, maxChars = WSL_MAX_OUTPUT_CHARS) {
@@ -337,6 +520,7 @@ function publicRunResult(result, env = {}) {
 
 class HostShellSession {
   constructor({ id, cwd = "", ...profile }) {
+    const runtimeProfile = { ...profile, cwd };
     this.id = String(id);
     this.on = profile.on;
     this.profile = profile.profile;
@@ -345,13 +529,14 @@ class HostShellSession {
     this.exe = profile.exe || "";
     this.distro = profile.distro;
     this.user = profile.user;
-    this.strategy = runtimeStrategyFor(profile);
+    this.runtimeProfile = runtimeProfile;
+    this.strategy = runtimeStrategyFor(runtimeProfile);
     this.startedAt = new Date();
     this.lastUsedAt = this.startedAt;
     this.closed = false;
     this.closeReason = "";
     this.queue = Promise.resolve();
-    this.proc = this.strategy.spawnPersistent(profile);
+    this.proc = this.strategy.spawnPersistent(runtimeProfile);
     this.currentRun = null;
     this.outputLog = "";
     this.outputTruncated = false;
@@ -365,7 +550,10 @@ class HostShellSession {
       this.handleExit(`exit code=${code ?? ""} signal=${signal ?? ""}`.trim()),
     );
 
-    this.ready = this.run(this.strategy.buildInitCwdCommand(cwd), { timeoutMs: 10_000, maxOutputChars: 2000 });
+    const initCommand = this.strategy.buildInitCwdCommand(cwd, runtimeProfile);
+    this.ready = initCommand
+      ? this.run(initCommand, { timeoutMs: 10_000, maxOutputChars: 2000 })
+      : Promise.resolve({ id: this.id, stdout: "", stderr: "", exitCode: 0, timedOut: false, durationMs: 0 });
   }
 
   appendOutput(text) {
@@ -456,7 +644,7 @@ class HostShellSession {
     const marker = `__MCP_HOST_END_${crypto.randomUUID().replaceAll("-", "")}__`;
     const startedAt = Date.now();
     const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
-    const script = this.strategy.buildRunScript(command, marker);
+    const script = this.strategy.buildRunScript(command, marker, this.runtimeProfile);
 
     return new Promise((resolve) => {
       const finish = (result) => {
@@ -474,7 +662,7 @@ class HostShellSession {
       const run = {
         stdout: "",
         stderr: "",
-        endRegex: new RegExp(`\\n?${marker}:(\\d+)\\r?\\n?`),
+        endRegex: this.strategy.endRegex(marker, this.runtimeProfile),
         startedAt,
         resolve: finish,
         timer: setTimeout(() => {
@@ -576,10 +764,39 @@ function ensureNamespace(flowId) {
   const key = String(flowId);
   let slot = namespaces.get(key);
   if (!slot) {
-    slot = { bag: Object.create(null), consoleSession: null, workspace: null, mcpReadmeDigests: new Map() };
+    slot = {
+      bag: Object.create(null),
+      consoleSession: null,
+      workspace: null,
+      profiles: new Map(),
+      mcpReadmeDigests: new Map(),
+    };
     namespaces.set(key, slot);
   }
   return slot;
+}
+
+function profileRegistryFor(flowId) {
+  return ensureNamespace(flowId).profiles;
+}
+
+function resolveFlowProfile(flowId, opts = {}) {
+  return normalizeSpawnProfile(opts, profileRegistryFor(flowId));
+}
+
+function listFlowProfiles(flowId) {
+  const builtins = listHostEnvironments().map((item) => ({
+    ...item,
+    dynamic: false,
+    capabilities: ["run", "console", "files", "workspace"],
+  }));
+  const dynamic = [...profileRegistryFor(flowId).values()].map((profile) => ({
+    on: profile.on,
+    dynamic: true,
+    description: profile.description,
+    capabilities: [...profile.capabilities],
+  }));
+  return [...builtins, ...dynamic];
 }
 
 function detachConsoleFromNamespaces(session) {
@@ -588,12 +805,12 @@ function detachConsoleFromNamespaces(session) {
   }
 }
 
-async function ensureSession(id, opts = {}) {
+async function ensureSession(id, opts = {}, dynamicProfiles = null) {
   const key = String(id);
   const existing = sessions.get(key);
   if (existing && !existing.closed) return existing;
   if (existing?.closed) sessions.delete(key);
-  const profile = normalizeSpawnProfile(opts);
+  const profile = normalizeSpawnProfile(opts, dynamicProfiles);
   const session = new HostShellSession({ id: key, ...profile });
   sessions.set(key, session);
   await session.ready;
@@ -634,20 +851,30 @@ async function clearNamespace(flowId) {
 }
 
 function withWorkspaceCwd(flowId, opts = {}) {
-  const profile = normalizeSpawnProfile(opts);
+  const profile = resolveFlowProfile(flowId, opts);
   if (profile.cwd) return opts;
   const workspace = ensureNamespace(flowId).workspace;
   if (!workspace) return opts;
+  if (profile.runtime === "dynamic-profile") return opts;
   return { ...opts, cwd: cwdForProfile(workspace, profile) };
 }
 
 function hostFs(flowId) {
-  return createHostFsApi(ensureNamespace(flowId));
+  return createHostFsApi(ensureNamespace(flowId), {
+    resolveProfile(profile) {
+      const on = String(profile?.on ?? "").trim().toLowerCase();
+      if (profileRegistryFor(flowId).has(on)) {
+        throw new Error(`profile ${JSON.stringify(on)} does not provide files`);
+      }
+      const resolved = resolveFlowProfile(flowId, profile);
+      return resolved;
+    },
+  });
 }
 
 function requireOpenProfile(opts, label) {
   if (!opts || typeof opts !== "object" || Array.isArray(opts) || opts.on == null || String(opts.on).trim() === "") {
-    throw new HostEditError(`${label} requires { on }. Examples: { on: "windows-bash" }, { on: "windows-pwsh" }, { on: "wsl-ubuntu" }.`);
+    throw new HostEditError(`${label} requires { on } naming a built-in or flow-local profile.`);
   }
   return opts;
 }
@@ -708,7 +935,11 @@ function namespaceConsoleHandle(flowId) {
       } catch (error) {
         throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
       }
-      const session = await ensureSession(consoleId, withWorkspaceCwd(flowId, parsed.profile));
+      const session = await ensureSession(
+        consoleId,
+        withWorkspaceCwd(flowId, parsed.profile),
+        profileRegistryFor(flowId),
+      );
       slot.consoleSession = session;
       return publicRunResult(
         await session.run(parsed.line, {
@@ -754,10 +985,10 @@ function createNamespaceApi(flowId) {
   });
 }
 
-function runOneShot(line, opts = {}) {
+function runOneShot(line, opts = {}, dynamicProfiles = null) {
   const command = String(line ?? "");
   if (!command) throw new Error("host.run requires a non-empty line.");
-  const profile = normalizeSpawnProfile(opts);
+  const profile = normalizeSpawnProfile(opts, dynamicProfiles);
   const strategy = runtimeStrategyFor(profile);
   const startedAt = Date.now();
   const effectiveTimeoutMs = normalizeTimeoutMs(opts.timeoutMs);
@@ -825,7 +1056,54 @@ export function createHostApi(
     distro: HOST_DISTRO,
     user: HOST_USER,
     get environments() {
-      return listHostEnvironments();
+      return listFlowProfiles(flowId);
+    },
+    profiles: {
+      protocols: PROFILE_PROTOCOLS,
+      list() {
+        return listFlowProfiles(flowId);
+      },
+      register(name, adapter) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.profiles.register is only valid during this apply", flowId);
+        }
+        try {
+          const profile = normalizeDynamicProfile(name, adapter);
+          if (listHostEnvironments().some((item) => item.on === profile.on)) {
+            throw new Error(`profile ${JSON.stringify(profile.on)} is built in and cannot be replaced`);
+          }
+          profileRegistryFor(flowId).set(profile.on, profile);
+          return {
+            on: profile.on,
+            dynamic: true,
+            description: profile.description,
+            capabilities: [...profile.capabilities],
+          };
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      get(name) {
+        const on = String(name ?? "").trim().toLowerCase();
+        const dynamic = profileRegistryFor(flowId).get(on);
+        if (dynamic) {
+          return {
+            on: dynamic.on,
+            dynamic: true,
+            description: dynamic.description,
+            capabilities: [...dynamic.capabilities],
+          };
+        }
+        const builtin = listFlowProfiles(flowId).find((item) => item.on === on && !item.dynamic);
+        return builtin || null;
+      },
+      remove(name) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.profiles.remove is only valid during this apply", flowId);
+        }
+        const on = String(name ?? "").trim().toLowerCase();
+        return { on, removed: profileRegistryFor(flowId).delete(on) };
+      },
     },
     ns: createNamespaceApi(flowId),
     get workspace() {
@@ -903,7 +1181,11 @@ export function createHostApi(
       }
       const id = allocateInternalSessionId();
       applyGate.extraIds.add(id);
-      const session = await ensureSession(id, withWorkspaceCwd(flowId, requireOpenProfile(opts, "host.open")));
+      const session = await ensureSession(
+        id,
+        withWorkspaceCwd(flowId, requireOpenProfile(opts, "host.open")),
+        profileRegistryFor(flowId),
+      );
       return sessionHandle(session);
     },
     cdp: {
@@ -1024,7 +1306,11 @@ export function createHostApi(
     async run(profile, line) {
       try {
         const parsed = requireProfileLine(profile, line, "host.run");
-        return await runOneShot(parsed.line, withWorkspaceCwd(flowId, parsed.profile));
+        return await runOneShot(
+          parsed.line,
+          withWorkspaceCwd(flowId, parsed.profile),
+          profileRegistryFor(flowId),
+        );
       } catch (error) {
         throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
       }

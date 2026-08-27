@@ -5,7 +5,6 @@ import { WSL_USER } from "../config.mjs";
 
 const ON_RE = /^[a-z][a-z0-9-]*$/;
 const WSL_ON_RE = /^wsl-(.+)$/;
-const SSH_ON_RE = /^ssh-/;
 const LOCKED_PROFILE_FIELDS = ["profile", "platform", "via", "shell", "exe", "runtime", "cwdStyle"];
 
 let listedDistros = null;
@@ -163,9 +162,6 @@ export function resolveHostEnvironment(input = {}) {
   if (!ON_RE.test(on)) {
     throw new Error(`on must be lowercase letters, digits, and hyphen; got ${JSON.stringify(bag.on)}`);
   }
-  if (SSH_ON_RE.test(on)) {
-    throw new Error("ssh environments are not configured.");
-  }
   rejectProfileOverrides(bag, on);
   if (on === "wsl") {
     throw new Error(`on "wsl" is a mechanism, not an environment. Use wsl-<distro> (same PC as windows). Available: ${availableOnText()}`);
@@ -226,7 +222,7 @@ export function resolveHostEnvironment(input = {}) {
 
 export function requireProfileLine(first, second, label) {
   if (!first || typeof first !== "object" || Array.isArray(first)) {
-    throw new Error(`${label} requires ({ on }, line). on is windows-bash, windows-pwsh, or wsl-<distro>.`);
+    throw new Error(`${label} requires ({ on }, line). on names an execution profile.`);
   }
   if (typeof second !== "string" || !String(second).trim()) {
     throw new Error(`${label} requires a non-empty command line as the second argument.`);

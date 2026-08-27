@@ -57,6 +57,14 @@ test("console full and shorthand headers produce structured cells", () => {
   assert.deepEqual(parsed.apis, ["ns"]);
 });
 
+test("bang accepts dynamic profile names without knowing their implementation", () => {
+  const parsed = transformBangCells(
+    "! lab-gpu run result\nprintf gpu\n! <EOF>\n! serial-board console host.ns.board\nstatus\n! <EOF>",
+  );
+  assert.equal(parsed.cells[0].profile, "lab-gpu");
+  assert.equal(parsed.cells[1].profile, "serial-board");
+});
+
 test("!flag remains JavaScript while first-column ! space is reserved", () => {
   const unchanged = "const value = !flag;\nreturn value;";
   assert.equal(transformBangCells(unchanged).transformedSource, unchanged);
@@ -81,7 +89,7 @@ test("bang syntax failures report the header line", () => {
     ["! windows-bash run await\necho x\n! <EOF>", 1, /invalid target/],
     ["! windows-bash patch file.txt\n\*\n! <EOF>", 1, /does not accept a path or target/],
     ["! windows-bash write\nbody\n! <EOF>", 1, /write requires a path/],
-    ["! default run out\necho x\n! <EOF>", 1, /invalid profile/],
+    ["! Bad_Profile run out\necho x\n! <EOF>", 1, /invalid profile/],
   ];
   for (const [source, line, message] of cases) {
     assert.throws(

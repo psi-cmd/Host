@@ -8,7 +8,8 @@ Normally pass that id to `host_apply`. `host_apply` still permits omitting `id` 
 
 - Reuse the exact flow id returned by `README_FIRST` (or by a deliberately id-less `host_apply`) for later calls in that trajectory; `host.ns` is flow-local state.
 - Each `host_apply` is fresh JavaScript. Persist only deliberate flow state through `host.ns`, files, or external process state.
-- `host.run` is one-shot and every process launch must name an explicit profile: `windows-bash`, `windows-pwsh`, or `wsl-<distro>`.
+- `host.run` is one-shot and every process launch names an explicit execution profile. Built-ins are `windows-bash`, `windows-pwsh`, and `wsl-<distro>`; a flow may register additional profiles with `host.profiles.register(...)`.
+- Flow-local profiles survive later `host_apply` calls that reuse this flow id and disappear with `host.close()` / runtime teardown.
 - `host.message(targetId, text)` queues free-form peer context to any valid flow id; your current or next `host_apply` may return it as optional top-level `message`.
 - Consult the full manual only when detailed file, bang-cell, console, browser/CDP/Frida, media, MCP, or elevated-capability semantics are needed.
 
@@ -24,13 +25,66 @@ return host.message("h1234abcd", "I followed your work through the failed name�
 
 ## Profiles and one-shot run
 
-Every process launch explicitly selects one locked profile:
+A profile is an execution adapter: it owns how a command reaches and is interpreted by its execution endpoint. Host does not assign transports such as SSH, proxies, serial links, containers, or REPLs their own routing types.
+
+Host starts with these locked profiles:
 
 - `windows-bash` — native Git Bash; prefer this for ordinary Windows work.
 - `windows-pwsh` — native PowerShell 7.
 - `wsl-<distro>` such as `wsl-ubuntu` — that WSL guest on the same PC.
 
-The profile fixes shell syntax, quoting, transport, cwd conversion, and launcher. Do not pass `kind`, `distro`, `shell`, `via`, or other overrides. `host.environments` lists what is available.
+The built-in profile fixes shell syntax, quoting, cwd conversion, and launcher. Do not pass `kind`, `distro`, `shell`, `via`, or other overrides. `host.profiles.list()` lists built-ins plus profiles registered on this flow; `host.environments` is the compatibility listing.
+
+Register a temporary adapter with `host.profiles.register(name, adapter)`. `oneShot(command, context)` may return `[exe, ...args]` or `{ exe, args?, env?, cwd?, stdin? }`. A console adapter supplies `spawn()`, `frame(command, marker)`, optional `init(cwd)`, and optional `end(marker)`; `end` must match the completion record with numeric status in capture group 1. `host.profiles.protocols.bash` and `.pwsh` provide the framing used by the built-in shells and can be spread into a custom console adapter.
+
+For example, an SSH-to-Linux profile can avoid nested local/remote shell quoting by feeding the one-shot script on stdin:
+
+```javascript
+const bash = host.profiles.protocols.bash;
+host.profiles.register("lab", {
+  oneShot(command, context) {
+    return {
+      exe: "ssh",
+      args: ["lab", "bash", "-s"],
+      stdin: bash.wrap(command, context.cwd),
+    };
+  },
+  console: {
+    ...bash,
+    spawn() {
+      return ["ssh", "-T", "lab", "bash", "--login"];
+    },
+  },
+});
+
+const r = await host.run({ on: "lab" }, "uname -a");
+```
+
+PowerShell over SSH is the same profile mechanism, not another Host transport:
+
+```javascript
+const pwsh = host.profiles.protocols.pwsh;
+host.profiles.register("win-lab", {
+  oneShot(command, context) {
+    return {
+      exe: "ssh",
+      args: ["win-lab", "pwsh", "-NoLogo", "-NoProfile", "-Command", "-"],
+      stdin: pwsh.wrap(command, context.cwd),
+    };
+  },
+  console: {
+    ...pwsh,
+    spawn() {
+      return [
+        "ssh", "-T", "win-lab", "pwsh", "-NoLogo", "-NoProfile",
+        "-EncodedCommand", pwsh.hostCommandEncoded,
+      ];
+    },
+  },
+});
+```
+
+Proxy jumps, `docker exec`, `kubectl exec`, serial bridge programs, or a wrapped language REPL are therefore just different argv/process recipes and, when needed, different console framing.
 
 ```javascript
 const r = await host.run({ on: "windows-bash", cwd: "C:/work", timeoutMs: 8000 }, "pwd");
@@ -96,7 +150,7 @@ The full forms are:
 ! <profile> patch
 ```
 
-- Profiles are explicit: `windows-bash`, `windows-pwsh`, or `wsl-<distro>`. Operations are exactly `run`, `console`, `write`, and `patch`; there is no `shell` alias.
+- Profile names are explicit and may refer to a built-in or a profile registered on this flow. Operations are exactly `run`, `console`, `write`, and `patch`; there is no `shell` alias. Bang parsing does not hard-code the profile catalog; capability checks happen when the operation dispatches.
 - A target is a plain identifier or `host.ns.<identifier>`. `run` assigns its result. A plain console target lasts only this apply; `host.ns.*` can survive later applies with the same id.
 - A full `console` header creates a missing target with `host.open({ on })`, then runs the payload. An existing target must be a Host console on the same profile. `! <target>` only reuses an existing console.
 - `write` treats the remainder of its header as the path and discards the result. `patch` takes no header path; its body is one complete V4A patch. Relative paths use the flow workspace.
@@ -117,7 +171,9 @@ await host.patch(v4aText);
 return { workspace: host.workspace.get(), text: src.text };
 ```
 
-Relative paths require `host.workspace.set({ on, cwd })` and inherit that environment. `host.run` and newly opened consoles also inherit its cwd unless they pass their own. Absolute paths may instead use a leading `{ on }` when routing is ambiguous: `host.read({ on: "wsl-ubuntu" }, "/home/me/app/a.ts")`.
+Relative paths require `host.workspace.set({ on, cwd })` and inherit that environment. Built-in execution profiles also inherit that file workspace's cwd unless they pass their own. Flow-local execution adapters do not translate or inherit a workspace from another execution world; pass their `cwd` explicitly and the adapter receives it in `context.cwd`. Absolute file paths may instead use a leading `{ on }` when routing is ambiguous: `host.read({ on: "wsl-ubuntu" }, "/home/me/app/a.ts")`.
+
+The current flow-local adapter API provides execution capabilities (`run` and/or `console`). It does not pretend an arbitrary endpoint shares the Host machine's filesystem: `read`/`write`/`replace`/`patch`/file-backed `workspace` against such a profile fail with `profile "..." does not provide files`. A future files adapter can add that capability without introducing path translation between unrelated execution worlds.
 
 `replace` is exact and requires one match unless `{ replaceAll: true }`. `write` replaces the whole file. `patch` is Codex V4A, preflights all hunks, and leaves every file unchanged if any hunk fails. Newlines are stored as supplied; existing files retain their convention when patched.
 

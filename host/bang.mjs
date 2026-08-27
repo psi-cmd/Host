@@ -1,5 +1,5 @@
 const TARGET_RE = /^(?:[A-Za-z_$][A-Za-z0-9_$]*|host\.ns\.[A-Za-z_$][A-Za-z0-9_$]*)$/;
-const PROFILE_RE = /^(?:windows-bash|windows-pwsh|wsl-[a-z0-9][a-z0-9-]*)$/;
+const PROFILE_RE = /^[a-z][a-z0-9-]*$/;
 const OPERATIONS = new Set(["run", "console", "write", "patch"]);
 const RESERVED_BARE_TARGETS = new Set([
   "await",
@@ -98,10 +98,7 @@ function parseHeader(line) {
   const firstSeparator = body.search(/[ \t]/);
   const profile = body.slice(0, firstSeparator);
   if (!PROFILE_RE.test(profile)) {
-    invalid(
-      line,
-      `invalid profile ${JSON.stringify(profile)}; expected windows-bash, windows-pwsh, or wsl-<distro>`,
-    );
+    invalid(line, `invalid profile ${JSON.stringify(profile)}; expected a lowercase profile name`);
   }
 
   const afterProfile = body.slice(firstSeparator).replace(/^[ \t]+/, "");

@@ -47,7 +47,7 @@ test("resolveHostEnvironment rejects kind/distro, empty on, and bare ubuntu", ()
   assert.throws(() => resolveHostEnvironment({ on: "wsl", distro: "Ubuntu" }), /use on, not kind\/distro/);
   assert.throws(() => resolveHostEnvironment({ on: "wsl" }), /mechanism, not an environment/);
   assert.throws(() => resolveHostEnvironment({ on: "ubuntu" }), /wsl-<distro>/);
-  assert.throws(() => resolveHostEnvironment({ on: "ssh-lab" }), /not configured/);
+  assert.throws(() => resolveHostEnvironment({ on: "ssh-lab" }), /not an environment/);
 });
 
 test("requireProfileLine requires ({ on }, line)", () => {

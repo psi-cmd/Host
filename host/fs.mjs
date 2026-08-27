@@ -86,14 +86,14 @@ function environmentError(message) {
   throw fileError(message);
 }
 
-function normalizeFileEnvironment(profile) {
+function normalizeFileEnvironment(profile, resolveProfile = null) {
   if (!profile) return null;
   if (typeof profile !== "object" || Array.isArray(profile)) environmentError("file environment must be an { on } object.");
   if (!Object.hasOwn(profile, "on") || !String(profile.on || "").trim()) environmentError("file environment requires { on }.");
   try {
     const on = String(profile.on).trim().toLowerCase();
     const user = profile.user ?? (on.startsWith("wsl-") ? DEFAULT_FILE_WSL_USER : undefined);
-    const env = resolveHostEnvironment({ on, user });
+    const env = resolveProfile ? resolveProfile({ on, user }) : resolveHostEnvironment({ on, user });
     return { on: env.on, profile: env.profile, platform: env.platform, distro: env.distro, user: env.user };
   } catch (error) {
     environmentError(error instanceof Error ? error.message : String(error));
@@ -504,7 +504,7 @@ function countExact(haystack, needle) {
   return count;
 }
 
-export function createHostFsApi(slot) {
+export function createHostFsApi(slot, { resolveProfile = null } = {}) {
   const isProfile = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "on"));
   const rejectLegacyRouting = (opts, label) => {
     if (!opts || typeof opts !== "object" || Array.isArray(opts)) return;
@@ -516,7 +516,7 @@ export function createHostFsApi(slot) {
     rejectLegacyRouting(opts, "host file API");
     return resolveHostPath(filePath, {
       workspace: slot.workspace,
-      environment: profile ? normalizeFileEnvironment(profile) : null,
+      environment: profile ? normalizeFileEnvironment(profile, resolveProfile) : null,
       user: opts.user,
     });
   };
@@ -584,7 +584,7 @@ export function createHostFsApi(slot) {
       }
       slot.workspace = resolveHostPath(filePath, {
         workspace: null,
-        environment: profile ? normalizeFileEnvironment(profile) : null,
+        environment: profile ? normalizeFileEnvironment(profile, resolveProfile) : null,
         user: opts.user,
       });
       return slot.workspace.native;
