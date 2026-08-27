@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -381,37 +382,106 @@ test("a flow-local console profile can adapt a REPL without declaring a shell or
   let flowId = "";
   try {
     const first = await runHostEdit(`
+const node = host.profiles.protocols.node;
 host.profiles.register("node-repl", {
   description: "Node interactive REPL adapter",
   console: {
-    spawn() { return ["node", "-i"]; },
-    frame(command, marker) {
-      return "try { const __hostValue = eval(" + JSON.stringify(command) + "); " +
-        "if (__hostValue !== undefined) console.log(__hostValue); " +
-        "console.log(" + JSON.stringify(marker + ":0") + "); " +
-        "} catch (__hostError) { console.error(__hostError); " +
-        "console.log(" + JSON.stringify(marker + ":1") + "); }";
-    },
+    ...node,
+    spawn() { return [${JSON.stringify(process.execPath)}, "-i"]; },
   },
 });
 const repl = await host.open({ on: "node-repl" });
 host.ns.repl = repl;
-const firstValue = await repl.run("6 * 7");
-return { firstValue, profile: host.profiles.get("node-repl") };
+const firstValue = await repl.run("globalThis.hostValue = 40; hostValue + 2");
+const failed = await repl.run("throw new Error('node-frame-failure')");
+return { firstValue, failed, profile: host.profiles.get("node-repl") };
 `);
     flowId = first.id;
     assert.equal(first.value.firstValue.status, 0);
     assert.match(first.value.firstValue.stdout, /42/);
+    assert.equal(first.value.failed.status, 1);
     assert.deepEqual(first.value.profile.capabilities, ["console"]);
 
     const second = await runHostEdit(
-      `const value = await host.ns.repl.run("20 + 22"); return value;`,
+      `const value = await host.ns.repl.run("hostValue + 2"); return value;`,
       { id: first.id },
     );
     assert.equal(second.value.status, 0);
     assert.match(second.value.stdout, /42/);
   } finally {
     if (flowId) await runHostEdit("await host.close(); return true;", { id: flowId }).catch(() => {});
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("Python framing helper preserves REPL globals and reports completion status", async (t) => {
+  const pythonExe = process.platform === "win32" ? "python" : "python3";
+  const probe = spawnSync(pythonExe, ["--version"], { encoding: "utf8", windowsHide: true });
+  if (probe.status !== 0) {
+    t.skip(`${pythonExe} is not available`);
+    return;
+  }
+  let flowId = "";
+  try {
+    const first = await runHostEdit(`
+const python = host.profiles.protocols.python;
+host.profiles.register("python-repl", {
+  console: {
+    ...python,
+    spawn() { return [${JSON.stringify(pythonExe)}, "-i", "-q"]; },
+  },
+});
+const repl = await host.open({ on: "python-repl" });
+host.ns.python = repl;
+const assigned = await repl.run("host_value = 40");
+const value = await repl.run("host_value + 2");
+const failed = await repl.run("raise RuntimeError('python-frame-failure')");
+return { assigned, value, failed };
+`);
+    flowId = first.id;
+    assert.equal(first.value.assigned.status, 0);
+    assert.equal(first.value.value.status, 0);
+    assert.match(first.value.value.stdout, /42/);
+    assert.equal(first.value.failed.status, 1);
+  } finally {
+    if (flowId) await runHostEdit("await host.close(); return true;", { id: flowId }).catch(() => {});
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("SSH helpers build Bash and PowerShell adapters from config aliases or host options", async () => {
+  try {
+    const result = await runHostEdit(`
+const fromConfig = host.profiles.helpers.ssh.bash("gpu-lab");
+const bashShot = fromConfig.oneShot("pwd", { cwd: "/srv/app" });
+const bashConsole = fromConfig.console.spawn();
+const win = host.profiles.helpers.ssh.pwsh({
+  host: "10.0.0.8",
+  user: "alice",
+  port: 2222,
+  identityFile: "C:/keys/lab",
+  proxyJump: "jump",
+  sshArgs: ["-o", "BatchMode=yes"],
+});
+const pwshShot = win.oneShot("Get-Location", { cwd: "C:/work" });
+const pwshConsole = win.console.spawn();
+const registered = host.profiles.register("gpu-lab", fromConfig);
+return { bashShot, bashConsole, pwshShot, pwshConsole, registered };
+`);
+    assert.equal(result.value.bashShot.exe, "ssh");
+    assert.deepEqual(result.value.bashShot.args, ["-T", "gpu-lab", "bash", "-s"]);
+    assert.match(result.value.bashShot.stdin, /cd '\/srv\/app' && pwd/);
+    assert.deepEqual(result.value.bashConsole, ["ssh", "-T", "gpu-lab", "bash", "--login"]);
+    assert.deepEqual(result.value.registered.capabilities, ["run", "console"]);
+
+    const args = result.value.pwshShot.args;
+    assert.deepEqual(args.slice(0, 12), [
+      "-p", "2222", "-i", "C:/keys/lab", "-J", "jump", "-l", "alice", "-o", "BatchMode=yes", "-T", "10.0.0.8",
+    ]);
+    assert.deepEqual(args.slice(12), ["pwsh", "-NoLogo", "-NoProfile", "-Command", "-"]);
+    assert.match(result.value.pwshShot.stdin, /Set-Location -LiteralPath 'C:\/work'/);
+    assert.ok(result.value.pwshConsole.includes("-EncodedCommand"));
+  } finally {
     await closeAllHostSessions("test done");
   }
 });

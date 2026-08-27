@@ -35,56 +35,39 @@ Host starts with these locked profiles:
 
 The built-in profile fixes shell syntax, quoting, cwd conversion, and launcher. Do not pass `kind`, `distro`, `shell`, `via`, or other overrides. `host.profiles.list()` lists built-ins plus profiles registered on this flow; `host.environments` is the compatibility listing.
 
-Register a temporary adapter with `host.profiles.register(name, adapter)`. `oneShot(command, context)` may return `[exe, ...args]` or `{ exe, args?, env?, cwd?, stdin? }`. A console adapter supplies `spawn()`, `frame(command, marker)`, optional `init(cwd)`, and optional `end(marker)`; `end` must match the completion record with numeric status in capture group 1. `host.profiles.protocols.bash` and `.pwsh` provide the framing used by the built-in shells and can be spread into a custom console adapter.
+Register a temporary adapter with `host.profiles.register(name, adapter)`. `oneShot(command, context)` may return `[exe, ...args]` or `{ exe, args?, env?, cwd?, stdin? }`. A console adapter supplies `spawn()`, `frame(command, marker)`, optional `init(cwd)`, and optional `end(marker)`; `end` must match the completion record with numeric status in capture group 1. `host.profiles.protocols` contains reusable `bash`, `pwsh`, `node`, and `python` framing. The Node/Python protocols make an ordinary interactive REPL usable as a Host console without classifying it as a shell or transport.
 
-For example, an SSH-to-Linux profile can avoid nested local/remote shell quoting by feeding the one-shot script on stdin:
+Common SSH profiles need almost no adapter code. A string is passed straight to `ssh` as its target, so it may be a hostname or an alias from `~/.ssh/config`:
 
 ```javascript
-const bash = host.profiles.protocols.bash;
-host.profiles.register("lab", {
-  oneShot(command, context) {
-    return {
-      exe: "ssh",
-      args: ["lab", "bash", "-s"],
-      stdin: bash.wrap(command, context.cwd),
-    };
-  },
-  console: {
-    ...bash,
-    spawn() {
-      return ["ssh", "-T", "lab", "bash", "--login"];
-    },
-  },
-});
+host.profiles.register("lab", host.profiles.helpers.ssh.bash("lab-from-ssh-config"));
 
 const r = await host.run({ on: "lab" }, "uname -a");
 ```
 
-PowerShell over SSH is the same profile mechanism, not another Host transport:
+Or specify connection parameters directly. `port`, `identityFile`, `proxyJump`, `configFile`, and arbitrary pre-target `sshArgs` are optional. `sshExe`, `bashExe`, and `pwshExe` may override executable names when required:
 
 ```javascript
-const pwsh = host.profiles.protocols.pwsh;
-host.profiles.register("win-lab", {
-  oneShot(command, context) {
-    return {
-      exe: "ssh",
-      args: ["win-lab", "pwsh", "-NoLogo", "-NoProfile", "-Command", "-"],
-      stdin: pwsh.wrap(command, context.cwd),
-    };
-  },
+host.profiles.register("win-lab", host.profiles.helpers.ssh.pwsh({
+  host: "10.0.0.8",
+  user: "alice",
+  port: 2222,
+  proxyJump: "gateway",
+}));
+```
+
+The SSH helpers still return ordinary adapters; they do not introduce an SSH profile kind. For less common cases, construct an adapter directly. `docker exec`, `kubectl exec`, serial bridge programs, and application REPLs are likewise just different argv/process recipes and, when needed, different framing.
+
+For a local or wrapped REPL, spread the framing protocol and supply only its launcher:
+
+```javascript
+host.profiles.register("py", {
   console: {
-    ...pwsh,
-    spawn() {
-      return [
-        "ssh", "-T", "win-lab", "pwsh", "-NoLogo", "-NoProfile",
-        "-EncodedCommand", pwsh.hostCommandEncoded,
-      ];
-    },
+    ...host.profiles.protocols.python,
+    spawn() { return ["python", "-i", "-q"]; },
   },
 });
 ```
-
-Proxy jumps, `docker exec`, `kubectl exec`, serial bridge programs, or a wrapped language REPL are therefore just different argv/process recipes and, when needed, different console framing.
 
 ```javascript
 const r = await host.run({ on: "windows-bash", cwd: "C:/work", timeoutMs: 8000 }, "pwd");

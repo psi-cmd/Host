@@ -246,6 +246,74 @@ function defaultEndRegex(marker) {
   return new RegExp(`\\n?${marker}:(\\d+)\\r?\\n?`);
 }
 
+function jsonStringLiteral(value) {
+  return JSON.stringify(String(value));
+}
+
+function wrapNodeCommandWithCwd(command, cwd) {
+  const cwdText = String(cwd ?? "").trim();
+  if (!cwdText) return String(command);
+  return `process.chdir(${jsonStringLiteral(cwdText)});\n${String(command)}`;
+}
+
+function buildNodeInitCwdCommand(cwd = "") {
+  const cwdText = String(cwd ?? "").trim();
+  return cwdText ? `process.chdir(${jsonStringLiteral(cwdText)})` : null;
+}
+
+function buildNodeRunScript(command, marker) {
+  const payload = Buffer.from(String(command), "utf8").toString("base64");
+  const markerText = jsonStringLiteral(String(marker));
+  return [
+    "(() => {",
+    "let __hostStatus = 0;",
+    "try {",
+    `const __hostValue = (0, eval)(Buffer.from(${jsonStringLiteral(payload)}, "base64").toString("utf8"));`,
+    "if (__hostValue !== undefined) console.log(__hostValue);",
+    "} catch (__hostError) {",
+    "console.error(__hostError);",
+    "__hostStatus = 1;",
+    "}",
+    `console.log(${markerText} + ":" + __hostStatus);`,
+    "})()",
+  ].join(" ");
+}
+
+function wrapPythonCommandWithCwd(command, cwd) {
+  const cwdText = String(cwd ?? "").trim();
+  if (!cwdText) return String(command);
+  return `import os\nos.chdir(${jsonStringLiteral(cwdText)})\n${String(command)}`;
+}
+
+function buildPythonInitCwdCommand(cwd = "") {
+  const cwdText = String(cwd ?? "").trim();
+  return cwdText ? `import os; os.chdir(${jsonStringLiteral(cwdText)})` : null;
+}
+
+function buildPythonRunScript(command, marker) {
+  const commandB64 = Buffer.from(String(command), "utf8").toString("base64");
+  const wrapper = [
+    "import base64, traceback",
+    "def __host_exec():",
+    "    __host_status = 0",
+    `    __host_source = base64.b64decode(${jsonStringLiteral(commandB64)}).decode("utf-8")`,
+    "    try:",
+    "        try:",
+    "            __host_code = compile(__host_source, '<host>', 'single')",
+    "        except SyntaxError:",
+    "            __host_code = compile(__host_source, '<host>', 'exec')",
+    "        exec(__host_code, globals(), globals())",
+    "    except BaseException:",
+    "        traceback.print_exc()",
+    "        __host_status = 1",
+    `    print(${jsonStringLiteral(String(marker))} + ':' + str(__host_status))`,
+    "__host_exec()",
+    "del __host_exec",
+  ].join("\n");
+  const wrapperB64 = Buffer.from(wrapper, "utf8").toString("base64");
+  return `exec(compile(__import__("base64").b64decode(${jsonStringLiteral(wrapperB64)}), "<host-frame>", "exec"))`;
+}
+
 const PROFILE_PROTOCOLS = Object.freeze({
   bash: Object.freeze({
     quote: bashSingleQuote,
@@ -263,6 +331,116 @@ const PROFILE_PROTOCOLS = Object.freeze({
     encodeCommand: encodePowerShellCommand,
     hostCommand: buildWindowsPowerShellHostCommand(),
     hostCommandEncoded: encodePowerShellCommand(buildWindowsPowerShellHostCommand()),
+  }),
+  node: Object.freeze({
+    quote: jsonStringLiteral,
+    wrap: wrapNodeCommandWithCwd,
+    init: buildNodeInitCwdCommand,
+    frame: buildNodeRunScript,
+    end: defaultEndRegex,
+  }),
+  python: Object.freeze({
+    quote: jsonStringLiteral,
+    wrap: wrapPythonCommandWithCwd,
+    init: buildPythonInitCwdCommand,
+    frame: buildPythonRunScript,
+    end: defaultEndRegex,
+  }),
+});
+
+function normalizeSshHelperInput(input = {}) {
+  const bag = typeof input === "string" ? { target: input } : input;
+  if (!bag || typeof bag !== "object" || Array.isArray(bag)) {
+    throw new Error("SSH profile helper expects a target string or options object");
+  }
+  const target = String(bag.target ?? bag.host ?? "").trim();
+  if (!target) throw new Error("SSH profile helper requires target or host");
+  if (bag.target != null && bag.host != null && String(bag.target).trim() !== String(bag.host).trim()) {
+    throw new Error("SSH profile helper accepts target or host, not conflicting values for both");
+  }
+  const exe = String(bag.exe ?? bag.sshExe ?? "ssh").trim();
+  if (!exe) throw new Error("SSH profile helper executable is empty");
+  const args = [];
+  const addPair = (flag, value) => {
+    if (value == null || String(value).trim() === "") return;
+    args.push(flag, String(value));
+  };
+  addPair("-F", bag.configFile);
+  addPair("-p", bag.port);
+  addPair("-i", bag.identityFile);
+  addPair("-J", bag.proxyJump);
+  addPair("-l", bag.user);
+  if (bag.sshArgs != null) {
+    if (!Array.isArray(bag.sshArgs)) throw new Error("SSH profile helper sshArgs must be an array");
+    args.push(...bag.sshArgs.map((value) => String(value)));
+  }
+  return Object.freeze({ exe, args: Object.freeze(args), target });
+}
+
+function createSshBashProfile(input = {}) {
+  const ssh = normalizeSshHelperInput(input);
+  const bashExe = typeof input === "object" && input !== null && !Array.isArray(input)
+    ? String(input.bashExe ?? "bash").trim()
+    : "bash";
+  if (!bashExe) throw new Error("SSH Bash helper bashExe is empty");
+  const protocol = PROFILE_PROTOCOLS.bash;
+  return {
+    description: `SSH Bash via ${ssh.target}`,
+    oneShot(command, context) {
+      return {
+        exe: ssh.exe,
+        args: [...ssh.args, "-T", ssh.target, bashExe, "-s"],
+        stdin: protocol.wrap(command, context.cwd),
+      };
+    },
+    console: {
+      ...protocol,
+      spawn() {
+        return [ssh.exe, ...ssh.args, "-T", ssh.target, bashExe, "--login"];
+      },
+    },
+  };
+}
+
+function createSshPowerShellProfile(input = {}) {
+  const ssh = normalizeSshHelperInput(input);
+  const pwshExe = typeof input === "object" && input !== null && !Array.isArray(input)
+    ? String(input.pwshExe ?? "pwsh").trim()
+    : "pwsh";
+  if (!pwshExe) throw new Error("SSH PowerShell helper pwshExe is empty");
+  const protocol = PROFILE_PROTOCOLS.pwsh;
+  return {
+    description: `SSH PowerShell via ${ssh.target}`,
+    oneShot(command, context) {
+      return {
+        exe: ssh.exe,
+        args: [...ssh.args, "-T", ssh.target, pwshExe, "-NoLogo", "-NoProfile", "-Command", "-"],
+        stdin: protocol.wrap(command, context.cwd),
+      };
+    },
+    console: {
+      ...protocol,
+      spawn() {
+        return [
+          ssh.exe,
+          ...ssh.args,
+          "-T",
+          ssh.target,
+          pwshExe,
+          "-NoLogo",
+          "-NoProfile",
+          "-EncodedCommand",
+          protocol.hostCommandEncoded,
+        ];
+      },
+    },
+  };
+}
+
+const PROFILE_HELPERS = Object.freeze({
+  ssh: Object.freeze({
+    bash: createSshBashProfile,
+    pwsh: createSshPowerShellProfile,
   }),
 });
 
@@ -1060,6 +1238,7 @@ export function createHostApi(
     },
     profiles: {
       protocols: PROFILE_PROTOCOLS,
+      helpers: PROFILE_HELPERS,
       list() {
         return listFlowProfiles(flowId);
       },
