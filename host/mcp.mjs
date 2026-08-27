@@ -50,7 +50,7 @@ export function resolveReadmeFirst({ id, manualText } = {}) {
   };
 }
 
-function currentHostManual() {
+export function buildHostReadmeFirstManual() {
   return applyElevatedCatalogToSkill(fs.readFileSync(HOST_SKILL_PATH, "utf8"), listElevatedCapabilities());
 }
 
@@ -124,7 +124,7 @@ export function createJsShellMcpServer() {
       },
     },
     async ({ id }) => {
-      const result = resolveReadmeFirst({ id, manualText: currentHostManual() });
+      const result = resolveReadmeFirst({ id, manualText: buildHostReadmeFirstManual() });
       return { content: [{ type: "text", text: result.text }] };
     },
   );
