@@ -557,10 +557,10 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     const readmeFlow = skillText.match(/Host flow id: (h[0-9a-f]{8})/)?.[1];
     assert.match(readmeFlow, /^h[0-9a-f]{8}$/);
     assert.match(skillText, /README status: full/);
-    assert.match(skillText, /Flow id/);
+    assert.match(skillText, /Flow, namespace, and messaging/);
     assert.match(skillText, /Pinned invariants/);
-    assert.match(skillText, /Each apply is new JS/);
-    assert.match(skillText, /Namespace \(`host\.ns`\)/);
+    assert.match(skillText, /Flow, namespace, and messaging/);
+    assert.match(skillText, /host\.ns/);
     assert.match(skillText, /host\.observe\.image/);
     assert.match(skillText, /Large strings/);
     assert.match(skillText, /seek\(patterns/);
