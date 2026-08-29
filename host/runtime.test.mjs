@@ -110,6 +110,22 @@ test("runHostEdit allocates a flow id and wraps the return value", async () => {
   }
 });
 
+test("host.id is a stable read-only flow identity", async () => {
+  try {
+    const result = await runHostEdit(`
+const before = host.id;
+try { host.id = "h-overwrite"; } catch {}
+try { delete host.id; } catch {}
+return { before, after: host.id, enumerable: Object.keys(host).includes("id") };
+`);
+    assert.equal(result.value.before, result.id);
+    assert.equal(result.value.after, result.id);
+    assert.equal(result.value.enumerable, true);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("host.message delivers free-form peer context once on the target flow", async () => {
   try {
     const target = await runHostEdit("return host.id;");

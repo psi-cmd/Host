@@ -1248,7 +1248,9 @@ export function createHostApi(
   if (!applyGate.observations) applyGate.observations = [];
   const fsFor = () => hostFs(flowId);
   const hostApi = {
-    id: flowId,
+    get id() {
+      return flowId;
+    },
     profile: HOST_PROFILE,
     distro: HOST_DISTRO,
     user: HOST_USER,
@@ -1523,6 +1525,12 @@ export function createHostApi(
       return [...sessions.values()].filter((session) => !session.closed).map((session) => session.info());
     },
   };
+  Object.defineProperty(hostApi, "id", {
+    value: flowId,
+    enumerable: true,
+    writable: false,
+    configurable: false,
+  });
   return hostApi;
 }
 
