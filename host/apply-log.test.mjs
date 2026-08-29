@@ -116,7 +116,7 @@ test("buildHostApplyEntry keeps full source and truncates value", () => {
     result: {
       id: "hdeadbeef",
       value: { blob: "x".repeat(50) },
-      message: "peer correction",
+      mail: [{ from: "hpeer0001", text: "peer correction" }],
       logs: ["hello"],
       observe: [{ mimeType: "image/png", bytes: 67 }],
     },
@@ -131,7 +131,7 @@ test("buildHostApplyEntry keeps full source and truncates value", () => {
   assert.equal(entry.value.truncated, true);
   assert.equal(entry.value.text.length, 20);
   assert.ok(entry.value.chars > 20);
-  assert.equal(entry.message.text, "peer correction");
+  assert.deepEqual(entry.mail, [{ from: "hpeer0001", text: { chars: 15, truncated: false, text: "peer correction" } }]);
   assert.equal(entry.logs.text, "hello");
   assert.deepEqual(entry.observe, [{ mimeType: "image/png", bytes: 67 }]);
   assert.equal(JSON.stringify(entry).includes("iVBORw0KGgo"), false);
@@ -247,13 +247,14 @@ test("handleHostEvalTool returns and logs a queued peer message even when the ta
   const payload = JSON.parse(failed.content[0].text);
   assert.equal(payload.id, target.id);
   assert.match(payload.error, /target boom/);
-  assert.equal(payload.message, "correction delivered with error");
+  assert.deepEqual(payload.mail, [{ from: senderResult && JSON.parse(senderResult.content[0].text).id, text: "correction delivered with error" }]);
 
   await flushHostApplyLog();
   const rows = readJsonl(logFile);
   assert.equal(rows.length, 3);
   assert.equal(rows[2].ok, false);
-  assert.equal(rows[2].message.text, "correction delivered with error");
+  assert.equal(rows[2].mail[0].text.text, "correction delivered with error");
+  assert.equal(rows[2].mail[0].from, payload.mail[0].from);
 });
 
 test("handleHostEvalTool still reports an invalid caller id instead of failing while checking messages", async () => {

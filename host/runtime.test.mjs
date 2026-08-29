@@ -132,8 +132,7 @@ test("host.message delivers free-form peer context once on the target flow", asy
     const sender = await runHostEdit(`
 return host.message(${JSON.stringify(target.id)}, "I followed your work through the failed lookup hook. Re-check whether the trigger exercises that path.");
 `);
-    assert.deepEqual(sender.value, { to: target.id, queued: true });
-    assert.equal(sender.message, undefined);
+    assert.deepEqual(sender.value, { from: sender.id, to: target.id, queued: true });
 
     const delivered = await runHostEdit("return { resumed: true };", { id: target.id });
     assert.deepEqual(delivered.mail, [{
@@ -141,15 +140,11 @@ return host.message(${JSON.stringify(target.id)}, "I followed your work through 
       text: "I followed your work through the failed lookup hook. Re-check whether the trigger exercises that path.",
     }]);
     assert.equal(delivered.value.resumed, true);
-    assert.equal(
-      delivered.message,
-      "I followed your work through the failed lookup hook. Re-check whether the trigger exercises that path.",
-    );
     const mcpPayload = JSON.parse(hostEditToMcpResult(delivered).content[0].text);
-    assert.equal(mcpPayload.message, delivered.message);
+    assert.deepEqual(mcpPayload.mail, delivered.mail);
 
     const consumed = await runHostEdit("return { resumed: true };", { id: target.id });
-    assert.equal(consumed.message, undefined);
+    assert.equal(consumed.mail, undefined);
   } finally {
     await closeAllHostSessions("test done");
   }
@@ -165,7 +160,10 @@ return true;
 `);
 
     const delivered = await runHostEdit("return true;", { id: target.id });
-    assert.equal(delivered.message, "first peer note\n\nsecond peer note");
+    assert.deepEqual(delivered.mail, [
+      { from: delivered.mail[0].from, text: "first peer note" },
+      { from: delivered.mail[0].from, text: "second peer note" },
+    ]);
   } finally {
     await closeAllHostSessions("test done");
   }
@@ -186,7 +184,7 @@ test("host.message can reach an already-running target apply before its result i
     await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "mid-flight correction");`);
     const delivered = await running;
     assert.equal(delivered.value, "target-done");
-    assert.equal(delivered.message, "mid-flight correction");
+    assert.deepEqual(delivered.mail, [{ from: delivered.mail[0].from, text: "mid-flight correction" }]);
   } finally {
     await closeAllHostSessions("test done");
   }
@@ -195,10 +193,10 @@ test("host.message can reach an already-running target apply before its result i
 test("host.message can queue to a flow id with no current namespace", async () => {
   try {
     const sent = await runHostEdit(`return host.message("hffffffff", "queued before target resumes");`);
-    assert.deepEqual(sent.value, { to: "hffffffff", queued: true });
+    assert.deepEqual(sent.value, { from: sent.id, to: "hffffffff", queued: true });
     const delivered = await runHostEdit(`return { resumed: true };`, { id: "hffffffff" });
     assert.equal(delivered.value.resumed, true);
-    assert.equal(delivered.message, "queued before target resumes");
+    assert.deepEqual(delivered.mail, [{ from: sent.id, text: "queued before target resumes" }]);
   } finally {
     await closeAllHostSessions("test done");
   }
@@ -228,15 +226,14 @@ return "target-resting";
     const sender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "child-finished");`);
 
     const beforeIdle = await runHostEdit("return true;", { id: receiver.id });
-    assert.equal(beforeIdle.message, undefined);
+    assert.equal(beforeIdle.mail, undefined);
 
     const targetResult = await running;
     assert.equal(targetResult.value, "target-resting");
-    assert.equal(targetResult.message, undefined);
+    assert.equal(targetResult.mail, undefined);
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     const woke = await runHostEdit("return true;", { id: receiver.id });
-    assert.equal(woke.message, "wake:" + sender.id + ":child-finished");
     assert.deepEqual(woke.mail, [{ from: target.id, text: "wake:" + sender.id + ":child-finished" }]);
   } finally {
     await closeAllHostSessions("test done");

@@ -73,6 +73,13 @@ function stringifyValue(value) {
   }
 }
 
+function freezeMailForLog(mail, valueChars) {
+  return mail.map((item) => ({
+    from: String(item?.from || ""),
+    text: previewText(item?.text || "", valueChars),
+  }));
+}
+
 export function buildHostApplyEntry({
   source,
   idAllocated = false,
@@ -80,7 +87,7 @@ export function buildHostApplyEntry({
   ms = 0,
   result = null,
   error = null,
-  message = "",
+  mail = [],
   valueChars = hostApplyLogValueChars(),
 } = {}) {
   const text = String(source ?? "");
@@ -103,7 +110,7 @@ export function buildHostApplyEntry({
   };
   if (ok && result) {
     entry.value = previewText(stringifyValue(result.value), valueChars);
-    if (result.message) entry.message = previewText(result.message, valueChars);
+    if (Array.isArray(result.mail) && result.mail.length > 0) entry.mail = freezeMailForLog(result.mail, valueChars);
     if (Array.isArray(result.logs) && result.logs.length > 0) {
       entry.logs = previewText(result.logs.map((item) => String(item)).join("\n"), valueChars);
     }
@@ -114,7 +121,7 @@ export function buildHostApplyEntry({
       }));
     }
   }
-  if (!ok && message) entry.message = previewText(message, valueChars);
+  if (!ok && Array.isArray(mail) && mail.length > 0) entry.mail = freezeMailForLog(mail, valueChars);
   return entry;
 }
 

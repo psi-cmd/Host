@@ -16,7 +16,7 @@ import {
   MAX_EDIT_TIMEOUT_MS,
   normalizeFlowId,
   runHostEdit,
-  takeHostMessage,
+  takeHostMail,
 } from "./runtime.mjs";
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
@@ -70,7 +70,7 @@ export async function handleHostEvalTool({ code, timeout, id }) {
     return hostEditToMcpResult(result);
   } catch (error) {
     const sessionId = error?.sessionId || id || null;
-    const message = sessionId ? takeHostMessage(sessionId) : "";
+    const mail = sessionId ? takeHostMail(sessionId) : [];
     void logHostApply({
       source: code,
       idAllocated,
@@ -78,7 +78,7 @@ export async function handleHostEvalTool({ code, timeout, id }) {
       ms: Date.now() - started,
       result: null,
       error,
-      message,
+      mail,
     });
     return {
       isError: true,
@@ -89,7 +89,7 @@ export async function handleHostEvalTool({ code, timeout, id }) {
             {
               id: sessionId,
               error: error instanceof Error ? error.message : String(error),
-              ...(message ? { message } : {}),
+              ...(mail.length ? { mail } : {}),
             },
             null,
             2,

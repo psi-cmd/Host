@@ -11,7 +11,7 @@
 - Each apply is fresh JavaScript. Persist deliberate state through top-level `host.ns.*`, files, or external process state; unretained live handles close at apply cleanup.
 - `host.run` is one-shot. Every process launch names an explicit profile: built-ins are `windows-bash`, `windows-pwsh`, and `wsl-<distro>`; flows may register more with `host.profiles.register(...)`.
 - Flow-local profiles survive later applies with the same id and disappear with `host.close()` / runtime teardown.
-- `host.message(targetId, text)` queues one-shot peer mail. A receiving apply keeps the compatible `message` text and also gets `mail:[{from,text}]`; `host.inbox.afterIdle(callback)` arms a one-shot callback that may consume queued mail only after the flow has no active apply.
+- `host.message(targetId, text)` queues one-shot peer mail and returns `{from,to,queued:true}`. A receiving apply gets `mail:[{from,text}]`; `host.inbox.afterIdle(callback)` arms a one-shot callback that may consume queued mail only after the flow has no active apply.
 - Consult the full manual when detailed file, bang-cell, console, browser/CDP/Frida, media, MCP, or elevated-capability semantics matter.
 
 ## Flow, namespace, and messaging

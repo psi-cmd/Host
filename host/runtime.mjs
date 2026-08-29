@@ -100,10 +100,6 @@ function normalizePeerMessage(message, sessionId = "") {
   return text;
 }
 
-function formatHostMail(mail) {
-  return (mail || []).map((item) => item.text).join("\n\n");
-}
-
 function formatHostMailWithSender(mail) {
   return (mail || []).map((item) => "From " + item.from + ":\n" + item.text).join("\n\n");
 }
@@ -120,10 +116,6 @@ export function takeHostMail(flowId) {
   if (!queue?.length) return [];
   pendingMessages.delete(targetFlowId);
   return queue.map((item) => Object.freeze({ from: item.from, text: item.text }));
-}
-
-export function takeHostMessage(flowId) {
-  return formatHostMail(takeHostMail(flowId));
 }
 
 function inboxCallbackPayload(mail) {
@@ -158,7 +150,7 @@ function queueHostMessage(fromFlowId, targetId, message) {
   queue.push(Object.freeze({ from: String(fromFlowId), text }));
   pendingMessages.set(targetFlowId, queue);
   dispatchIdleInboxIfReady(targetFlowId);
-  return { to: targetFlowId, queued: true };
+  return { from: String(fromFlowId), to: targetFlowId, queued: true };
 }
 
 export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
@@ -1790,10 +1782,7 @@ const observedMedia = new WeakMap();
 function wrapEditResult(sessionId, value, logs, observations = [], mail = [], inboxError = "") {
   const frozen = freezeResult(value);
   const payload = { id: sessionId, value: frozen };
-  if (mail.length) {
-    payload.mail = freezeResult(mail);
-    payload.message = formatHostMail(mail);
-  }
+  if (mail.length) payload.mail = freezeResult(mail);
   if (inboxError) payload.inboxError = inboxError;
   if (logs.length > 0) payload.logs = logs;
   if (observations.length > 0) {
