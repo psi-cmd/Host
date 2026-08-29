@@ -7,6 +7,7 @@ import {
   applyElevatedCatalogToSkill,
   ELEVATED_CATALOG_TOKEN,
   elevatedCapabilityCacheDir,
+  importElevatedFactory,
   MAX_USAGE_LINE_CHARS,
   normalizeUsageLine,
   renderElevatedCatalog,
@@ -89,10 +90,32 @@ test("host-console skill has the elevated catalog token", () => {
   const skill = fs.readFileSync(new URL("../skills/host-console.md", import.meta.url), "utf8");
   assert.equal(skill.includes(ELEVATED_CATALOG_TOKEN), true);
   assert.match(skill, /### Available/);
-  assert.match(skill, /Match an existing capability's field roles/);
+  assert.match(skill, /For a new capability, first inspect one peer's/);
   assert.match(skill, /await host\.elevated\.register/);
-  assert.match(skill, /Host-process ESM module/);
+  assert.match(skill, /Host-process ESM factory/);
   assert.match(skill, /npm root -g/);
+});
+
+test("importElevatedFactory refreshes the full transitive capability module graph", async () => {
+  const dir = path.join(libraryDir, "graph-refresh");
+  fs.mkdirSync(dir, { recursive: true });
+  const entry = path.join(dir, "create.mjs");
+  const runtime = path.join(dir, "runtime.mjs");
+  const value = path.join(dir, "value.mjs");
+  fs.writeFileSync(entry, `import { readValue } from "./runtime.mjs"; export default async () => ({ value: readValue() });
+`);
+  fs.writeFileSync(runtime, `import { value } from "./value.mjs"; export const readValue = () => value;
+`);
+  fs.writeFileSync(value, `export const value = "one";
+`);
+
+  const firstFactory = await importElevatedFactory(entry, { instance: "graph-one" });
+  assert.equal((await firstFactory({})).value, "one");
+
+  fs.writeFileSync(value, `export const value = "two";
+`);
+  const secondFactory = await importElevatedFactory(entry, { instance: "graph-two" });
+  assert.equal((await secondFactory({})).value, "two");
 });
 
 test("register lists summary and usageLine; doc omits source", async () => {

@@ -133,8 +133,13 @@ export function storedSourceToRegisterable(source) {
 function factoryModuleHref(file, instance = "") {
   const resolved = path.resolve(file);
   const stat = fs.statSync(resolved);
-  const suffix = instance ? "&instance=" + encodeURIComponent(instance) : "";
-  return pathToFileURL(resolved).href + "?v=" + stat.mtimeMs + "-" + stat.size + suffix;
+  const url = pathToFileURL(resolved);
+  url.searchParams.set("v", stat.mtimeMs + "-" + stat.size);
+  if (instance) {
+    url.searchParams.set("host-elevated-instance", String(instance));
+    url.searchParams.set("host-elevated-root", pathToFileURL(path.dirname(resolved) + path.sep).href);
+  }
+  return url.href;
 }
 
 export async function importElevatedFactory(file, { instance = "" } = {}) {

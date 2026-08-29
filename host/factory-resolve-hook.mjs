@@ -39,6 +39,39 @@ function parentFilePath(parentURL) {
   }
 }
 
+const ELEVATED_INSTANCE_PARAM = "host-elevated-instance";
+const ELEVATED_ROOT_PARAM = "host-elevated-root";
+
+function elevatedGraphContext(parentURL) {
+  if (!parentURL) return null;
+  try {
+    const parent = new URL(parentURL);
+    const instance = parent.searchParams.get(ELEVATED_INSTANCE_PARAM);
+    const rootHref = parent.searchParams.get(ELEVATED_ROOT_PARAM);
+    if (!instance || !rootHref) return null;
+    const root = new URL(rootHref);
+    if (root.protocol !== "file:") return null;
+    return { instance, rootHref: root.href, rootPath: fileURLToPath(root) };
+  } catch {
+    return null;
+  }
+}
+
+function withElevatedGraphInstance(resolved, parentURL) {
+  const graph = elevatedGraphContext(parentURL);
+  if (!graph || !resolved?.url) return resolved;
+  let child;
+  try { child = new URL(resolved.url); } catch { return resolved; }
+  if (child.protocol !== "file:") return resolved;
+  let childPath;
+  try { childPath = fileURLToPath(child); } catch { return resolved; }
+  const relative = path.relative(graph.rootPath, childPath);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) return resolved;
+  child.searchParams.set(ELEVATED_INSTANCE_PARAM, graph.instance);
+  child.searchParams.set(ELEVATED_ROOT_PARAM, graph.rootHref);
+  return { ...resolved, url: child.href };
+}
+
 export async function resolve(specifier, context, nextResolve) {
   const bare =
     Boolean(specifier) &&
@@ -47,17 +80,17 @@ export async function resolve(specifier, context, nextResolve) {
     !specifier.startsWith("file:") &&
     !specifier.startsWith(".") &&
     !path.isAbsolute(specifier) &&
-    !/^[A-Za-z]:[\\/]/.test(specifier);
-  if (!bare || !globalRoot) return nextResolve(specifier, context);
+    !/^[A-Za-z]:[\/]/.test(specifier);
 
-  const name = packageName(specifier);
-  if (!hasPackage(globalRoot, name)) return nextResolve(specifier, context);
-
-  const parentPath = parentFilePath(context.parentURL);
-  if (parentPath && findLocalPackage(path.dirname(parentPath), name)) {
-    return nextResolve(specifier, context);
+  let resolved;
+  if (bare && globalRoot) {
+    const name = packageName(specifier);
+    const parentPath = parentFilePath(context.parentURL);
+    if (hasPackage(globalRoot, name) && !(parentPath && findLocalPackage(path.dirname(parentPath), name))) {
+      const parentURL = pathToFileURL(path.join(globalRoot, "..", "host-factory-resolve-parent.mjs")).href;
+      resolved = await nextResolve(specifier, { ...context, parentURL });
+    }
   }
-
-  const parentURL = pathToFileURL(path.join(globalRoot, "..", "host-factory-resolve-parent.mjs")).href;
-  return nextResolve(specifier, { ...context, parentURL });
+  if (!resolved) resolved = await nextResolve(specifier, context);
+  return withElevatedGraphInstance(resolved, context.parentURL);
 }
