@@ -136,6 +136,10 @@ return host.message(${JSON.stringify(target.id)}, "I followed your work through 
     assert.equal(sender.message, undefined);
 
     const delivered = await runHostEdit("return { resumed: true };", { id: target.id });
+    assert.deepEqual(delivered.mail, [{
+      from: sender.id,
+      text: "I followed your work through the failed lookup hook. Re-check whether the trigger exercises that path.",
+    }]);
     assert.equal(delivered.value.resumed, true);
     assert.equal(
       delivered.message,
@@ -195,6 +199,45 @@ test("host.message can queue to a flow id with no current namespace", async () =
     const delivered = await runHostEdit(`return { resumed: true };`, { id: "hffffffff" });
     assert.equal(delivered.value.resumed, true);
     assert.equal(delivered.message, "queued before target resumes");
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.inbox.afterIdle batches mail and never interrupts an active apply", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows timing fixture uses windows-pwsh");
+    return;
+  }
+  try {
+    const target = await runHostEdit("return host.id;");
+    const receiver = await runHostEdit("return host.id;");
+    const running = runHostEdit(
+      `
+const receiverId = ${JSON.stringify(receiver.id)};
+host.inbox.afterIdle(async (inbox) => {
+  const first = inbox.messages[0];
+  host.message(receiverId, "wake:" + first.from + ":" + first.text);
+});
+await host.run({ on: "windows-pwsh", timeoutMs: 2000 }, "Start-Sleep -Milliseconds 300");
+return "target-resting";
+`,
+      { id: target.id },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const sender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "child-finished");`);
+
+    const beforeIdle = await runHostEdit("return true;", { id: receiver.id });
+    assert.equal(beforeIdle.message, undefined);
+
+    const targetResult = await running;
+    assert.equal(targetResult.value, "target-resting");
+    assert.equal(targetResult.message, undefined);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const woke = await runHostEdit("return true;", { id: receiver.id });
+    assert.equal(woke.message, "wake:" + sender.id + ":child-finished");
+    assert.deepEqual(woke.mail, [{ from: target.id, text: "wake:" + sender.id + ":child-finished" }]);
   } finally {
     await closeAllHostSessions("test done");
   }

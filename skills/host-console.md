@@ -11,12 +11,12 @@
 - Each apply is fresh JavaScript. Persist deliberate state through top-level `host.ns.*`, files, or external process state; unretained live handles close at apply cleanup.
 - `host.run` is one-shot. Every process launch names an explicit profile: built-ins are `windows-bash`, `windows-pwsh`, and `wsl-<distro>`; flows may register more with `host.profiles.register(...)`.
 - Flow-local profiles survive later applies with the same id and disappear with `host.close()` / runtime teardown.
-- `host.message(targetId, text)` queues one-shot free-form peer context; the target's current or next apply may return it as optional top-level `message`.
+- `host.message(targetId, text)` queues one-shot peer mail. A receiving apply keeps the compatible `message` text and also gets `mail:[{from,text}]`; `host.inbox.afterIdle(callback)` arms a one-shot callback that may consume queued mail only after the flow has no active apply.
 - Consult the full manual when detailed file, bang-cell, console, browser/CDP/Frida, media, MCP, or elevated-capability semantics matter.
 
 ## Flow, namespace, and messaging
 
-Every `host_apply` result carries `{ id, value }` once a flow exists, including failures. The id names a namespace/trajectory, not a console. Another agent that knows it may call `host.message(targetId, text)` even if that flow has no current namespace in this Host process. Messages are delivered once; queued messages preserve order and are joined with a blank line.
+Every `host_apply` result carries `{ id, value }` once a flow exists, including failures. The id names a namespace/trajectory, not a console. Another agent that knows it may call `host.message(targetId, text)` even if that flow has no current namespace in this Host process. Messages are delivered once; queued messages preserve order. `host.inbox.afterIdle(callback)` is for deliberate rest/wake handoff: mail arriving while this flow is active stays queued, then one idle callback receives `{messages,text}` as a batch.
 
 The sandbox is `{ host, console }`; there is no direct `fs`, `fetch`, or `setTimeout`. Put retained live handles directly on a top-level user key such as `host.ns.dev`; nesting a handle inside another object does not retain it. Reserved keys must not be overwritten:
 

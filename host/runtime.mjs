@@ -58,6 +58,9 @@ const PROFILE_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const sessions = new Map();
 const namespaces = new Map();
 const pendingMessages = new Map();
+const idleInboxCallbacks = new Map();
+const idleInboxCallbackErrors = new Map();
+const activeFlowApplies = new Map();
 const consoleHandles = new WeakSet();
 
 export class HostEditError extends Error {
@@ -97,28 +100,65 @@ function normalizePeerMessage(message, sessionId = "") {
   return text;
 }
 
+function formatHostMail(mail) {
+  return (mail || []).map((item) => item.text).join("\n\n");
+}
+
+function formatHostMailWithSender(mail) {
+  return (mail || []).map((item) => "From " + item.from + ":\n" + item.text).join("\n\n");
+}
+
+export function takeHostMail(flowId) {
+  let targetFlowId = "";
+  try {
+    targetFlowId = normalizeFlowId(flowId);
+  } catch {
+    return [];
+  }
+  if (!targetFlowId) return [];
+  const queue = pendingMessages.get(targetFlowId);
+  if (!queue?.length) return [];
+  pendingMessages.delete(targetFlowId);
+  return queue.map((item) => Object.freeze({ from: item.from, text: item.text }));
+}
+
+export function takeHostMessage(flowId) {
+  return formatHostMail(takeHostMail(flowId));
+}
+
+function inboxCallbackPayload(mail) {
+  const messages = mail.map((item) => Object.freeze({ from: item.from, text: item.text }));
+  return Object.freeze({ messages: Object.freeze(messages), text: formatHostMailWithSender(messages) });
+}
+
+function flowIsActive(flowId) {
+  return (activeFlowApplies.get(flowId) || 0) > 0;
+}
+
+function dispatchIdleInboxIfReady(flowId) {
+  if (flowIsActive(flowId)) return false;
+  const callback = idleInboxCallbacks.get(flowId);
+  const queue = pendingMessages.get(flowId);
+  if (typeof callback !== "function" || !queue?.length) return false;
+  idleInboxCallbacks.delete(flowId);
+  const mail = takeHostMail(flowId);
+  void Promise.resolve()
+    .then(() => callback(inboxCallbackPayload(mail)))
+    .catch((error) => {
+      idleInboxCallbackErrors.set(flowId, error instanceof Error ? error.message : String(error));
+    });
+  return true;
+}
+
 function queueHostMessage(fromFlowId, targetId, message) {
   const targetFlowId = normalizeFlowId(targetId);
   if (!targetFlowId) throw new HostEditError("host.message requires a target flow id.", fromFlowId);
   const text = normalizePeerMessage(message, fromFlowId);
   const queue = pendingMessages.get(targetFlowId) || [];
-  queue.push(text);
+  queue.push(Object.freeze({ from: String(fromFlowId), text }));
   pendingMessages.set(targetFlowId, queue);
+  dispatchIdleInboxIfReady(targetFlowId);
   return { to: targetFlowId, queued: true };
-}
-
-export function takeHostMessage(flowId) {
-  let targetFlowId = "";
-  try {
-    targetFlowId = normalizeFlowId(flowId);
-  } catch {
-    return "";
-  }
-  if (!targetFlowId) return "";
-  const queue = pendingMessages.get(targetFlowId);
-  if (!queue?.length) return "";
-  pendingMessages.delete(targetFlowId);
-  return queue.join("\n\n");
 }
 
 export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
@@ -1043,6 +1083,9 @@ async function clearNamespace(flowId) {
   else ids.add(namespaceConsoleId(flowId));
   namespaces.delete(String(flowId));
   pendingMessages.delete(String(flowId));
+  idleInboxCallbacks.delete(String(flowId));
+  idleInboxCallbackErrors.delete(String(flowId));
+  activeFlowApplies.delete(String(flowId));
   await Promise.all([...ids].map((id) => closeSessionById(id).catch(() => {})));
   return { id: String(flowId), closed: true };
 }
@@ -1518,6 +1561,19 @@ export function createHostApi(
     message(targetId, message) {
       return queueHostMessage(flowId, targetId, message);
     },
+    inbox: {
+      afterIdle(callback) {
+        if (!applyGate.active) throw new HostEditError("host.inbox.afterIdle is only valid during this apply", flowId);
+        if (typeof callback !== "function") throw new HostEditError("host.inbox.afterIdle requires a callback function.", flowId);
+        applyGate.idleInboxCallback = callback;
+        return { armed: true, after: "idle" };
+      },
+      cancel() {
+        applyGate.idleInboxCallback = null;
+        const cancelled = idleInboxCallbacks.delete(flowId);
+        return { cancelled };
+      },
+    },
     async close() {
       return clearNamespace(flowId);
     },
@@ -1731,10 +1787,14 @@ async function runEphemeralJs(
 
 const observedMedia = new WeakMap();
 
-function wrapEditResult(sessionId, value, logs, observations = [], message = "") {
+function wrapEditResult(sessionId, value, logs, observations = [], mail = [], inboxError = "") {
   const frozen = freezeResult(value);
   const payload = { id: sessionId, value: frozen };
-  if (message) payload.message = message;
+  if (mail.length) {
+    payload.mail = freezeResult(mail);
+    payload.message = formatHostMail(mail);
+  }
+  if (inboxError) payload.inboxError = inboxError;
   if (logs.length > 0) payload.logs = logs;
   if (observations.length > 0) {
     payload.observe = observations.map((item) => ({
@@ -1786,7 +1846,8 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
   }
   const deadlineMs = normalizeEditTimeoutMs(timeoutMs);
   const logs = [];
-  const applyGate = { active: true, extraIds: new Set(), observations: [], deadlineMs };
+  const applyGate = { active: true, extraIds: new Set(), observations: [], deadlineMs, idleInboxCallback: undefined };
+  activeFlowApplies.set(sessionId, (activeFlowApplies.get(sessionId) || 0) + 1);
   const host = createHostApi(sessionId, applyGate);
   const bangDispatcher = createBangDispatcher(host, bang.cells, sessionId);
   const consoleProxy = {
@@ -1814,6 +1875,14 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
     applyGate.active = false;
     const bag = namespaces.get(sessionId)?.bag;
     await closeUnretainedExtras(applyGate.extraIds, bag);
+    const nextActive = Math.max(0, (activeFlowApplies.get(sessionId) || 1) - 1);
+    if (nextActive) activeFlowApplies.set(sessionId, nextActive);
+    else activeFlowApplies.delete(sessionId);
+    if (typeof applyGate.idleInboxCallback === "function") idleInboxCallbacks.set(sessionId, applyGate.idleInboxCallback);
+    dispatchIdleInboxIfReady(sessionId);
   }
-  return wrapEditResult(sessionId, value, logs, applyGate.observations, takeHostMessage(sessionId));
+  const mail = takeHostMail(sessionId);
+  const inboxError = idleInboxCallbackErrors.get(sessionId) || "";
+  if (inboxError) idleInboxCallbackErrors.delete(sessionId);
+  return wrapEditResult(sessionId, value, logs, applyGate.observations, mail, inboxError);
 }
