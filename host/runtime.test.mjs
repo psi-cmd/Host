@@ -478,12 +478,55 @@ return { bashShot, bashConsole, pwshShot, pwshConsole, registered };
     assert.deepEqual(args.slice(0, 12), [
       "-p", "2222", "-i", "C:/keys/lab", "-J", "jump", "-l", "alice", "-o", "BatchMode=yes", "-T", "10.0.0.8",
     ]);
-    assert.deepEqual(args.slice(12), ["pwsh", "-NoLogo", "-NoProfile", "-Command", "-"]);
+    assert.deepEqual(args.slice(12, 16), ["pwsh", "-NoLogo", "-NoProfile", "-EncodedCommand"]);
+    const stdinBootstrap = Buffer.from(args[16], "base64").toString("utf16le");
+    assert.match(stdinBootstrap, /\[Console\]::In\.ReadToEnd\(\)/);
+    assert.match(stdinBootstrap, /\[ScriptBlock\]::Create\(\$source\)/);
     assert.match(result.value.pwshShot.stdin, /Set-Location -LiteralPath 'C:\/work'/);
     assert.ok(result.value.pwshConsole.includes("-EncodedCommand"));
   } finally {
     await closeAllHostSessions("test done");
   }
+});
+
+test("SSH PowerShell one-shot bootstrap executes multiline stdin as one script", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("PowerShell executable probe is Windows-only");
+    return;
+  }
+  const probe = spawnSync("pwsh", ["-NoLogo", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"], {
+    encoding: "utf8",
+  });
+  if (probe.error?.code === "ENOENT") {
+    t.skip("pwsh is not installed");
+    return;
+  }
+  assert.equal(probe.status, 0, probe.stderr);
+
+  const result = await runHostEdit(`
+const adapter = host.profiles.helpers.ssh.pwsh("unused-target");
+const ok = adapter.oneShot("[pscustomobject]@{\\n  A = 1\\n  B = 2\\n} | ConvertTo-Json -Compress", { cwd: "" });
+const fail = adapter.oneShot("Write-Output before\\nthrow 'boom'", { cwd: "" });
+return { ok, fail };
+`);
+
+  const runLocally = (shot) => {
+    const pwshIndex = shot.args.indexOf("pwsh");
+    assert.notEqual(pwshIndex, -1);
+    return spawnSync("pwsh", shot.args.slice(pwshIndex + 1), {
+      input: shot.stdin,
+      encoding: "utf8",
+    });
+  };
+
+  const ok = runLocally(result.value.ok);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /{"A":1,"B":2}/);
+
+  const fail = runLocally(result.value.fail);
+  assert.equal(fail.status, 1);
+  assert.match(fail.stdout, /before/);
+  assert.match(fail.stderr, /boom/);
 });
 
 test("bang run executes exact multiline Bash and PowerShell payloads and binds results", async (t) => {

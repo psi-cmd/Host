@@ -177,6 +177,24 @@ function encodePowerShellCommand(script) {
   return Buffer.from(String(script), "utf16le").toString("base64");
 }
 
+function buildPowerShellStdinOneShotCommand() {
+  return [
+    "$source = [Console]::In.ReadToEnd()",
+    "$status = 0",
+    "try {",
+    "  Remove-Variable LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue",
+    "  & ([ScriptBlock]::Create($source))",
+    "  $scriptSucceeded = $?",
+    "  if (Test-Path variable:global:LASTEXITCODE) { $status = [int]$global:LASTEXITCODE }",
+    "  elseif (-not $scriptSucceeded) { $status = 1 }",
+    "} catch {",
+    "  [Console]::Error.WriteLine($_)",
+    "  $status = 1",
+    "}",
+    "exit $status",
+  ].join("\n");
+}
+
 function buildWindowsPowerShellHostCommand() {
   return [
     "$ErrorActionPreference = 'Continue'",
@@ -409,12 +427,13 @@ function createSshPowerShellProfile(input = {}) {
     : "pwsh";
   if (!pwshExe) throw new Error("SSH PowerShell helper pwshExe is empty");
   const protocol = PROFILE_PROTOCOLS.pwsh;
+  const stdinOneShotEncoded = protocol.encodeCommand(buildPowerShellStdinOneShotCommand());
   return {
     description: `SSH PowerShell via ${ssh.target}`,
     oneShot(command, context) {
       return {
         exe: ssh.exe,
-        args: [...ssh.args, "-T", ssh.target, pwshExe, "-NoLogo", "-NoProfile", "-Command", "-"],
+        args: [...ssh.args, "-T", ssh.target, pwshExe, "-NoLogo", "-NoProfile", "-EncodedCommand", stdinOneShotEncoded],
         stdin: protocol.wrap(command, context.cwd),
       };
     },
