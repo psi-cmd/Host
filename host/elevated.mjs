@@ -4,6 +4,7 @@ import { register } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readLocalSecrets } from "../load-secrets.mjs";
+import { attachHostCdp, listHostCdpTargets, openHostCdpPage } from "./cdp.mjs";
 
 export const HOST_PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_HOST_ELEVATED_DIR = path.join(HOST_PROJECT_ROOT, "host-elevated");
@@ -234,7 +235,14 @@ export async function loadElevatedCapability(name, host, opts) {
   const { secrets } = readLocalSecrets();
   const cacheDir = elevatedCapabilityCacheDir(key);
   fs.mkdirSync(cacheDir, { recursive: true });
-  return factory({ host, secrets, cacheDir }, opts);
+  const background = Object.freeze({
+    cdp: Object.freeze({
+      list: (cdpOpts = {}) => listHostCdpTargets(cdpOpts),
+      attach: (cdpOpts = {}) => attachHostCdp(cdpOpts),
+      newPage: (url, cdpOpts = {}) => openHostCdpPage(url, cdpOpts),
+    }),
+  });
+  return factory({ host, background, secrets, cacheDir }, opts);
 }
 
 export function removeElevatedCapability(name) {

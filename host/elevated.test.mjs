@@ -181,6 +181,29 @@ return host.ns.paths;
   assert.equal(fs.readFileSync(path.join(first.value.cacheDir, "keep.txt"), "utf8"), "keep");
 });
 
+test("elevated factories receive internal background CDP primitives", async () => {
+  const source = `async ({ background }) => ({
+    keys: Object.keys(background.cdp).sort(),
+    list: typeof background.cdp.list,
+    attach: typeof background.cdp.attach,
+    newPage: typeof background.cdp.newPage,
+  })`;
+  const result = await runHostEdit(`
+await host.elevated.register({
+  name: "background-lab",
+  summary: "background context probe",
+  usageLine: "load then inspect background context.",
+  doc: "test",
+  source: ${JSON.stringify(source)},
+});
+return await host.elevated.load("background-lab");
+`);
+  assert.deepEqual(result.value.keys, ["attach", "list", "newPage"]);
+  assert.equal(result.value.list, "function");
+  assert.equal(result.value.attach, "function");
+  assert.equal(result.value.newPage, "function");
+});
+
 test("register without usageLine is rejected", async () => {
   await assert.rejects(
     () =>
