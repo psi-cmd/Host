@@ -1,0 +1,6 @@
+{
+  "name": "gitnexus",
+  "summary": "GitNexus code knowledge-graph access with path-routed analyze(), graph queries, and lazily attached workflow skills.",
+  "usageLine": "load, then skill() for workflow + skill discovery; analyze(path, opts) builds/refreshes a graph; query()/context()/impact()/trace()/cypher()/detectChanges()/check() inspect it.",
+  "requires": []
+}
