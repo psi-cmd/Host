@@ -11,6 +11,7 @@
 - Each apply is fresh JavaScript. Persist deliberate state through top-level `host.ns.*`, files, or external process state; unretained live handles close at apply cleanup.
 - `host.run` is one-shot. Every process launch names an explicit profile: built-ins are `windows-bash`, `windows-pwsh`, and `wsl-<distro>`; flows may register more with `host.profiles.register(...)`.
 - Flow-local profiles survive later applies with the same id and disappear with `host.close()` / runtime teardown.
+- For broad filesystem discovery, use indexed tools instead of recursive scans: on Windows use `es.exe` for filenames and `ATGUI.ps1` for file contents; in WSL use `locate` for filenames.
 - `host.message(targetId, text)` queues one-shot peer mail and returns `{from,to,queued:true}`. A receiving apply gets `mail:[{from,text}]`. `host.inbox.afterIdle(callback)` is a low-level one-shot rest/wake hook: "idle" means only that this Host flow has no active `host_apply`, not that the model has stopped reasoning. Arm it only when you intend to end the current model turn; between two Host calls in one reasoning turn the flow is mechanically idle and the callback may fire.
 - Consult the full manual when detailed file, bang-cell, console, browser/CDP/Frida, media, MCP, or elevated-capability semantics matter.
 
