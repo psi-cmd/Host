@@ -13,6 +13,7 @@ const WIN_DRIVE_RE = /^(?:\/\/\?\/|\\\\\?\\)?[A-Za-z]:[\\/]/;
 const WIN_DRIVE_ONLY_RE = /^(?:\/\/\?\/|\\\\\?\\)?[A-Za-z]:[\\/]?$/;
 const WSL_UNC_RE = /^\\\\(?:wsl\$|wsl\.localhost)\\([^\\]+)(?:\\(.*))?$/i;
 const MNT_DRIVE_RE = /^\/mnt\/([A-Za-z])(?:\/(.*))?$/;
+const GIT_BASH_DRIVE_RE = /^\/([A-Za-z])(?:\/(.*))?$/;
 const OTHER_UNC_RE = /^\\\\[^\\]/;
 
 function fileError(message) {
@@ -158,6 +159,16 @@ export function resolveHostPath(input, opts = {}) {
   const kind = classifyHostPath(text);
   const environment = opts.environment || null;
   const explicitUser = opts.user != null && String(opts.user).trim() ? String(opts.user).trim() : "";
+
+  // `/c/...` is a native Git Bash spelling for `C:/...`. Interpret it as a
+  // Windows path only when the caller explicitly selected windows-bash; in a
+  // WSL profile `/c/...` remains an ordinary POSIX path.
+  if (environment?.on === "windows-bash") {
+    const gitBashDrive = text.match(GIT_BASH_DRIVE_RE);
+    if (gitBashDrive) {
+      return recordFromWindows(windowsNative(gitBashDrive[1], gitBashDrive[2] || ""), environment.on);
+    }
+  }
 
   if (kind === "windows") {
     const winText = normalizeSlashesForWin(text);

@@ -8,7 +8,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated.mjs";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
-import { logHostApply } from "./apply-log.mjs";
+import { logHostApply, logHostReadme } from "./apply-log.mjs";
 import {
   allocateFlowId,
   closeAllHostSessions,
@@ -46,12 +46,35 @@ export function resolveReadmeFirst({ id, manualText } = {}) {
   return {
     id: flowId,
     full,
+    effectiveManualSha256: hash,
     text: `Host flow id: ${flowId}\nREADME status: ${status}\n\n${body}`,
   };
 }
 
+function readmeTelemetry(flowId) {
+  const manual = buildHostReadmeFirstManual();
+  const effectiveManualSha256 = crypto.createHash("sha256").update(manual).digest("hex");
+  const receiptManualSha256 = flowId ? readmeReceipts.get(String(flowId)) || null : null;
+  const readmeReceipt = !receiptManualSha256
+    ? "missing"
+    : receiptManualSha256 === effectiveManualSha256
+      ? "current"
+      : "stale";
+  return { readmeReceipt, effectiveManualSha256, receiptManualSha256 };
+}
+
 export function buildHostReadmeFirstManual() {
   return applyElevatedCatalogToSkill(fs.readFileSync(HOST_SKILL_PATH, "utf8"), listElevatedCapabilities());
+}
+
+export async function handleReadmeFirstTool({ id } = {}) {
+  const result = resolveReadmeFirst({ id, manualText: buildHostReadmeFirstManual() });
+  void logHostReadme({
+    id: result.id,
+    full: result.full,
+    effectiveManualSha256: result.effectiveManualSha256,
+  });
+  return { content: [{ type: "text", text: result.text }] };
 }
 
 export async function handleHostEvalTool({ code, timeout, id }) {
@@ -59,6 +82,7 @@ export async function handleHostEvalTool({ code, timeout, id }) {
   const idAllocated = id == null || String(id).trim() === "";
   try {
     const result = await runHostEdit(code, { timeoutMs: timeout, id });
+    const readme = readmeTelemetry(result.id);
     void logHostApply({
       source: code,
       idAllocated,
@@ -66,11 +90,13 @@ export async function handleHostEvalTool({ code, timeout, id }) {
       ms: Date.now() - started,
       result,
       error: null,
+      ...readme,
     });
     return hostEditToMcpResult(result);
   } catch (error) {
     const sessionId = error?.sessionId || id || null;
     const mail = sessionId ? takeHostMail(sessionId) : [];
+    const readme = readmeTelemetry(sessionId);
     void logHostApply({
       source: code,
       idAllocated,
@@ -79,6 +105,7 @@ export async function handleHostEvalTool({ code, timeout, id }) {
       result: null,
       error,
       mail,
+      ...readme,
     });
     return {
       isError: true,
@@ -123,10 +150,7 @@ export function createJsShellMcpServer() {
         idempotentHint: false,
       },
     },
-    async ({ id }) => {
-      const result = resolveReadmeFirst({ id, manualText: buildHostReadmeFirstManual() });
-      return { content: [{ type: "text", text: result.text }] };
-    },
+    handleReadmeFirstTool,
   );
   server.registerTool(
     HOST_EVAL_TOOL_NAME,

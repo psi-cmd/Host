@@ -11,7 +11,8 @@
 - Each apply is fresh JavaScript. Persist deliberate state through top-level `host.ns.*`, files, or external process state; unretained live handles close at apply cleanup.
 - `host.run` is one-shot. Every process launch names an explicit profile: built-ins are `windows-bash`, `windows-pwsh`, and `wsl-<distro>`; flows may register more with `host.profiles.register(...)`.
 - Flow-local profiles survive later applies with the same id and disappear with `host.close()` / runtime teardown.
-- For broad filesystem discovery, use indexed tools instead of recursive scans: on Windows use `es.exe` for filenames and `ATGUI.ps1` for file contents; in WSL use `locate` for filenames.
+- Inside a known repository/tree, normal `rg`/`find` is preferred. For broad or full-machine discovery outside a known tree, use indexed tools instead of recursive scans: on Windows `es.exe` for filenames and `ATGUI.ps1` for file contents; in WSL `locate` for filenames.
+- Raw bang cells are first-column `! <profile> run [target]`, `console <target>`, `write <path>`, or `patch`, terminated by first-column `! <EOF>`. Prefer them for multiline or quoting-heavy shell payloads over embedding shell inside a JavaScript string; `run` may omit its target when the result is not needed.
 - `host.message(targetId, text)` queues one-shot peer mail and returns `{from,to,queued:true}`. A receiving apply gets `mail:[{from,text}]`. `host.inbox.afterIdle(callback)` is a low-level one-shot rest/wake hook: "idle" means only that this Host flow has no active `host_apply`, not that the model has stopped reasoning. Arm it only when you intend to end the current model turn; between two Host calls in one reasoning turn the flow is mechanically idle and the callback may fire.
 - Consult the full manual when detailed file, bang-cell, console, browser/CDP/Frida, media, MCP, or elevated-capability semantics matter.
 
@@ -19,7 +20,7 @@
 
 Every `host_apply` result carries `{ id, value }` once a flow exists, including failures. The id names a namespace/trajectory, not a console. Another agent that knows it may call `host.message(targetId, text)` even if that flow has no current namespace in this Host process. Messages are delivered once; queued messages preserve order. `host.inbox.afterIdle(callback)` is for deliberate rest/wake handoff. Host can only observe apply activity: once an apply ends the flow is mechanically idle, even if the same model turn is still reasoning and may call Host again. Therefore arm this hook only as the final coordination action when you have decided to stop the current turn. Mail arriving while an apply is active stays queued; once mechanically idle, the one-shot callback receives `{messages,text}` as a batch.
 
-The sandbox is `{ host, console }`; there is no direct `fs`, `fetch`, or `setTimeout`. Put retained live handles directly on a top-level user key such as `host.ns.dev`; nesting a handle inside another object does not retain it. Reserved keys must not be overwritten:
+The sandbox is `{ host, console }`; there is no direct `fs` or `fetch`. `setTimeout`/`clearTimeout` are apply-scoped: awaited timers work normally, while pending timers are cancelled when the apply ends. Put retained live handles directly on a top-level user key such as `host.ns.dev`; nesting a handle inside another object does not retain it. Reserved keys must not be overwritten:
 
 - `host.ns.console` — this flow's default persistent console.
 - `host.ns.workspace` — alias of `host.workspace`.
@@ -54,19 +55,31 @@ Every string produced inside an apply has synchronous `seek(patterns, { maxChars
 First-column bang cells keep commands, file bodies, and V4A patches outside JavaScript string escaping and may be interleaved with ordinary JS. Full forms are:
 
 ~~~text
-! <profile> run <target>
+! <profile> run [<target>]
 ! <profile> console <target>
 ! <profile> write <path including spaces>
 ! <profile> patch
 ~~~
 
-A plain target is apply-local; `host.ns.<identifier>` can persist. `run` assigns its result. A full `console` header creates a missing target with `host.open({ on })`, then runs the payload; an existing target must be a Host console on the same profile. `! <target>` reuses an existing console. `write` uses the rest of its header as the path and discards the result; `patch` takes one complete V4A patch body and relative paths use the workspace.
+A plain target is apply-local; `host.ns.<identifier>` can persist. `run` assigns its result when a target is present and otherwise discards it. For example:
+
+~~~text
+! windows-pwsh run r
+$x = Get-ChildItem 'C:\Program Files'
+$x | Select-Object -First 3
+! <EOF>
+console.log(r.stdout);
+~~~
+
+A full `console` header creates a missing target with `host.open({ on })`, then runs the payload; an existing target must be a Host console on the same profile. `! <target>` reuses an existing console. `write` uses the rest of its header as the path and discards the result; `patch` takes one complete V4A patch body and relative paths use the workspace.
 
 Headers and the exact terminator line `! <EOF>` must start in column 1. Payload text is preserved literally rather than JS-escaped, so a literal `! <EOF>` line cannot occur inside it. Bang scanning precedes JavaScript lexing, so a first-column bang marker inside a comment or template is still protocol syntax. Operations are exactly `run`, `console`, `write`, and `patch`; there is no `shell` alias.
 
 ## Files and workspace
 
 Prefer `host.read`, `host.replace`, `host.write`, and `host.patch` over shell redirection or base64. Relative paths require `host.workspace.set({ on, cwd })`. Built-in execution profiles inherit that file workspace cwd unless they pass their own. Absolute paths may use a leading profile when routing is ambiguous, e.g. `host.read({ on: "wsl-ubuntu" }, "/home/me/app/a.ts")`.
+
+File/capability constructors are asynchronous when they return runtime objects or contents; keep the canonical shape: `const src = await host.read("src/a.ts"); host.ns.dev = await host.open({ on: "windows-bash" }); const cap = await host.elevated.load("name");`. With the `windows-bash` profile, both `C:/work/app` and native Git Bash `/c/work/app` spellings are accepted for Host file/workspace paths.
 
 Flow-local execution adapters provide only the capabilities they declare (currently `run` and/or `console`); they do not automatically share the Host filesystem or translate another execution world's paths. Pass a custom adapter's cwd explicitly through its execution context.
 

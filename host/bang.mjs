@@ -118,6 +118,9 @@ function parseHeader(line) {
     if (!rest) invalid(line, "write requires a path");
     return { operation, profile, path: rest };
   }
+  if (operation === "run" && !rest) {
+    return { operation, profile, target: null, shorthand: false };
+  }
   if (!rest || /[ \t]/.test(rest)) {
     invalid(line, `${operation} requires exactly one target`);
   }
@@ -132,7 +135,11 @@ function dispatcherNameFor(source) {
 
 function statementFor(cell, index, dispatcherName) {
   const call = `${dispatcherName}`;
-  if (cell.operation === "run") return `{ ${cell.target} = await ${call}.run(${index}); }`;
+  if (cell.operation === "run") {
+    return cell.target
+      ? `{ ${cell.target} = await ${call}.run(${index}); }`
+      : `{ await ${call}.run(${index}); }`;
+  }
   if (cell.operation === "write") return `{ await ${call}.write(${index}); }`;
   if (cell.operation === "patch") return `{ await ${call}.patch(${index}); }`;
   if (cell.shorthand) {

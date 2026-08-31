@@ -576,7 +576,9 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     const compactReadmeText = JSON.stringify(compactReadme);
     assert.match(compactReadmeText, /pinned invariants only/);
     assert.match(compactReadmeText, /Pinned invariants/);
-    assert.doesNotMatch(compactReadmeText, /Raw bang cells/);
+    assert.match(compactReadmeText, /Raw bang cells are first-column/);
+    assert.match(compactReadmeText, /run \[target\]/);
+    assert.doesNotMatch(compactReadmeText, /console\.log\(r\.stdout\)/);
 
     const onboardedApply = await callGatewayTool("host", "host_apply", {
       id: readmeFlow,

@@ -1743,6 +1743,56 @@ function installStringSeek(sandbox) {
   }
 }
 
+function createApplyTimers(sessionId) {
+  let nextId = 1;
+  let rejectTimerError;
+  let disposed = false;
+  const timers = new Map();
+  const errored = new Promise((_, reject) => {
+    rejectTimerError = reject;
+  });
+
+  function normalizeDelay(delay) {
+    const value = Number(delay ?? 0);
+    if (!Number.isFinite(value) || value <= 0) return 0;
+    return Math.min(Math.floor(value), 0x7fffffff);
+  }
+
+  function setTimeoutCompat(callback, delay = 0, ...args) {
+    if (disposed) throw new HostEditError("setTimeout is unavailable after this apply ends", sessionId);
+    if (typeof callback !== "function") {
+      throw new TypeError("Host sandbox setTimeout requires a function callback.");
+    }
+    const id = nextId++;
+    const timer = setTimeout(() => {
+      timers.delete(id);
+      if (disposed) return;
+      try {
+        callback(...args);
+      } catch (error) {
+        rejectTimerError(error);
+      }
+    }, normalizeDelay(delay));
+    timers.set(id, timer);
+    return id;
+  }
+
+  function clearTimeoutCompat(id) {
+    const timer = timers.get(Number(id));
+    if (!timer) return;
+    clearTimeout(timer);
+    timers.delete(Number(id));
+  }
+
+  function dispose() {
+    disposed = true;
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+  }
+
+  return Object.freeze({ setTimeout: setTimeoutCompat, clearTimeout: clearTimeoutCompat, errored, dispose });
+}
+
 async function runEphemeralJs(
   host,
   consoleProxy,
@@ -1753,7 +1803,13 @@ async function runEphemeralJs(
   sessionId,
   applyGate,
 ) {
-  const sandbox = { host, console: consoleProxy };
+  const applyTimers = createApplyTimers(sessionId);
+  const sandbox = {
+    host,
+    console: consoleProxy,
+    setTimeout: applyTimers.setTimeout,
+    clearTimeout: applyTimers.clearTimeout,
+  };
   vm.createContext(sandbox, { name: `host-js:${sessionId}` });
   installStringSeek(sandbox);
   const deadline = createDeadlineControl(deadlineMs, sessionId);
@@ -1770,9 +1826,10 @@ async function runEphemeralJs(
     return await turnstileApplyGate.run(gateStore, () => {
       const run = vm.runInContext(`(async (${dispatcherName}) => {\n${source}\n})`, sandbox);
       const pending = run(dispatcher);
-      return Promise.race([pending, deadline.expired]);
+      return Promise.race([pending, deadline.expired, applyTimers.errored]);
     });
   } finally {
+    applyTimers.dispose();
     deadline.dispose();
   }
 }

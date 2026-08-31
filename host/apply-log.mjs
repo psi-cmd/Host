@@ -88,6 +88,9 @@ export function buildHostApplyEntry({
   result = null,
   error = null,
   mail = [],
+  readmeReceipt = null,
+  effectiveManualSha256 = null,
+  receiptManualSha256 = null,
   valueChars = hostApplyLogValueChars(),
 } = {}) {
   const text = String(source ?? "");
@@ -108,6 +111,9 @@ export function buildHostApplyEntry({
     sourceSha256: sourceSha256(text),
     apis: listHostApis(text),
   };
+  if (readmeReceipt) entry.readmeReceipt = String(readmeReceipt);
+  if (effectiveManualSha256) entry.effectiveManualSha256 = String(effectiveManualSha256);
+  if (receiptManualSha256) entry.receiptManualSha256 = String(receiptManualSha256);
   if (ok && result) {
     entry.value = previewText(stringifyValue(result.value), valueChars);
     if (Array.isArray(result.mail) && result.mail.length > 0) entry.mail = freezeMailForLog(result.mail, valueChars);
@@ -125,6 +131,17 @@ export function buildHostApplyEntry({
   return entry;
 }
 
+export function buildHostReadmeEntry({ id, full, effectiveManualSha256 } = {}) {
+  return {
+    at: new Date().toISOString(),
+    pid: process.pid,
+    event: "README_FIRST",
+    id: id == null ? null : String(id),
+    mode: full ? "full" : "pinned",
+    effectiveManualSha256: effectiveManualSha256 == null ? null : String(effectiveManualSha256),
+  };
+}
+
 let writeChain = Promise.resolve();
 
 export function logHostApply(fields = {}) {
@@ -132,6 +149,21 @@ export function logHostApply(fields = {}) {
   const file = hostApplyLogFile();
   const entry = buildHostApplyEntry(fields);
   const line = `${JSON.stringify(entry)}\n`;
+  writeChain = writeChain.then(() =>
+    fsp
+      .mkdir(path.dirname(file), { recursive: true })
+      .then(() => fsp.appendFile(file, line, "utf8"))
+      .catch((error) => {
+        console.error(`Failed to write host apply log ${file}:`, error);
+      }),
+  );
+  return writeChain;
+}
+
+export function logHostReadme(fields = {}) {
+  if (!hostApplyLogEnabled()) return Promise.resolve();
+  const file = hostApplyLogFile();
+  const line = `${JSON.stringify(buildHostReadmeEntry(fields))}\n`;
   writeChain = writeChain.then(() =>
     fsp
       .mkdir(path.dirname(file), { recursive: true })

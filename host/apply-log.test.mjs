@@ -6,13 +6,15 @@ import path from "node:path";
 import test from "node:test";
 import {
   buildHostApplyEntry,
+  buildHostReadmeEntry,
   flushHostApplyLog,
   listHostApis,
   logHostApply,
+  logHostReadme,
   previewText,
   sourceSha256,
 } from "./apply-log.mjs";
-import { handleHostEvalTool } from "./mcp.mjs";
+import { handleHostEvalTool, handleReadmeFirstTool, resolveReadmeFirst } from "./mcp.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
 
 const PNG_1X1 = Buffer.from(
@@ -151,6 +153,65 @@ test("buildHostApplyEntry records failures without a value", () => {
   assert.match(entry.error, /deadline exceeded/);
   assert.equal(entry.value, undefined);
   assert.deepEqual(entry.apis, ["run"]);
+});
+
+test("README and apply log entries carry protocol receipt telemetry", () => {
+  const readme = buildHostReadmeEntry({
+    id: "hreadme01",
+    full: false,
+    effectiveManualSha256: "abc123",
+  });
+  assert.equal(readme.event, "README_FIRST");
+  assert.equal(readme.mode, "pinned");
+  assert.equal(readme.effectiveManualSha256, "abc123");
+
+  const apply = buildHostApplyEntry({
+    source: "return true;",
+    result: { id: "hreadme01", value: true },
+    readmeReceipt: "stale",
+    effectiveManualSha256: "newhash",
+    receiptManualSha256: "oldhash",
+  });
+  assert.equal(apply.readmeReceipt, "stale");
+  assert.equal(apply.effectiveManualSha256, "newhash");
+  assert.equal(apply.receiptManualSha256, "oldhash");
+});
+
+test("README_FIRST logging and later host_apply share the current manual receipt", async () => {
+  const readmeResult = await handleReadmeFirstTool();
+  const readmePayload = readmeResult.content[0].text;
+  const flowId = readmePayload.match(/Host flow id: (\S+)/)?.[1];
+  assert.ok(flowId);
+
+  const applied = await handleHostEvalTool({ id: flowId, code: "return host.id;" });
+  assert.equal(applied.isError, undefined);
+  await flushHostApplyLog();
+
+  const rows = readJsonl(logFile);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].event, "README_FIRST");
+  assert.equal(rows[0].id, flowId);
+  assert.equal(rows[0].mode, "full");
+  assert.match(rows[0].effectiveManualSha256, /^[0-9a-f]{64}$/);
+  assert.equal(rows[1].event, "host_apply");
+  assert.equal(rows[1].id, flowId);
+  assert.equal(rows[1].readmeReceipt, "current");
+  assert.equal(rows[1].effectiveManualSha256, rows[0].effectiveManualSha256);
+  assert.equal(rows[1].receiptManualSha256, rows[0].effectiveManualSha256);
+});
+
+test("host_apply telemetry distinguishes missing and stale README receipts", async () => {
+  const missing = await handleHostEvalTool({ code: "return host.id;" });
+  const missingId = JSON.parse(missing.content[0].text).id;
+  resolveReadmeFirst({ id: "hstale01", manualText: "# old\n\n## Pinned invariants\n\n- old\n" });
+  await handleHostEvalTool({ id: "hstale01", code: "return host.id;" });
+  await flushHostApplyLog();
+  const rows = readJsonl(logFile);
+  const missingRow = rows.find((row) => row.id === missingId);
+  const staleRow = rows.find((row) => row.id === "hstale01");
+  assert.equal(missingRow.readmeReceipt, "missing");
+  assert.equal(staleRow.readmeReceipt, "stale");
+  assert.notEqual(staleRow.receiptManualSha256, staleRow.effectiveManualSha256);
 });
 
 test("logHostApply appends success and error lines to a temp JSONL file", async () => {

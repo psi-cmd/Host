@@ -43,6 +43,15 @@ test("LF and CRLF payloads plus the newline before EOF are exact", () => {
   assert.equal(crlf.transformedSource.includes("\none"), false);
 });
 
+test("run target is optional when the caller wants only side effects", () => {
+  const parsed = transformBangCells("! windows-bash run\nprintf side-effect\\n\n! <EOF>\nreturn true;");
+  assert.equal(parsed.cells.length, 1);
+  assert.equal(parsed.cells[0].operation, "run");
+  assert.equal(parsed.cells[0].target, null);
+  assert.match(parsed.transformedSource, /await __hostBangDispatcher0\.run\(0\)/);
+  assert.doesNotMatch(parsed.transformedSource, /= await __hostBangDispatcher0\.run/);
+});
+
 test("console full and shorthand headers produce structured cells", () => {
   const parsed = transformBangCells(
     "! windows-bash console host.ns.dev\npwd\n! <EOF>\n! host.ns.dev\nls\n! <EOF>",

@@ -73,6 +73,15 @@ test("explicit environment fences self-describing paths", () => {
   const mounted = resolveHostPath("/mnt/c/tmp/a", { environment: UBUNTU_FILE_ENV });
   assert.equal(mounted.native, "C:\\tmp\\a");
   assert.equal(mounted.on, "wsl-ubuntu");
+
+  const gitBash = resolveHostPath("/c/Users/foo/work", { environment: WINDOWS_FILE_ENV });
+  assert.equal(gitBash.kind, "windows");
+  assert.equal(gitBash.native, "C:\\Users\\foo\\work");
+  assert.equal(gitBash.on, "windows-bash");
+
+  const wslLiteral = resolveHostPath("/c/Users/foo/work", { environment: UBUNTU_FILE_ENV });
+  assert.equal(wslLiteral.kind, "wsl");
+  assert.equal(wslLiteral.posix, "/c/Users/foo/work");
 });
 
 test("relative paths inherit workspace environment and reject an explicit mismatch", () => {

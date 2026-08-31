@@ -355,6 +355,67 @@ return { bash, pwsh, locked, catalog: host.environments };
   }
 });
 
+test("apply sandbox provides apply-scoped setTimeout and clearTimeout", async () => {
+  let flowId = "";
+  try {
+    const first = await runHostEdit(`
+const cancelled = setTimeout(() => { host.ns.cancelledTimerRan = true; }, 10);
+clearTimeout(cancelled);
+const awaited = await new Promise((resolve) => setTimeout(() => resolve("timer-ok"), 15));
+setTimeout(() => { host.ns.lateTimerRan = true; }, 60);
+return { awaited, timerType: typeof setTimeout, clearType: typeof clearTimeout };
+`);
+    flowId = first.id;
+    assert.equal(first.value.awaited, "timer-ok");
+    assert.equal(first.value.timerType, "function");
+    assert.equal(first.value.clearType, "function");
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    const later = await runHostEdit(
+      "return { cancelled: host.ns.cancelledTimerRan === true, late: host.ns.lateTimerRan === true };",
+      { id: flowId },
+    );
+    assert.deepEqual(later.value, { cancelled: false, late: false });
+  } finally {
+    if (flowId) await closeAllHostSessions("test done");
+  }
+});
+
+test("an exception thrown by an apply-scoped timer fails the apply instead of escaping the Host process", async () => {
+  await assert.rejects(
+    () =>
+      runHostEdit(`
+setTimeout(() => { throw new Error("timer-boom"); }, 5);
+await new Promise(() => {});
+`),
+    /timer-boom/,
+  );
+  await closeAllHostSessions("test done");
+});
+
+test("windows-bash workspace accepts native Git Bash /c/... drive spelling", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Git Bash drive spelling is Windows-specific");
+    return;
+  }
+  const match = process.cwd().match(/^([A-Za-z]):[\\/](.*)$/);
+  if (!match) {
+    t.skip("test cwd is not on a Windows drive");
+    return;
+  }
+  const gitBashCwd = `/${match[1].toLowerCase()}/${match[2].replace(/\\/g, "/")}`;
+  try {
+    const result = await runHostEdit(`
+host.workspace.set({ on: "windows-bash", cwd: ${JSON.stringify(gitBashCwd)} });
+const here = await host.run({ on: "windows-bash" }, "pwd");
+return { workspace: host.workspace.get(), here: here.stdout.trim() };
+`);
+    assert.equal(path.win32.normalize(result.value.workspace), path.win32.normalize(process.cwd()));
+    assert.equal(result.value.here.toLowerCase(), gitBashCwd.toLowerCase());
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("flow-local profiles route run, console, and bang through a registered execution adapter", async (t) => {
   if (process.platform !== "win32") {
     t.skip("dynamic PowerShell fixture uses pwsh.exe");
@@ -608,6 +669,21 @@ test("bang run executes exact multiline Bash and PowerShell payloads and binds r
     assert.match(result.value.bashShot.stdout, /\$\{literal\}/);
     assert.equal(result.value.pwshShot.status, 0);
     assert.match(result.value.pwshShot.stdout, /pwsh:C:\\Temp\\x:\$literal/);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("bang run without a target executes and discards the run record", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows profiles are available only on Windows");
+    return;
+  }
+  try {
+    const result = await runHostEdit(
+      "! windows-bash run\nprintf 'discarded-ok\\n'\n! <EOF>\nreturn 'after-run';",
+    );
+    assert.equal(result.value, "after-run");
   } finally {
     await closeAllHostSessions("test done");
   }
