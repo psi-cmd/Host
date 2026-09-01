@@ -204,6 +204,29 @@ return await host.elevated.load("background-lab");
   assert.equal(result.value.newPage, "function");
 });
 
+test("elevated background can pause the apply deadline for a bounded external wait", async () => {
+  const source = `async ({ background }) => ({
+    wait: async (ms) => background.deadline.runPaused(
+      () => new Promise((resolve) => setTimeout(() => resolve("done"), ms)),
+    ),
+  })`;
+  const first = await runHostEdit(`
+await host.elevated.register({
+  name: "deadline-lab",
+  summary: "bounded external wait",
+  usageLine: "load then wait(ms).",
+  doc: "test",
+  source: ${JSON.stringify(source)},
+});
+host.ns.deadlineLab = await host.elevated.load("deadline-lab");
+return true;
+`);
+  const started = Date.now();
+  const result = await runHostEdit(`return await host.ns.deadlineLab.wait(120);`, { id: first.id, timeoutMs: 40 });
+  assert.equal(result.value, "done");
+  assert.ok(Date.now() - started >= 100);
+});
+
 test("register without usageLine is rejected", async () => {
   await assert.rejects(
     () =>

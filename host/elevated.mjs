@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readLocalSecrets } from "../load-secrets.mjs";
 import { attachHostCdp, listHostCdpTargets, openHostCdpPage } from "./cdp.mjs";
+import { applyDeadlineGate } from "./turnstile.mjs";
 
 export const HOST_PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_HOST_ELEVATED_DIR = path.join(HOST_PROJECT_ROOT, "host-elevated");
@@ -240,6 +241,15 @@ export async function loadElevatedCapability(name, host, opts) {
       list: (cdpOpts = {}) => listHostCdpTargets(cdpOpts),
       attach: (cdpOpts = {}) => attachHostCdp(cdpOpts),
       newPage: (url, cdpOpts = {}) => openHostCdpPage(url, cdpOpts),
+    }),
+    deadline: Object.freeze({
+      async runPaused(operation) {
+        if (typeof operation !== "function") throw new TypeError("background.deadline.runPaused requires a function.");
+        const gate = applyDeadlineGate.getStore();
+        gate?.pauseDeadline?.();
+        try { return await operation(); }
+        finally { gate?.resumeDeadline?.(); }
+      },
     }),
   });
   return factory({ host, background, secrets, cacheDir }, opts);
