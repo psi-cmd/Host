@@ -1,6 +1,6 @@
 {
   "name": "youtube-observer",
   "summary": "Primary-language YouTube captions, sparse frames, and short audio clips via Innertube/SABR, without Chrome CDP.",
-  "usageLine": "load then frames(url,[t]), audio(url,{startSeconds,endSeconds}), or transcript(url); SABR is Node googlevideo, not Chrome.",
+  "usageLine": "load then frames(url,[t]), audio(url,{purpose:'speech'|'music',startSeconds,endSeconds}), or transcript(url); current apply observes returned media; SABR is Node googlevideo, not Chrome.",
   "requires": []
 }

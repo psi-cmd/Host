@@ -6,6 +6,7 @@ import {
   BufferSource,
   BufferTarget,
   Conversion,
+  FlacOutputFormat,
   Input,
   LogLevel,
   Logging,
@@ -16,6 +17,7 @@ import {
 } from "mediabunny";
 import { registerMediabunnyServer } from "@mediabunny/server";
 import sharp from "sharp";
+import { audioOutputMetadata, normalizeAudioClipRange } from "../shared/audio-profile.mjs";
 import { clipSegmentsToRange, clipTimestampedText, normalizeTranscriptRange } from "../shared/transcript-range.mjs";
 
 registerMediabunnyServer();
@@ -25,7 +27,6 @@ let loadedSecrets = Object.freeze({});
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
-const MAX_AUDIO_CLIP_SECONDS = 60;
 const MIXIN_KEY_ENC_TAB = [
   46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41,
   13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34,
@@ -146,19 +147,6 @@ function parseDuration(v) {
   return p.reduce((a, x) => a * 60 + x, 0);
 }
 
-function normalizeAudioClipRange(opts = {}, durationSeconds = Infinity) {
-  const start = opts.startSeconds == null ? 0 : Number(opts.startSeconds);
-  const end = opts.endSeconds == null ? start + 15 : Number(opts.endSeconds);
-  if (!Number.isFinite(start) || start < 0) throw new Error("startSeconds must be a finite non-negative number");
-  if (!Number.isFinite(end) || end <= start) throw new Error("endSeconds must be a finite number greater than startSeconds");
-  if (end - start > MAX_AUDIO_CLIP_SECONDS) throw new Error("Audio clips are limited to " + MAX_AUDIO_CLIP_SECONDS + " seconds per call");
-  const duration = Number(durationSeconds);
-  if (Number.isFinite(duration) && start >= duration) throw new Error("startSeconds exceeds video duration " + duration);
-  return {
-    startSeconds: start,
-    endSeconds: Number.isFinite(duration) ? Math.min(end, duration) : end,
-  };
-}
 function candidate(x, source) {
   const ownerObj = x.owner || {};
   const stats = x.stat || {};
@@ -501,19 +489,25 @@ async function grabAudio(raw, opts = {}) {
   });
   const input = new Input({ source, formats: ALL_FORMATS });
   const target = new BufferTarget();
-  const output = new Output({ format: new WavOutputFormat(), target });
+  const format = clip.profile.container === "flac" ? new FlacOutputFormat() : new WavOutputFormat();
+  const output = new Output({ format, target });
   const conversion = await Conversion.init({
     input,
     output,
     tracks: "primary",
-    audio: { codec: "pcm-s16", sampleRate: 32000, numberOfChannels: 1, forceTranscode: true },
+    audio: {
+      codec: clip.profile.codec,
+      sampleRate: clip.profile.sampleRate,
+      numberOfChannels: clip.profile.numberOfChannels,
+      forceTranscode: true,
+    },
     trim: { start: clip.startSeconds, end: clip.endSeconds },
     tags: {},
     showWarnings: false,
   });
   if (!conversion.isValid) {
     await input.dispose();
-    throw new Error("Bilibili audio track cannot be converted to WAV");
+    throw new Error("Bilibili audio track cannot be converted to " + clip.profile.container.toUpperCase());
   }
   try {
     await conversion.execute();
@@ -528,11 +522,13 @@ async function grabAudio(raw, opts = {}) {
     part: p.part,
     cid: pg.cid,
     duration: pg.duration,
-    range: clip,
+    purpose: clip.purpose,
+    range: { startSeconds: clip.startSeconds, endSeconds: clip.endSeconds },
+    output: audioOutputMetadata(clip.profile),
     source: "dash-audio",
     itag: Number(track.id || 0) || undefined,
     mimeType: String(track.mimeType || track.mime_type || ""),
-    wav: new Uint8Array(target.buffer),
+    clip: new Uint8Array(target.buffer),
   };
 }
 

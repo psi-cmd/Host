@@ -19,7 +19,7 @@ test("bilibili observer tracked factory is thin and source-relative", () => {
   assert.match(source, /\{ host, secrets, cacheDir \}/);
   assert.match(source, /new URL\("\.\/whisper_worker\.py", import\.meta\.url\)/);
   assert.match(doc, /secrets\.env/);
-  assert.match(doc, /startSeconds\?,endSeconds\?/);
+  assert.match(doc, /purpose\?.*startSeconds\?,endSeconds\?/);
   assert.match(doc, /audio\(video/);
 });
 
@@ -33,5 +33,6 @@ test("bilibili runtime uses injected cache and exposes one transcript body", () 
   assert.equal(runtime.includes("host.observe.image"), false);
   assert.equal(runtime.includes("host.observe.audio"), false);
   assert.match(runtime, /jpeg: \"data:image\/jpeg;base64,\"/);
-  assert.match(runtime, /wav: new Uint8Array\(target\.buffer\)/);
+  assert.match(runtime, /clip: new Uint8Array\(target\.buffer\)/);
+  assert.match(runtime, /FlacOutputFormat/);
 });

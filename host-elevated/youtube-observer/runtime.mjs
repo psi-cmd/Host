@@ -4,11 +4,11 @@ import {
   json3ToSegments,
   segmentsToTimestampedText,
 } from "../../host/youtube-captions.mjs";
+import { audioOutputMetadata, normalizeAudioClipRange } from "../shared/audio-profile.mjs";
 import { clipSegmentsToRange, normalizeTranscriptRange } from "../shared/transcript-range.mjs";
 
 const PLAYER = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const MAX_FRAMES = 8;
-const MAX_AUDIO_CLIP_SECONDS = 60;
 const YOUTUBE_SABR_RUNTIME_VERSION = new URL(import.meta.url).searchParams.get("instance") || "standalone";
 const playerByVideo = new Map();
 
@@ -61,15 +61,6 @@ export function normalizeTimes(times) {
   if (!out.length) throw new Error("At least one non-negative timestamp is required.");
   if (out.length > MAX_FRAMES) throw new Error("At most " + MAX_FRAMES + " timestamps are supported per call.");
   return out;
-}
-
-export function normalizeAudioClipRange(opts = {}) {
-  const start = opts.startSeconds == null ? 0 : Number(opts.startSeconds);
-  const end = opts.endSeconds == null ? start + 15 : Number(opts.endSeconds);
-  if (!Number.isFinite(start) || start < 0) throw new Error("startSeconds must be a finite non-negative number");
-  if (!Number.isFinite(end) || end <= start) throw new Error("endSeconds must be a finite number greater than startSeconds");
-  if (end - start > MAX_AUDIO_CLIP_SECONDS) throw new Error("Audio clips are limited to " + MAX_AUDIO_CLIP_SECONDS + " seconds per call");
-  return { startSeconds: start, endSeconds: end };
 }
 
 export function sapisidhash(sapisid, origin = "https://www.youtube.com") {
@@ -487,7 +478,7 @@ export async function nativeAudio(value, opts = {}) {
   const videoId = parseVideoId(value);
   const clip = normalizeAudioClipRange(opts);
   await ensureMediabunny();
-  const { ALL_FORMATS, BufferSource, BufferTarget, Conversion, Input, Output, WavOutputFormat } = await import("mediabunny");
+  const { ALL_FORMATS, BufferSource, BufferTarget, Conversion, FlacOutputFormat, Input, Output, WavOutputFormat } = await import("mediabunny");
   const { fetchSabrAudioWindow } = await import("./sabr.mjs?observer=" + YOUTUBE_SABR_RUNTIME_VERSION);
   const credentialCookie = youtubeCookieFromOptions(opts);
   const webPlayerFetcher = credentialCookie
@@ -501,19 +492,25 @@ export async function nativeAudio(value, opts = {}) {
   const actualEnd = Number(window.durationSeconds) > 0 ? Math.min(clip.endSeconds, Number(window.durationSeconds)) : clip.endSeconds;
   const input = new Input({ source: new BufferSource(window.bytes), formats: ALL_FORMATS });
   const target = new BufferTarget();
-  const output = new Output({ format: new WavOutputFormat(), target });
+  const format = clip.profile.container === "flac" ? new FlacOutputFormat() : new WavOutputFormat();
+  const output = new Output({ format, target });
   const conversion = await Conversion.init({
     input,
     output,
     tracks: "primary",
-    audio: { codec: "pcm-s16", sampleRate: 32000, numberOfChannels: 1, forceTranscode: true },
+    audio: {
+      codec: clip.profile.codec,
+      sampleRate: clip.profile.sampleRate,
+      numberOfChannels: clip.profile.numberOfChannels,
+      forceTranscode: true,
+    },
     trim: { start: clip.startSeconds, end: actualEnd },
     tags: {},
     showWarnings: false,
   });
   if (!conversion.isValid) {
     await input.dispose();
-    throw new Error("YouTube SABR audio track cannot be converted to WAV");
+    throw new Error("YouTube SABR audio track cannot be converted to " + clip.profile.container.toUpperCase());
   }
   try {
     await conversion.execute();
@@ -526,13 +523,15 @@ export async function nativeAudio(value, opts = {}) {
     videoId,
     title: String(window.title || ""),
     durationSeconds: Number(window.durationSeconds || 0),
+    purpose: clip.purpose,
     range: { startSeconds: clip.startSeconds, endSeconds: actualEnd },
+    output: audioOutputMetadata(clip.profile),
     source: "sabr-audio",
     itag: window.itag,
     mimeType: window.mimeType,
     segments: window.segments,
     sabr: window.sabr,
-    wav: new Uint8Array(target.buffer),
+    clip: new Uint8Array(target.buffer),
   };
 }
 

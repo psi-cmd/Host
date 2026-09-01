@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   parseVideoId,
-  normalizeAudioClipRange,
   normalizeTimes,
   sapisidhash,
   cookieValue,
@@ -10,6 +9,7 @@ import {
   youtubeCookieFromOptions,
   youtubeCredentialKey,
 } from "./runtime.mjs";
+import { normalizeAudioClipRange, resolveAudioProfile } from "../shared/audio-profile.mjs";
 
 test("parseVideoId accepts watch, short, and bare ids", () => {
   assert.equal(parseVideoId("dQw4w9WgXcQ"), "dQw4w9WgXcQ");
@@ -25,11 +25,22 @@ test("normalizeTimes sorts, uniques, and caps", () => {
   assert.throws(() => normalizeTimes([0, 1, 2, 3, 4, 5, 6, 7, 8]), /At most 8/);
 });
 
-test("normalizeAudioClipRange defaults to 15 seconds and caps calls at 60 seconds", () => {
-  assert.deepEqual(normalizeAudioClipRange({ startSeconds: 12 }), { startSeconds: 12, endSeconds: 27 });
-  assert.deepEqual(normalizeAudioClipRange({ startSeconds: 10, endSeconds: 70 }), { startSeconds: 10, endSeconds: 70 });
+test("audio profiles separate speech and music fidelity and range policy", () => {
+  assert.equal(resolveAudioProfile({}).purpose, "speech");
+  assert.deepEqual(normalizeAudioClipRange({ startSeconds: 12 }).startSeconds, 12);
+  assert.equal(normalizeAudioClipRange({ startSeconds: 12 }).endSeconds, 27);
+  assert.equal(normalizeAudioClipRange({ purpose: "speech", startSeconds: 10, endSeconds: 70 }).endSeconds, 70);
   assert.throws(() => normalizeAudioClipRange({ startSeconds: -1, endSeconds: 1 }), /non-negative/);
-  assert.throws(() => normalizeAudioClipRange({ startSeconds: 10, endSeconds: 70.1 }), /limited to 60 seconds/);
+  assert.throws(() => normalizeAudioClipRange({ purpose: "speech", startSeconds: 10, endSeconds: 70.1 }), /speech audio clips are limited to 60 seconds/);
+  const music = normalizeAudioClipRange({ purpose: "music", startSeconds: 12 });
+  assert.equal(music.endSeconds, 42);
+  assert.equal(music.profile.container, "flac");
+  assert.equal(music.profile.sampleRate, 48000);
+  assert.equal(music.profile.numberOfChannels, 2);
+  assert.equal(music.profile.bitsPerSample, 16);
+  assert.equal(normalizeAudioClipRange({ purpose: "music", startSeconds: 10, endSeconds: 190 }).endSeconds, 190);
+  assert.throws(() => normalizeAudioClipRange({ purpose: "music", startSeconds: 10, endSeconds: 190.1 }), /music audio clips are limited to 180 seconds/);
+  assert.throws(() => resolveAudioProfile({ purpose: "analysis" }), /speech.*music/);
 });
 
 test("sapisidhash and cookieValue", () => {

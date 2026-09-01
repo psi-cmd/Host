@@ -814,7 +814,7 @@ export async function fetchSabrAudioWindow(videoId, startSeconds, endSeconds, op
   const trace = [];
   try {
     while (cursor < end - 0.001) {
-      if (++requests > 40) throw new Error("SABR audio window exceeded segment request guard.");
+      if (++requests > 128) throw new Error("SABR audio window exceeded segment request guard.");
       const result = await requestAudioSegment(session, videoFormat, audioFormat, cursor, { init: false });
       trace.push(...result.trace);
       const media = [...result.trace]
