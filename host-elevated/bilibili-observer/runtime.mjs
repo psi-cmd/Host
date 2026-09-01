@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -26,7 +25,6 @@ let loadedSecrets = Object.freeze({});
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
-let FRAME_DIR = "";
 const MAX_AUDIO_CLIP_SECONDS = 60;
 const MIXIN_KEY_ENC_TAB = [
   46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41,
@@ -300,34 +298,6 @@ async function range(url, a, b, referer, counter) {
   return x;
 }
 
-async function cleanOld() {
-  await mkdir(FRAME_DIR, { recursive: true });
-  const now = Date.now();
-  for (const n of await readdir(FRAME_DIR)) {
-    const p = path.join(FRAME_DIR, n);
-    try {
-      const s = await stat(p);
-      if (now - s.mtimeMs > 3600000) await unlink(p);
-    } catch {}
-  }
-}
-
-function isFramePath(file) {
-  const resolved = path.resolve(String(file || ""));
-  const root = path.resolve(FRAME_DIR);
-  return resolved === root || resolved.startsWith(root + path.sep);
-}
-
-async function cleanupPaths(paths) {
-  for (const p of paths || []) {
-    if (typeof p === "string" && isFramePath(p)) {
-      try {
-        await unlink(p);
-      } catch {}
-    }
-  }
-}
-
 async function metadata(raw, opts) {
   const { p, d, pg, referer } = await baseMeta(raw, opts);
   let tags = [];
@@ -450,7 +420,6 @@ async function grabFrames(raw, times, opts) {
   const entries = parseSidx(idx, pi[0]);
   if (!entries.length) throw new Error("DASH sidx contained no media references");
   const initInput = new Input({ formats: ALL_FORMATS, source: new BufferSource(init) });
-  await cleanOld();
   const quality = Math.max(1, Math.min(Number(opts.quality || 85), 100));
   const out = [];
   try {
@@ -480,14 +449,13 @@ async function grabFrames(raw, times, opts) {
       const n = sample.allocationSize({ format: "RGBA" });
       const rgba = new Uint8Array(n);
       await sample.copyTo(rgba, { format: "RGBA" });
-      const file = path.join(FRAME_DIR, Date.now() + "-" + process.pid + "-" + k + ".jpg");
-      await sharp(rgba, { raw: { width: w, height: h, channels: 4 } }).jpeg({ quality }).toFile(file);
+      const jpeg = await sharp(rgba, { raw: { width: w, height: h, channels: 4 } }).jpeg({ quality }).toBuffer();
       out.push({
         requested: t,
         actual: sample.timestamp,
         width: w,
         height: h,
-        path: file,
+        jpeg: "data:image/jpeg;base64," + jpeg.toString("base64"),
         segment: { index: seg.i, start: seg.t0, end: seg.t1, bytes: media.length },
       });
       sample.close();
@@ -775,7 +743,6 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
   if (!rawCacheDir) throw new Error("bilibili-observer cacheDir missing");
   if (!workerUrl) throw new Error("bilibili-observer workerUrl missing");
   const runtimeCacheDir = path.resolve(rawCacheDir);
-  FRAME_DIR = path.join(runtimeCacheDir, "frames");
   let queue = Promise.resolve();
   const serial = (fn) => {
     const p = queue.then(fn, fn);
@@ -894,30 +861,8 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
         if (fallback !== "auto" && fallback !== "whisper") throw new Error("fallback must be auto, whisper, or none");
         return publicTranscriptState(await startWhisperFallback(value, opts), opts);
       }),
-    frames: (video, times, opts = {}) =>
-      serial(async () => {
-        const value = await grabFrames(video, times, opts);
-        const paths = [];
-        try {
-          for (const f of value.frames || []) {
-            if (!f.path) throw new Error("frame grab returned no image path");
-            paths.push(f.path);
-            f.image = await host.observe.image(f.path);
-            delete f.path;
-          }
-          return value;
-        } finally {
-          if (paths.length) await cleanupPaths(paths);
-        }
-      }),
-    audio: (video, opts = {}) =>
-      serial(async () => {
-        const value = await grabAudio(video, opts);
-        const wav = value.wav;
-        delete value.wav;
-        value.audio = await host.observe.audio(wav);
-        return value;
-      }),
+    frames: (video, times, opts = {}) => serial(() => grabFrames(video, times, opts)),
+    audio: (video, opts = {}) => serial(() => grabAudio(video, opts)),
     searchVideos: (query, opts = {}) => serial(() => searchVideos(query, opts)),
     userVideos: (user, opts = {}) => serial(() => userVideos(user, opts)),
     userCollections: (user, opts = {}) => serial(() => userCollections(user, opts)),

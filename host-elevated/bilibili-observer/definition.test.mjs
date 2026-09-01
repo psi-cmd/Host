@@ -25,11 +25,13 @@ test("bilibili observer tracked factory is thin and source-relative", () => {
 
 test("bilibili runtime uses injected cache and exposes one transcript body", () => {
   const runtime = fs.readFileSync(new URL("./runtime.mjs", import.meta.url), "utf8");
-  assert.match(runtime, /path\.join\(runtimeCacheDir, "frames"\)/);
   assert.match(runtime, /path\.join\(runtimeCacheDir, "asr-jobs", jobId \+ "\.json"\)/);
   assert.equal(runtime.includes(".cache\", \"host-elevated"), false);
   assert.match(runtime, /transcript: selected\.map/);
   assert.equal(runtime.includes("text: body.map"), false);
   assert.match(runtime, /publicState\.transcript = clipped\.transcript/);
-  assert.match(runtime, /host\.observe\.audio/);
+  assert.equal(runtime.includes("host.observe.image"), false);
+  assert.equal(runtime.includes("host.observe.audio"), false);
+  assert.match(runtime, /jpeg: \"data:image\/jpeg;base64,\"/);
+  assert.match(runtime, /wav: new Uint8Array\(target\.buffer\)/);
 });

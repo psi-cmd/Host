@@ -564,9 +564,6 @@ export function createYoutubeCapability(_opts = {}) {
     },
     audio: async (value, opts = {}) => {
       const result = await nativeAudio(value, { ...opts, youtubeCookie });
-      const wav = result.wav;
-      delete result.wav;
-      result.audio = await _opts.host.observe.audio(wav);
       lastSnapshot = {
         url: "https://www.youtube.com/watch?v=" + result.videoId,
         videoId: result.videoId,
