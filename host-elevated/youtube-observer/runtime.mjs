@@ -8,6 +8,7 @@ import { clipSegmentsToRange, normalizeTranscriptRange } from "../shared/transcr
 
 const PLAYER = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const MAX_FRAMES = 8;
+const MAX_AUDIO_CLIP_SECONDS = 60;
 const YOUTUBE_SABR_RUNTIME_VERSION = new URL(import.meta.url).searchParams.get("instance") || "standalone";
 const playerByVideo = new Map();
 
@@ -60,6 +61,15 @@ export function normalizeTimes(times) {
   if (!out.length) throw new Error("At least one non-negative timestamp is required.");
   if (out.length > MAX_FRAMES) throw new Error("At most " + MAX_FRAMES + " timestamps are supported per call.");
   return out;
+}
+
+export function normalizeAudioClipRange(opts = {}) {
+  const start = opts.startSeconds == null ? 0 : Number(opts.startSeconds);
+  const end = opts.endSeconds == null ? start + 15 : Number(opts.endSeconds);
+  if (!Number.isFinite(start) || start < 0) throw new Error("startSeconds must be a finite non-negative number");
+  if (!Number.isFinite(end) || end <= start) throw new Error("endSeconds must be a finite number greater than startSeconds");
+  if (end - start > MAX_AUDIO_CLIP_SECONDS) throw new Error("Audio clips are limited to " + MAX_AUDIO_CLIP_SECONDS + " seconds per call");
+  return { startSeconds: start, endSeconds: end };
 }
 
 export function sapisidhash(sapisid, origin = "https://www.youtube.com") {
@@ -473,6 +483,59 @@ export async function nativeFrames(value, times, opts = {}) {
   };
 }
 
+export async function nativeAudio(value, opts = {}) {
+  const videoId = parseVideoId(value);
+  const clip = normalizeAudioClipRange(opts);
+  await ensureMediabunny();
+  const { ALL_FORMATS, BufferSource, BufferTarget, Conversion, Input, Output, WavOutputFormat } = await import("mediabunny");
+  const { fetchSabrAudioWindow } = await import("./sabr.mjs?observer=" + YOUTUBE_SABR_RUNTIME_VERSION);
+  const credentialCookie = youtubeCookieFromOptions(opts);
+  const webPlayerFetcher = credentialCookie
+    ? (id) => innertubePlayer(id, WEB_CLIENT, webAuthHeaders(credentialCookie))
+    : undefined;
+  const window = await fetchSabrAudioWindow(videoId, clip.startSeconds, clip.endSeconds, {
+    youtubeCookie: credentialCookie,
+    webPlayerFetcher,
+    debug: !!opts.debug,
+  });
+  const actualEnd = Number(window.durationSeconds) > 0 ? Math.min(clip.endSeconds, Number(window.durationSeconds)) : clip.endSeconds;
+  const input = new Input({ source: new BufferSource(window.bytes), formats: ALL_FORMATS });
+  const target = new BufferTarget();
+  const output = new Output({ format: new WavOutputFormat(), target });
+  const conversion = await Conversion.init({
+    input,
+    output,
+    tracks: "primary",
+    audio: { codec: "pcm-s16", sampleRate: 32000, numberOfChannels: 1, forceTranscode: true },
+    trim: { start: clip.startSeconds, end: actualEnd },
+    tags: {},
+    showWarnings: false,
+  });
+  if (!conversion.isValid) {
+    await input.dispose();
+    throw new Error("YouTube SABR audio track cannot be converted to WAV");
+  }
+  try {
+    await conversion.execute();
+  } finally {
+    await input.dispose();
+  }
+  if (!target.buffer) throw new Error("YouTube audio conversion produced no output");
+  return {
+    status: "ok",
+    videoId,
+    title: String(window.title || ""),
+    durationSeconds: Number(window.durationSeconds || 0),
+    range: { startSeconds: clip.startSeconds, endSeconds: actualEnd },
+    source: "sabr-audio",
+    itag: window.itag,
+    mimeType: window.mimeType,
+    segments: window.segments,
+    sabr: window.sabr,
+    wav: new Uint8Array(target.buffer),
+  };
+}
+
 export function createYoutubeCapability(_opts = {}) {
   const secretCookie = String(_opts.secrets?.YOUTUBE_COOKIE || _opts.secrets?.YOUTUBE_COOKIES || "").trim();
   const youtubeCookie = youtubeCookieFromOptions({ secrets: _opts.secrets, youtubeCookie: _opts.youtubeCookie });
@@ -491,6 +554,19 @@ export function createYoutubeCapability(_opts = {}) {
     },
     frames: async (value, times, opts = {}) => {
       const result = await nativeFrames(value, times, { ...opts, youtubeCookie });
+      lastSnapshot = {
+        url: "https://www.youtube.com/watch?v=" + result.videoId,
+        videoId: result.videoId,
+        title: result.title,
+        durationSeconds: result.durationSeconds,
+      };
+      return result;
+    },
+    audio: async (value, opts = {}) => {
+      const result = await nativeAudio(value, { ...opts, youtubeCookie });
+      const wav = result.wav;
+      delete result.wav;
+      result.audio = await _opts.host.observe.audio(wav);
       lastSnapshot = {
         url: "https://www.youtube.com/watch?v=" + result.videoId,
         videoId: result.videoId,

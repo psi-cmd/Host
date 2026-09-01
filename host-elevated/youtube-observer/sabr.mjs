@@ -549,10 +549,10 @@ async function performLogicalRequest(session, { logicalUrl, headers = {}, segmen
   return performPhysicalRequest(session, transformed, segment, trace);
 }
 
-async function requestVideoSegment(session, videoFormat, audioFormat, targetSeconds, { init = false } = {}) {
+async function requestTrackSegment(session, activeFormat, videoFormat, audioFormat, targetSeconds, { init = false } = {}) {
   const transport = await ensureTransport(session);
   transport.player.setSelection(targetSeconds, videoFormat, audioFormat);
-  const formatKey = transport.FormatKeyUtils.fromFormat(videoFormat);
+  const formatKey = transport.FormatKeyUtils.fromFormat(activeFormat);
   if (!formatKey) throw new Error("Could not create googlevideo format key.");
   const trace = [];
   const segment = {
@@ -567,6 +567,14 @@ async function requestVideoSegment(session, videoFormat, audioFormat, targetSeco
   return { data: asUint8Array(response.data), trace };
 }
 
+async function requestVideoSegment(session, videoFormat, audioFormat, targetSeconds, { init = false } = {}) {
+  return requestTrackSegment(session, videoFormat, videoFormat, audioFormat, targetSeconds, { init });
+}
+
+async function requestAudioSegment(session, videoFormat, audioFormat, targetSeconds, { init = false } = {}) {
+  return requestTrackSegment(session, audioFormat, videoFormat, audioFormat, targetSeconds, { init });
+}
+
 function cacheKey(format) {
   return String(format?.itag || "") + ":" + String(format?.xtags || "");
 }
@@ -578,6 +586,17 @@ async function ensureInitSegment(session, videoFormat, audioFormat) {
   const started = Date.now();
   const result = await requestVideoSegment(session, videoFormat, audioFormat, 0, { init: true });
   if (!result.data?.byteLength) throw new Error("SABR init request returned no video initialization bytes.");
+  session.initCache.set(key, result.data);
+  return { bytes: result.data, ms: Date.now() - started, trace: result.trace, cacheHit: false };
+}
+
+async function ensureAudioInitSegment(session, videoFormat, audioFormat) {
+  const key = "audio:" + cacheKey(audioFormat);
+  const cached = session.initCache.get(key);
+  if (cached) return { bytes: cached, ms: 0, trace: [], cacheHit: true };
+  const started = Date.now();
+  const result = await requestAudioSegment(session, videoFormat, audioFormat, 0, { init: true });
+  if (!result.data?.byteLength) throw new Error("SABR init request returned no audio initialization bytes.");
   session.initCache.set(key, result.data);
   return { bytes: result.data, ms: Date.now() - started, trace: result.trace, cacheHit: false };
 }
@@ -739,6 +758,125 @@ export async function fetchSabrVideoGops(videoId, timesSec, opts = {}) {
     });
   }
   return gops;
+}
+
+export async function fetchSabrAudioWindow(videoId, startSeconds, endSeconds, opts = {}) {
+  const start = Math.max(0, Number(startSeconds) || 0);
+  const requestedEnd = Number(endSeconds);
+  if (!Number.isFinite(requestedEnd) || requestedEnd <= start) throw new Error("endSeconds must be greater than startSeconds.");
+  const callStarted = Date.now();
+  const hadSession = playbackByVideo.has(playbackKey(videoId, opts));
+  let session;
+  try {
+    session = await prepareSabrPlayback(videoId, opts);
+  } catch (error) {
+    rememberDiagnostic({
+      type: "sabr-audio-failure",
+      stage: "bootstrap",
+      videoId,
+      range: { startSeconds: start, endSeconds: requestedEnd },
+      wallMs: Date.now() - callStarted,
+      error: String(error?.message || error),
+    });
+    throw error;
+  }
+
+  const durationSeconds = Number(session.durationSeconds || 0);
+  if (durationSeconds > 0 && start >= durationSeconds) throw new Error("startSeconds exceeds video duration " + durationSeconds);
+  const end = durationSeconds > 0 ? Math.min(requestedEnd, durationSeconds) : requestedEnd;
+
+  const audioFormat = pickSabrAudioFormat(session.sabrFormats);
+  const videoFormat = pickSabrVideoFormat(session.sabrFormats, String(opts.videoQuality || "360p"), opts);
+  if (!audioFormat) throw new Error("No suitable SABR audio format found for session state.");
+  if (!videoFormat) throw new Error("No suitable SABR companion video format found for session state.");
+
+  let init;
+  try {
+    init = await ensureAudioInitSegment(session, videoFormat, audioFormat);
+  } catch (error) {
+    rememberDiagnostic({
+      type: "sabr-audio-failure",
+      stage: "init",
+      videoId,
+      range: { startSeconds: start, endSeconds: end },
+      wallMs: Date.now() - callStarted,
+      bootstrapMs: hadSession ? 0 : session.bootstrapMs,
+      error: String(error?.message || error),
+    });
+    throw error;
+  }
+
+  const mediaParts = [];
+  const segments = [];
+  const seen = new Set();
+  let cursor = start;
+  let requests = 0;
+  const trace = [];
+  try {
+    while (cursor < end - 0.001) {
+      if (++requests > 40) throw new Error("SABR audio window exceeded segment request guard.");
+      const result = await requestAudioSegment(session, videoFormat, audioFormat, cursor, { init: false });
+      trace.push(...result.trace);
+      const media = [...result.trace]
+        .reverse()
+        .map((row) => row.media)
+        .find((row) => row && !row.isInit && (!row.itag || Number(row.itag) === Number(audioFormat.itag)));
+      if (!result.data?.byteLength || !media?.durationMs) {
+        throw new Error("SABR request returned no complete target audio segment.");
+      }
+      const seq = Number(media.sequenceNumber || 0);
+      const key = `${media.itag || audioFormat.itag}:${seq}:${media.startMs}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        mediaParts.push(result.data);
+        segments.push({
+          itag: Number(audioFormat.itag),
+          startMs: Number(media.startMs || 0),
+          durationMs: Number(media.durationMs || 0),
+          sequenceNumber: seq,
+          bytes: result.data.byteLength,
+        });
+      }
+      const next = (Number(media.startMs || 0) + Number(media.durationMs || 0)) / 1000;
+      if (!(next > cursor + 0.001)) cursor += Math.max(0.25, Number(media.durationMs || 0) / 1000 || 0.5);
+      else cursor = next + 0.001;
+    }
+  } catch (error) {
+    rememberDiagnostic({
+      type: "sabr-audio-failure",
+      stage: "target",
+      videoId,
+      range: { startSeconds: start, endSeconds: end },
+      requests,
+      wallMs: Date.now() - callStarted,
+      bootstrapMs: hadSession ? 0 : session.bootstrapMs,
+      error: String(error?.message || error),
+    });
+    throw error;
+  }
+
+  if (!segments.length) throw new Error("SABR audio window produced no media segments.");
+  const first = segments[0];
+  const last = segments[segments.length - 1];
+  const summary = summarizeTrace(trace);
+  return {
+    bytes: concatBytes([init.bytes, ...mediaParts]),
+    itag: Number(audioFormat.itag),
+    mimeType: audioFormat.mimeType || "",
+    title: session.title,
+    durationSeconds,
+    startMs: first.startMs,
+    endMs: last.startMs + last.durationMs,
+    segments,
+    sabr: {
+      wallMs: Date.now() - callStarted,
+      bootstrapMs: hadSession ? 0 : session.bootstrapMs,
+      initCacheHit: init.cacheHit,
+      requests,
+      ...summary,
+      ...(opts.debug ? { trace } : {}),
+    },
+  };
 }
 
 export async function fetchSabrVideoWindow(videoId, opts = {}) {

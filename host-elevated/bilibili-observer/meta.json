@@ -1,6 +1,6 @@
 {
   "name": "bilibili-observer",
-  "summary": "Direct Bilibili content graph plus subtitle/Whisper fallback: discover videos, inspect comments, subtitles and sparse frames without navigating Bilibili pages.",
-  "usageLine": "load then searchVideos(query, opts) or transcript(video); repeat the same transcript call while a long Whisper fallback is processing.",
+  "summary": "Direct Bilibili content graph plus subtitle/Whisper fallback: discover videos, inspect comments, subtitles, sparse frames, and short audio clips without navigating Bilibili pages.",
+  "usageLine": "load then searchVideos(query, opts), transcript(video), frames(video,[t]), or audio(video,{startSeconds,endSeconds}); repeat the same transcript call while a long Whisper fallback is processing.",
   "requires": []
 }

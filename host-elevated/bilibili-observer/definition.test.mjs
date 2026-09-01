@@ -20,6 +20,7 @@ test("bilibili observer tracked factory is thin and source-relative", () => {
   assert.match(source, /new URL\("\.\/whisper_worker\.py", import\.meta\.url\)/);
   assert.match(doc, /secrets\.env/);
   assert.match(doc, /startSeconds\?,endSeconds\?/);
+  assert.match(doc, /audio\(video/);
 });
 
 test("bilibili runtime uses injected cache and exposes one transcript body", () => {
@@ -30,4 +31,5 @@ test("bilibili runtime uses injected cache and exposes one transcript body", () 
   assert.match(runtime, /transcript: selected\.map/);
   assert.equal(runtime.includes("text: body.map"), false);
   assert.match(runtime, /publicState\.transcript = clipped\.transcript/);
+  assert.match(runtime, /host\.observe\.audio/);
 });

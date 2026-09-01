@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   parseVideoId,
+  normalizeAudioClipRange,
   normalizeTimes,
   sapisidhash,
   cookieValue,
@@ -22,6 +23,13 @@ test("normalizeTimes sorts, uniques, and caps", () => {
   assert.deepEqual(normalizeTimes([3, 1, 1, 2]), [1, 2, 3]);
   assert.throws(() => normalizeTimes([]), /timestamp/);
   assert.throws(() => normalizeTimes([0, 1, 2, 3, 4, 5, 6, 7, 8]), /At most 8/);
+});
+
+test("normalizeAudioClipRange defaults to 15 seconds and caps calls at 60 seconds", () => {
+  assert.deepEqual(normalizeAudioClipRange({ startSeconds: 12 }), { startSeconds: 12, endSeconds: 27 });
+  assert.deepEqual(normalizeAudioClipRange({ startSeconds: 10, endSeconds: 70 }), { startSeconds: 10, endSeconds: 70 });
+  assert.throws(() => normalizeAudioClipRange({ startSeconds: -1, endSeconds: 1 }), /non-negative/);
+  assert.throws(() => normalizeAudioClipRange({ startSeconds: 10, endSeconds: 70.1 }), /limited to 60 seconds/);
 });
 
 test("sapisidhash and cookieValue", () => {

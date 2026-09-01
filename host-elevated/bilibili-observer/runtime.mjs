@@ -2,7 +2,19 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ALL_FORMATS, BufferSource, Input, LogLevel, Logging, VideoSampleSink } from "mediabunny";
+import {
+  ALL_FORMATS,
+  BufferSource,
+  BufferTarget,
+  Conversion,
+  Input,
+  LogLevel,
+  Logging,
+  Output,
+  UrlSource,
+  VideoSampleSink,
+  WavOutputFormat,
+} from "mediabunny";
 import { registerMediabunnyServer } from "@mediabunny/server";
 import sharp from "sharp";
 import { clipSegmentsToRange, clipTimestampedText, normalizeTranscriptRange } from "../shared/transcript-range.mjs";
@@ -15,6 +27,7 @@ let loadedSecrets = Object.freeze({});
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 let FRAME_DIR = "";
+const MAX_AUDIO_CLIP_SECONDS = 60;
 const MIXIN_KEY_ENC_TAB = [
   46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41,
   13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34,
@@ -133,6 +146,20 @@ function parseDuration(v) {
   const p = s.split(":").map(Number);
   if (p.some((x) => !Number.isFinite(x))) return undefined;
   return p.reduce((a, x) => a * 60 + x, 0);
+}
+
+function normalizeAudioClipRange(opts = {}, durationSeconds = Infinity) {
+  const start = opts.startSeconds == null ? 0 : Number(opts.startSeconds);
+  const end = opts.endSeconds == null ? start + 15 : Number(opts.endSeconds);
+  if (!Number.isFinite(start) || start < 0) throw new Error("startSeconds must be a finite non-negative number");
+  if (!Number.isFinite(end) || end <= start) throw new Error("endSeconds must be a finite number greater than startSeconds");
+  if (end - start > MAX_AUDIO_CLIP_SECONDS) throw new Error("Audio clips are limited to " + MAX_AUDIO_CLIP_SECONDS + " seconds per call");
+  const duration = Number(durationSeconds);
+  if (Number.isFinite(duration) && start >= duration) throw new Error("startSeconds exceeds video duration " + duration);
+  return {
+    startSeconds: start,
+    endSeconds: Number.isFinite(duration) ? Math.min(end, duration) : end,
+  };
 }
 function candidate(x, source) {
   const ownerObj = x.owner || {};
@@ -481,6 +508,66 @@ async function grabFrames(raw, times, opts) {
   };
 }
 
+async function grabAudio(raw, opts = {}) {
+  const { p, referer, d, pg } = await baseMeta(raw, opts);
+  const clip = normalizeAudioClipRange(opts, pg.duration);
+  const play = await getJson(
+    "https://api.bilibili.com/x/player/playurl?bvid=" +
+      encodeURIComponent(p.bvid) +
+      "&cid=" +
+      encodeURIComponent(pg.cid) +
+      "&qn=80&fnval=4048&fourk=1",
+    referer,
+    true,
+  );
+  if (play.code !== 0) throw new Error("playurl API " + play.code + ": " + play.message);
+  const tracks = (play.data && play.data.dash && play.data.dash.audio) || [];
+  const track = [...tracks].sort((a, b) => Number(b.bandwidth || 0) - Number(a.bandwidth || 0))[0];
+  if (!track) throw new Error("No DASH audio representation");
+  const mediaUrl = track.baseUrl || track.base_url;
+  if (!mediaUrl) throw new Error("DASH audio URL missing");
+
+  const source = new UrlSource(mediaUrl, {
+    requestInit: { headers: { "user-agent": UA, referer } },
+    maxCacheSize: 16 * 1024 * 1024,
+  });
+  const input = new Input({ source, formats: ALL_FORMATS });
+  const target = new BufferTarget();
+  const output = new Output({ format: new WavOutputFormat(), target });
+  const conversion = await Conversion.init({
+    input,
+    output,
+    tracks: "primary",
+    audio: { codec: "pcm-s16", sampleRate: 32000, numberOfChannels: 1, forceTranscode: true },
+    trim: { start: clip.startSeconds, end: clip.endSeconds },
+    tags: {},
+    showWarnings: false,
+  });
+  if (!conversion.isValid) {
+    await input.dispose();
+    throw new Error("Bilibili audio track cannot be converted to WAV");
+  }
+  try {
+    await conversion.execute();
+  } finally {
+    await input.dispose();
+  }
+  if (!target.buffer) throw new Error("Bilibili audio conversion produced no output");
+  return {
+    status: "ok",
+    bvid: d.bvid,
+    title: d.title,
+    part: p.part,
+    cid: pg.cid,
+    duration: pg.duration,
+    range: clip,
+    source: "dash-audio",
+    itag: Number(track.id || 0) || undefined,
+    mimeType: String(track.mimeType || track.mime_type || ""),
+    wav: new Uint8Array(target.buffer),
+  };
+}
+
 async function searchVideos(query, opts) {
   const q = String(query || "").trim();
   if (!q) throw new Error("searchVideos requires a non-empty query");
@@ -822,6 +909,14 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
         } finally {
           if (paths.length) await cleanupPaths(paths);
         }
+      }),
+    audio: (video, opts = {}) =>
+      serial(async () => {
+        const value = await grabAudio(video, opts);
+        const wav = value.wav;
+        delete value.wav;
+        value.audio = await host.observe.audio(wav);
+        return value;
       }),
     searchVideos: (query, opts = {}) => serial(() => searchVideos(query, opts)),
     userVideos: (user, opts = {}) => serial(() => userVideos(user, opts)),

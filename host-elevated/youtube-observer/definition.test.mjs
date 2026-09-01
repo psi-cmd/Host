@@ -8,16 +8,18 @@ import { importElevatedFactory } from "../../host/elevated.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (name) => fs.readFileSync(path.join(here, name), "utf8");
 
-test("youtube observer tracked definition exposes transcript and sparse frames", () => {
+test("youtube observer tracked definition exposes transcript, sparse frames, and audio clips", () => {
   const meta = JSON.parse(read("meta.json"));
   const doc = read("doc.md");
   const source = read("create.mjs");
   assert.equal(meta.name, "youtube-observer");
   assert.match(meta.usageLine, /frames\(url/);
   assert.match(meta.usageLine, /transcript\(url\)/);
+  assert.match(meta.usageLine, /audio\(url/);
   assert.match(meta.usageLine, /not Chrome/);
   assert.match(doc, /transcript\(urlOrVideoId/);
   assert.match(doc, /frames\(urlOrVideoId/);
+  assert.match(doc, /audio\(urlOrVideoId/);
   assert.match(doc, /does not attach Chrome DevTools/);
   assert.match(doc, /SabrStreamingAdapter/);
   assert.match(doc, /SabrUmpProcessor/);
@@ -49,5 +51,6 @@ test("youtube observer tracked factory imports as Host ESM", async () => {
   const cap = await factory({ host: {}, secrets: {}, cacheDir: path.join(here, ".test-cache") });
   assert.equal(typeof cap.transcript, "function");
   assert.equal(typeof cap.frames, "function");
+  assert.equal(typeof cap.audio, "function");
   assert.equal(typeof cap.closeTab, "function");
 });
