@@ -62,6 +62,11 @@ const idleInboxCallbacks = new Map();
 const idleInboxCallbackErrors = new Map();
 const activeFlowApplies = new Map();
 const consoleHandles = new WeakSet();
+const RAW_BANG_RUN = Symbol("host.raw-bang-run");
+
+const RAW_BANG_RUN_HINT =
+  "This shell parse failure may be genuine shell syntax, but an inline command passed through JavaScript can also be changed by string/template escaping. " +
+  "Inspect the exact command; if escaping is plausible, retry with a first-column raw bang run/console cell so the command reaches the shell literally.";
 
 export class HostEditError extends Error {
   constructor(message, sessionId = "") {
@@ -733,7 +738,21 @@ function normalizeTimeoutMs(timeoutMs) {
   return Math.min(Math.floor(value), WSL_MAX_COMMAND_TIMEOUT_MS);
 }
 
-function publicRunResult(result, env = {}) {
+function shellParseBangHint(result, { rawBang = false } = {}) {
+  if (rawBang || result?.timedOut || result?.exitCode === 0 || result?.exitCode == null) return null;
+  const text = `${result?.stderr ?? ""}\n${result?.stdout ?? ""}`;
+  if (
+    !/(?:unexpected EOF while looking for matching|unexpected end of file|syntax error near unexpected token|unmatched (?:quote|['"`])|ParserError|The string is missing the terminator|Unexpected token .* in expression or statement|IncompleteParseException)/i.test(
+      text,
+    )
+  ) {
+    return null;
+  }
+  return RAW_BANG_RUN_HINT;
+}
+
+function publicRunResult(result, env = {}, diagnostics = {}) {
+  const hint = shellParseBangHint(result, diagnostics);
   return {
     id: result.id,
     stdout: result.stdout ?? "",
@@ -744,6 +763,7 @@ function publicRunResult(result, env = {}) {
     stdoutTruncated: Boolean(result.stdoutTruncated),
     stderrTruncated: Boolean(result.stderrTruncated),
     ...(env.on ? { on: env.on, profile: env.profile || env.on, via: env.via } : {}),
+    ...(hint ? { hint } : {}),
   };
 }
 
@@ -963,7 +983,8 @@ function sessionHandle(session) {
       session.outputTruncated = false;
       return { text, truncated };
     },
-    run: async (line, opts = {}) => publicRunResult(await session.run(line, opts), session),
+    run: async (line, opts = {}) =>
+      publicRunResult(await session.run(line, opts), session, { rawBang: Boolean(opts?.[RAW_BANG_RUN]) }),
     close: async () => closeSessionById(session.id),
   };
   consoleHandles.add(handle);
@@ -1217,7 +1238,7 @@ function createNamespaceApi(flowId) {
   });
 }
 
-function runOneShot(line, opts = {}, dynamicProfiles = null) {
+function runOneShot(line, opts = {}, dynamicProfiles = null, diagnostics = {}) {
   const command = String(line ?? "");
   if (!command) throw new Error("host.run requires a non-empty line.");
   const profile = normalizeSpawnProfile(opts, dynamicProfiles);
@@ -1256,6 +1277,7 @@ function runOneShot(line, opts = {}, dynamicProfiles = null) {
             stderrTruncated: err.truncated,
           },
           profile,
+          diagnostics,
         ),
       );
     };
@@ -1538,13 +1560,14 @@ export function createHostApi(
         }
       },
     },
-    async run(profile, line) {
+    async run(profile, line, diagnostics = null) {
       try {
         const parsed = requireProfileLine(profile, line, "host.run");
         return await runOneShot(
           parsed.line,
           withWorkspaceCwd(flowId, parsed.profile),
           profileRegistryFor(flowId),
+          { rawBang: diagnostics === RAW_BANG_RUN },
         );
       } catch (error) {
         throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
@@ -1686,7 +1709,7 @@ function createBangDispatcher(host, cells, sessionId) {
   return Object.freeze({
     run(index) {
       const cell = requireCell(index, "run");
-      return host.run({ on: cell.profile }, cell.payload);
+      return host.run({ on: cell.profile }, cell.payload, RAW_BANG_RUN);
     },
     write(index) {
       const cell = requireCell(index, "write");
@@ -1708,7 +1731,7 @@ function createBangDispatcher(host, cells, sessionId) {
       if (handle == null) {
         throw new HostEditError(`bang console target ${cell.target} does not exist`, sessionId);
       }
-      return requireConsole(cell, handle).run(cell.payload);
+      return requireConsole(cell, handle).run(cell.payload, { [RAW_BANG_RUN]: true });
     },
   });
 }

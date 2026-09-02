@@ -355,6 +355,39 @@ return { bash, pwsh, locked, catalog: host.environments };
   }
 });
 
+test("run and console results suggest raw bang on shell parse failures, but raw bang itself does not", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows Bash fixture is available only on Windows");
+    return;
+  }
+  const broken = `printf "unterminated`;
+  try {
+    const shot = await runHostEdit(
+      `return await host.run({ on: "windows-bash" }, ${JSON.stringify(broken)});`,
+    );
+    assert.notEqual(shot.value.status, 0);
+    assert.match(shot.value.hint, /raw bang run\/console cell/);
+
+    const consoleResult = await runHostEdit(
+      `return await host.ns.console.run({ on: "windows-bash" }, ${JSON.stringify(broken)});`,
+    );
+    assert.notEqual(consoleResult.value.status, 0);
+    assert.match(consoleResult.value.hint, /raw bang run\/console cell/);
+
+    const bang = await runHostEdit(
+      ["! windows-bash run r", broken, "! <EOF>", "return r;"].join("\n"),
+    );
+    assert.notEqual(bang.value.status, 0);
+    assert.equal(bang.value.hint, undefined);
+
+    const ok = await runHostEdit(`return await host.run({ on: "windows-bash" }, "printf ok");`);
+    assert.equal(ok.value.status, 0);
+    assert.equal(ok.value.hint, undefined);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("apply sandbox provides apply-scoped setTimeout and clearTimeout", async () => {
   let flowId = "";
   try {

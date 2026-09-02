@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { resolveReadmeFirst } from "./mcp.mjs";
+import { bangHintForFailure, resolveReadmeFirst } from "./mcp.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
 
 function runInlineModule(source) {
@@ -69,6 +69,90 @@ test("id-less host_apply allocation does not create a README receipt", async () 
   } finally {
     await closeAllHostSessions("test done");
   }
+});
+
+test("bang hint is suggested only for escaping-like embedded shell failures", () => {
+  const badEmbeddedShell = `const r = await host.run({ on: "windows-bash" }, "python -c "print('x')"");`;
+  assert.match(
+    bangHintForFailure(badEmbeddedShell, new SyntaxError("missing ) after argument list")),
+    /raw bang cell/,
+  );
+
+  assert.equal(
+    bangHintForFailure("const answer = ;", new SyntaxError("Unexpected token ';'")),
+    null,
+  );
+
+  const alreadyBang = `! windows-bash run r\nprintf '%s\\n' "a'b"\n! <EOF>\nreturn r;`;
+  assert.equal(
+    bangHintForFailure(alreadyBang, Object.assign(new SyntaxError("bad bang header"), { name: "BangSyntaxError" })),
+    null,
+  );
+
+  const badConsole = `await host.ns.console.run({ on: "windows-bash" }, "printf "x\\n"");`;
+  assert.match(
+    bangHintForFailure(badConsole, new SyntaxError("missing ) after argument list")),
+    /run\|console/,
+  );
+
+  assert.equal(
+    bangHintForFailure(`await unrelated.run("x");`, new SyntaxError("Unexpected token ';'")),
+    null,
+  );
+});
+
+test("bang write hint is suggested for escaping-like inline file bodies", () => {
+  const badWrite = `await host.write("a.txt", "line "quoted"\\n");`;
+  assert.match(
+    bangHintForFailure(badWrite, new SyntaxError("missing ) after argument list")),
+    /raw bang write cell/,
+  );
+
+  assert.equal(
+    bangHintForFailure(`await host.write("a.txt", body);`, new Error("permission denied")),
+    null,
+  );
+
+  const mixed = `! windows-bash run r\nprintf ok\n! <EOF>\nawait host.write("a.txt", "bad "quote"");`;
+  assert.match(
+    bangHintForFailure(mixed, new SyntaxError("missing ) after argument list")),
+    /raw bang write cell/,
+  );
+});
+
+test("bang patch hint is suggested only when a V4A payload is lost to JavaScript escaping", () => {
+  const badEmbeddedPatch = `await host.patch(\`*** Begin Patch\n*** Update File: a.txt\n@@\n- before\n+ ${"${value}"}\n*** End Patch\`);`;
+  assert.match(
+    bangHintForFailure(badEmbeddedPatch, new SyntaxError("Invalid or unexpected token")),
+    /raw bang patch cell/,
+  );
+
+  assert.equal(
+    bangHintForFailure(
+      `await host.patch(patch);`,
+      new Error("V4A update failed: hunk context did not match"),
+    ),
+    null,
+  );
+
+  const inlineHunkMismatch = `await host.patch(\`*** Begin Patch\n*** Update File: a.txt\n@@\n-before\\path\n+after\\path\n*** End Patch\`);`;
+  assert.match(
+    bangHintForFailure(inlineHunkMismatch, new Error("V4A update failed: hunk context did not match")),
+    /may be genuine context drift/,
+  );
+  assert.match(
+    bangHintForFailure(inlineHunkMismatch, new Error("V4A update failed: hunk context did not match")),
+    /Inspect the exact patch payload/,
+  );
+
+  const alreadyBangPatch = `! windows-bash patch\n*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch\n! <EOF>`;
+  assert.equal(
+    bangHintForFailure(
+      alreadyBangPatch,
+      Object.assign(new SyntaxError("missing ! <EOF>"), { name: "BangSyntaxError" }),
+    ),
+    null,
+  );
 });
 
 test("stdio process guards keep Node alive after unhandledRejection", async () => {

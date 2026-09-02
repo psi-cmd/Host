@@ -25,6 +25,50 @@ const HOST_SKILL_PATH = fileURLToPath(new URL("../skills/host-console.md", impor
 const README_PINNED_HEADING = "## Pinned invariants";
 const readmeReceipts = new Map();
 
+const BANG_ESCAPING_HINT =
+  "This failure looks like JavaScript/string escaping around an embedded shell command. " +
+  "Prefer a first-column raw bang cell (`! <profile> run|console ...` ... `! <EOF>`) so the shell payload is not JavaScript-escaped.";
+
+const BANG_PATCH_ESCAPING_HINT =
+  "This failure looks like JavaScript/string escaping around an embedded V4A patch. " +
+  "Prefer a first-column raw bang patch cell (`! <profile> patch` ... `! <EOF>`) so the complete patch body is not JavaScript-escaped.";
+
+const BANG_PATCH_HUNK_HINT =
+  "This V4A hunk/context mismatch may be genuine context drift, but an inline patch embedded in JavaScript can also be changed by string/template escaping. " +
+  "Inspect the exact patch payload; if escaping is plausible, retry with a first-column raw bang patch cell (`! <profile> patch` ... `! <EOF>`) before treating it as a real hunk mismatch.";
+
+const BANG_WRITE_ESCAPING_HINT =
+  "This failure looks like JavaScript/string escaping around a path or inline file body passed to host.write. " +
+  "Prefer a first-column raw bang write cell (`! <profile> write <path>` ... `! <EOF>`) so the path and file body are not JavaScript-escaped.";
+
+export function bangHintForFailure(source, error) {
+  const edit = String(source ?? "");
+  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? "");
+  if (/^BangSyntaxError:/i.test(message)) return null;
+  const inlinePatch = /\bhost\.patch\s*\(/.test(edit) && /\*\*\*\s+Begin Patch|\*\*\*\s+(?:Add|Update|Delete) File:/m.test(edit);
+  if (
+    inlinePatch &&
+    /(?:hunk|context).*(?:mismatch|did not match|failed)|(?:mismatch|did not match).*(?:hunk|context)/i.test(message)
+  ) {
+    return BANG_PATCH_HUNK_HINT;
+  }
+  if (
+    !/(?:SyntaxError|Invalid or unexpected token|Unexpected (?:token|string|identifier|end of input)|missing \) after argument list|unterminated)/i.test(
+      message,
+    )
+  ) {
+    return null;
+  }
+  if (/\bhost\.patch\s*\(/.test(edit)) return BANG_PATCH_ESCAPING_HINT;
+  if (/\bhost\.write\s*\(/.test(edit)) return BANG_WRITE_ESCAPING_HINT;
+  if (
+    !/\bhost\.run\s*\(|\bhost\.open\s*\(|\bhost\.ns\.[A-Za-z_$][A-Za-z0-9_$]*\.run\s*\(/.test(edit)
+  ) {
+    return null;
+  }
+  return BANG_ESCAPING_HINT;
+}
+
 function extractPinnedInvariants(manualText) {
   const text = String(manualText ?? "");
   const start = text.indexOf(README_PINNED_HEADING);
@@ -96,6 +140,7 @@ export async function handleHostEvalTool({ code, timeout, id }) {
   } catch (error) {
     const sessionId = error?.sessionId || id || null;
     const mail = sessionId ? takeHostMail(sessionId) : [];
+    const hint = bangHintForFailure(code, error);
     const readme = readmeTelemetry(sessionId);
     void logHostApply({
       source: code,
@@ -116,6 +161,7 @@ export async function handleHostEvalTool({ code, timeout, id }) {
             {
               id: sessionId,
               error: error instanceof Error ? error.message : String(error),
+              ...(hint ? { hint } : {}),
               ...(mail.length ? { mail } : {}),
             },
             null,
