@@ -202,7 +202,81 @@ test("host.message can queue to a flow id with no current namespace", async () =
   }
 });
 
-test("host.inbox.afterIdle batches mail and never interrupts an active apply", async (t) => {
+test("host.inbox.wait resumes JavaScript on queued mail without consuming the mail", async () => {
+  try {
+    const target = await runHostEdit("return host.id;");
+    const sender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "already queued");`);
+    const delivered = await runHostEdit(`
+const wake = await host.inbox.wait({ timeoutMs: 200 });
+return { wake, continued: true };
+`, { id: target.id });
+    assert.equal(delivered.value.wake.reason, "message");
+    assert.equal(delivered.value.wake.waitedMs, 0);
+    assert.equal(delivered.value.continued, true);
+    assert.deepEqual(delivered.mail, [{ from: sender.id, text: "already queued" }]);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.inbox.wait pauses the apply execution deadline and resumes at the next JavaScript statement", async () => {
+  try {
+    const target = await runHostEdit("return host.id;");
+    const running = runHostEdit(`
+const startedAt = Date.now();
+await new Promise((resolve) => setTimeout(resolve, 20));
+const wake = await host.inbox.wait({ timeoutMs: 500 });
+await new Promise((resolve) => setTimeout(resolve, 20));
+return { wake, continued: true, elapsedMs: Date.now() - startedAt };
+`, { id: target.id, timeoutMs: 70 });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const sender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "deadline interrupt");`);
+    const delivered = await running;
+    assert.equal(delivered.value.wake.reason, "message");
+    assert.equal(delivered.value.continued, true);
+    assert.ok(delivered.value.elapsedMs >= 100);
+    assert.deepEqual(delivered.mail, [{ from: sender.id, text: "deadline interrupt" }]);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.inbox.wait does not reuse one pending message for a later wait in the same apply", async () => {
+  try {
+    const target = await runHostEdit("return host.id;");
+    const running = runHostEdit(`
+const first = await host.inbox.wait({ timeoutMs: 500 });
+const second = await host.inbox.wait({ timeoutMs: 60 });
+return { first, second };
+`, { id: target.id });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const sender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "one interrupt");`);
+    const delivered = await running;
+    assert.equal(delivered.value.first.reason, "message");
+    assert.equal(delivered.value.second.reason, "timeout");
+    assert.ok(delivered.value.second.waitedMs >= 40);
+    assert.deepEqual(delivered.mail, [{ from: sender.id, text: "one interrupt" }]);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("an unawaited host.inbox.wait is cancelled cleanly when its apply ends", async () => {
+  try {
+    const first = await runHostEdit(`
+host.inbox.wait({ timeoutMs: 500 });
+return "apply-ended";
+`);
+    assert.equal(first.value, "apply-ended");
+    const second = await runHostEdit(`return await host.inbox.wait({ timeoutMs: 30 });`, { id: first.id });
+    assert.equal(second.value.reason, "timeout");
+    assert.equal(second.mail, undefined);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.inbox.afterIdle wakes without consuming mail and does not duplicate mail already delivered by an active apply", async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows timing fixture uses windows-pwsh");
     return;
@@ -213,9 +287,8 @@ test("host.inbox.afterIdle batches mail and never interrupts an active apply", a
     const running = runHostEdit(
       `
 const receiverId = ${JSON.stringify(receiver.id)};
-host.inbox.afterIdle(async (inbox) => {
-  const first = inbox.messages[0];
-  host.message(receiverId, "wake:" + first.from + ":" + first.text);
+host.inbox.afterIdle(async (signal) => {
+  host.message(receiverId, "wake:" + signal.pending);
 });
 await host.run({ on: "windows-pwsh", timeoutMs: 2000 }, "Start-Sleep -Milliseconds 300");
 return "target-resting";
@@ -230,11 +303,21 @@ return "target-resting";
 
     const targetResult = await running;
     assert.equal(targetResult.value, "target-resting");
-    assert.equal(targetResult.mail, undefined);
+    assert.deepEqual(targetResult.mail, [{ from: sender.id, text: "child-finished" }]);
     await new Promise((resolve) => setTimeout(resolve, 20));
 
+    const noDuplicateWake = await runHostEdit("return true;", { id: receiver.id });
+    assert.equal(noDuplicateWake.mail, undefined);
+
+    const laterSender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "after-idle mail");`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
     const woke = await runHostEdit("return true;", { id: receiver.id });
-    assert.deepEqual(woke.mail, [{ from: target.id, text: "wake:" + sender.id + ":child-finished" }]);
+    assert.deepEqual(woke.mail, [{ from: target.id, text: "wake:1" }]);
+
+    const deliveredAfterWake = await runHostEdit("return true;", { id: target.id });
+    assert.deepEqual(deliveredAfterWake.mail, [{ from: laterSender.id, text: "after-idle mail" }]);
+    const consumed = await runHostEdit("return true;", { id: target.id });
+    assert.equal(consumed.mail, undefined);
   } finally {
     await closeAllHostSessions("test done");
   }

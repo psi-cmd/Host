@@ -52,15 +52,19 @@ export const DEFAULT_EDIT_TIMEOUT_MS = 25_000;
 export const MAX_EDIT_TIMEOUT_MS = 30_000;
 export const MAX_EDIT_CHARS = 100_000;
 export const MAX_PEER_MESSAGE_CHARS = 100_000;
+export const DEFAULT_INBOX_WAIT_TIMEOUT_MS = 600_000;
+export const MAX_INBOX_WAIT_TIMEOUT_MS = 0x7fffffff;
 
 const FLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PROFILE_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const sessions = new Map();
 const namespaces = new Map();
 const pendingMessages = new Map();
+const inboxWaiters = new Map();
 const idleInboxCallbacks = new Map();
 const idleInboxCallbackErrors = new Map();
 const activeFlowApplies = new Map();
+let nextPeerMessageSequence = 1;
 const consoleHandles = new WeakSet();
 const RAW_BANG_RUN = Symbol("host.raw-bang-run");
 
@@ -105,10 +109,6 @@ function normalizePeerMessage(message, sessionId = "") {
   return text;
 }
 
-function formatHostMailWithSender(mail) {
-  return (mail || []).map((item) => "From " + item.from + ":\n" + item.text).join("\n\n");
-}
-
 export function takeHostMail(flowId) {
   let targetFlowId = "";
   try {
@@ -123,9 +123,49 @@ export function takeHostMail(flowId) {
   return queue.map((item) => Object.freeze({ from: item.from, text: item.text }));
 }
 
-function inboxCallbackPayload(mail) {
-  const messages = mail.map((item) => Object.freeze({ from: item.from, text: item.text }));
-  return Object.freeze({ messages: Object.freeze(messages), text: formatHostMailWithSender(messages) });
+function newestPendingMessageSequence(flowId) {
+  const queue = pendingMessages.get(flowId);
+  return queue?.length ? queue[queue.length - 1].sequence : 0;
+}
+
+function normalizeInboxWaitTimeoutMs(options, flowId) {
+  if (options == null) return DEFAULT_INBOX_WAIT_TIMEOUT_MS;
+  if (typeof options !== "object" || Array.isArray(options)) {
+    throw new HostEditError("host.inbox.wait expects an optional { timeoutMs } object.", flowId);
+  }
+  const unknown = Object.keys(options).filter((key) => key !== "timeoutMs");
+  if (unknown.length) {
+    throw new HostEditError(`host.inbox.wait does not accept option(s): ${unknown.join(", ")}`, flowId);
+  }
+  if (options.timeoutMs == null) return DEFAULT_INBOX_WAIT_TIMEOUT_MS;
+  const value = Number(options.timeoutMs);
+  if (!Number.isFinite(value) || value <= 0 || value > MAX_INBOX_WAIT_TIMEOUT_MS) {
+    throw new HostEditError(
+      `host.inbox.wait timeoutMs must be from 1 through ${MAX_INBOX_WAIT_TIMEOUT_MS}.`,
+      flowId,
+    );
+  }
+  return Math.floor(value);
+}
+
+function dispatchInboxWaiterIfReady(flowId) {
+  const waiter = inboxWaiters.get(flowId);
+  if (!waiter) return false;
+  const sequence = newestPendingMessageSequence(flowId);
+  if (sequence <= waiter.afterSequence) return false;
+  inboxWaiters.delete(flowId);
+  clearTimeout(waiter.timer);
+  waiter.resolve(sequence);
+  return true;
+}
+
+function cancelInboxWaiter(flowId, reason = "Host inbox wait cancelled") {
+  const waiter = inboxWaiters.get(String(flowId));
+  if (!waiter) return false;
+  inboxWaiters.delete(String(flowId));
+  clearTimeout(waiter.timer);
+  waiter.cancel(reason);
+  return true;
 }
 
 function flowIsActive(flowId) {
@@ -138,9 +178,8 @@ function dispatchIdleInboxIfReady(flowId) {
   const queue = pendingMessages.get(flowId);
   if (typeof callback !== "function" || !queue?.length) return false;
   idleInboxCallbacks.delete(flowId);
-  const mail = takeHostMail(flowId);
   void Promise.resolve()
-    .then(() => callback(inboxCallbackPayload(mail)))
+    .then(() => callback(Object.freeze({ pending: queue.length })))
     .catch((error) => {
       idleInboxCallbackErrors.set(flowId, error instanceof Error ? error.message : String(error));
     });
@@ -152,8 +191,9 @@ function queueHostMessage(fromFlowId, targetId, message) {
   if (!targetFlowId) throw new HostEditError("host.message requires a target flow id.", fromFlowId);
   const text = normalizePeerMessage(message, fromFlowId);
   const queue = pendingMessages.get(targetFlowId) || [];
-  queue.push(Object.freeze({ from: String(fromFlowId), text }));
+  queue.push(Object.freeze({ sequence: nextPeerMessageSequence++, from: String(fromFlowId), text }));
   pendingMessages.set(targetFlowId, queue);
+  dispatchInboxWaiterIfReady(targetFlowId);
   dispatchIdleInboxIfReady(targetFlowId);
   return { from: String(fromFlowId), to: targetFlowId, queued: true };
 }
@@ -1217,6 +1257,7 @@ async function closeUnretainedExtras(extraIds, bag) {
 }
 
 async function clearNamespace(flowId) {
+  cancelInboxWaiter(String(flowId), "Host flow closed while waiting for inbox mail");
   const slot = namespaces.get(String(flowId));
   if (!slot) return { id: String(flowId), closed: true };
   const ids = collectRetainedSessionIds(slot.bag);
@@ -1748,6 +1789,47 @@ export function createHostApi(
       return queueHostMessage(flowId, targetId, message);
     },
     inbox: {
+      async wait(options = {}) {
+        if (!applyGate.active) throw new HostEditError("host.inbox.wait is only valid during this apply", flowId);
+        if (inboxWaiters.has(flowId)) {
+          throw new HostEditError("host.inbox.wait already has an active waiter for this flow.", flowId);
+        }
+        const timeoutMs = normalizeInboxWaitTimeoutMs(options, flowId);
+        const observedSequence = applyGate.inboxWaitSequence || 0;
+        const readySequence = newestPendingMessageSequence(flowId);
+        if (readySequence > observedSequence) {
+          applyGate.inboxWaitSequence = readySequence;
+          return { reason: "message", waitedMs: 0 };
+        }
+
+        const startedAt = Date.now();
+        applyGate.pauseDeadline?.();
+        try {
+          const outcome = await new Promise((resolve) => {
+            const waiter = {
+              afterSequence: observedSequence,
+              cancel(reason) {
+                resolve({ reason: "cancelled", sequence: observedSequence, cancelReason: reason });
+              },
+              resolve(sequence) {
+                resolve({ reason: "message", sequence });
+              },
+              timer: null,
+            };
+            waiter.timer = setTimeout(() => {
+              if (inboxWaiters.get(flowId) !== waiter) return;
+              inboxWaiters.delete(flowId);
+              resolve({ reason: "timeout", sequence: observedSequence });
+            }, timeoutMs);
+            inboxWaiters.set(flowId, waiter);
+            dispatchInboxWaiterIfReady(flowId);
+          });
+          if (outcome.reason === "message") applyGate.inboxWaitSequence = outcome.sequence;
+          return { reason: outcome.reason, waitedMs: Date.now() - startedAt };
+        } finally {
+          applyGate.resumeDeadline?.();
+        }
+      },
       afterIdle(callback) {
         if (!applyGate.active) throw new HostEditError("host.inbox.afterIdle is only valid during this apply", flowId);
         if (typeof callback !== "function") throw new HostEditError("host.inbox.afterIdle requires a callback function.", flowId);
@@ -1787,10 +1869,16 @@ function normalizeEditTimeoutMs(timeoutMs) {
 }
 
 export async function closeAllHostSessions(reason = "runtime shutdown") {
+  for (const flowId of [...inboxWaiters.keys()]) {
+    cancelInboxWaiter(flowId, `Host runtime closed while waiting for inbox mail: ${reason}`);
+  }
   const open = [...sessions.values()];
   sessions.clear();
   namespaces.clear();
   pendingMessages.clear();
+  idleInboxCallbacks.clear();
+  idleInboxCallbackErrors.clear();
+  activeFlowApplies.clear();
   await Promise.all(open.map((session) => session.close(reason).catch(() => {})));
   await closeAllHostCdpSessions();
   await closeAllHostBrowserSessions();
@@ -2112,6 +2200,7 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
   } catch (error) {
     failWithSession(sessionId, error);
   } finally {
+    cancelInboxWaiter(sessionId, "Host apply ended while inbox wait was still active");
     applyGate.active = false;
     const bag = namespaces.get(sessionId)?.bag;
     await closeUnretainedExtras(applyGate.extraIds, bag);
@@ -2119,9 +2208,9 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
     if (nextActive) activeFlowApplies.set(sessionId, nextActive);
     else activeFlowApplies.delete(sessionId);
     if (typeof applyGate.idleInboxCallback === "function") idleInboxCallbacks.set(sessionId, applyGate.idleInboxCallback);
-    dispatchIdleInboxIfReady(sessionId);
   }
   const mail = takeHostMail(sessionId);
+  dispatchIdleInboxIfReady(sessionId);
   const inboxError = idleInboxCallbackErrors.get(sessionId) || "";
   if (inboxError) idleInboxCallbackErrors.delete(sessionId);
   return wrapEditResult(sessionId, value, logs, applyGate.observations, mail, inboxError);
