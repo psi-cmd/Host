@@ -26,7 +26,7 @@ The sandbox is `{ host, console }`; there is no direct `fs` or `fetch`. `setTime
 - `host.ns.workspace` — alias of `host.workspace`.
 - `host.ns.mcp` — configured process-wide MCP clients.
 
-A console exposes readonly profile metadata, accumulated `output`, and `read() -> { text, truncated }`, which drains unread output. Runs on one console are queued. `close()` drops that console; `await host.close()` drops this flow's user namespace, workspace, retained handles, and local profiles.
+A console exposes readonly profile metadata, accumulated `output`, `lastResult`, and `read() -> { text, truncated }`, which drains unread output. `lastResult` preserves the most recent terminal run record even when its originating apply already timed out. Runs on one console are queued. `close()` drops that console; `await host.close()` drops this flow's user namespace, workspace, retained handles, and local profiles.
 
 ## Profiles and execution
 
@@ -42,7 +42,7 @@ Built-ins fix shell syntax, quoting, cwd conversion, and launcher. Do not pass `
 
 Register a temporary adapter with `host.profiles.register(name, adapter)`. `oneShot(command, context)` returns `[exe, ...args]` or `{ exe, args?, env?, cwd?, stdin? }`. A console adapter supplies `spawn()`, `frame(command, marker)`, optional `init(cwd)`, and optional `end(marker)`; `end` must match the completion record with numeric status in capture group 1. `host.profiles.protocols` provides reusable `bash`, `pwsh`, `node`, and `python` framing. SSH helpers are `host.profiles.helpers.ssh.bash(...)` / `.pwsh(...)`; targets may be SSH-config aliases or parameter objects with optional `port`, `identityFile`, `proxyJump`, `configFile`, `sshArgs`, and executable overrides.
 
-`host.run({ on, cwd?, timeoutMs?, maxOutputChars? }, line)` starts a fresh process each time; its `cd` does not affect later calls. Chain dependent commands in one payload, use a workspace, or keep a console. Independent runs may use `Promise.all`. One-shot output may be a tail; inspect `stdoutTruncated`, `stderrTruncated`, or `outputTruncated` and raise `maxOutputChars` when needed.
+`host.run({ on, cwd?, timeoutMs?, maxOutputChars? }, line)` starts a fresh process each time; its `cd` does not affect later calls. Chain dependent commands in one payload, use a workspace, or keep a console. Independent runs may use `Promise.all`. Run records contain `status` plus a serialized JavaScript `error`: normal process exits, including nonzero statuses, have `error: null`; timeouts have `error.name === "TimeoutError"` and `error.code === "ERR_HOST_COMMAND_TIMEOUT"`; spawn, stream, and capture failures retain their JavaScript error name and available system fields. One-shot output may be a tail; inspect `stdoutTruncated`, `stderrTruncated`, or `outputTruncated` and raise `maxOutputChars` when needed.
 
 `timeout` on `host_apply` is only the apply deadline and does not cancel an in-flight console command. If a child itself must stop by a deadline, use an OS-level timeout or leave work on a retained console and poll later. A lone `exit` closes a persistent console; use a child such as `bash -c "exit 7"` when only its status matters.
 

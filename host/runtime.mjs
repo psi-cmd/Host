@@ -732,6 +732,71 @@ function truncateText(value, maxChars = WSL_MAX_OUTPUT_CHARS) {
   return { text: text.slice(Math.max(0, text.length - maxChars)), truncated: true };
 }
 
+function normalizeOutputChars(maxChars) {
+  const value = Number(maxChars ?? WSL_MAX_OUTPUT_CHARS);
+  if (!Number.isFinite(value) || value <= 0) return WSL_MAX_OUTPUT_CHARS;
+  return Math.max(1, Math.floor(value));
+}
+
+function createTailBuffer(maxChars = WSL_MAX_OUTPUT_CHARS) {
+  const limit = normalizeOutputChars(maxChars);
+  let text = "";
+  let truncated = false;
+  return {
+    get text() {
+      return text;
+    },
+    get truncated() {
+      return truncated;
+    },
+    append(value) {
+      const chunk = String(value ?? "");
+      if (!chunk) return;
+      if (chunk.length >= limit) {
+        truncated ||= text.length > 0 || chunk.length > limit;
+        text = chunk.slice(chunk.length - limit);
+        return;
+      }
+      const overflow = text.length + chunk.length - limit;
+      if (overflow > 0) {
+        text = text.slice(overflow);
+        truncated = true;
+      }
+      text += chunk;
+    },
+  };
+}
+
+function commandTimeoutError(timeoutMs) {
+  const error = new Error(`Command timed out after ${timeoutMs}ms`);
+  error.name = "TimeoutError";
+  error.code = "ERR_HOST_COMMAND_TIMEOUT";
+  error.timeoutMs = timeoutMs;
+  return error;
+}
+
+function consoleExitError(reason) {
+  const error = new Error(`Host console closed before the command completed: ${reason}`);
+  error.code = "ERR_HOST_CONSOLE_CLOSED";
+  return error;
+}
+
+function publicJsError(value) {
+  if (value == null) return null;
+  const source = value && (typeof value === "object" || typeof value === "function") ? value : new Error(String(value));
+  const error = {
+    name: String(source.name || "Error"),
+    message: String(source.message ?? value),
+  };
+  for (const field of ["code", "errno", "syscall", "path", "address", "port", "timeoutMs"]) {
+    const item = source[field];
+    if (item == null || (typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean")) continue;
+    error[field] = item;
+  }
+  if (source.stack) error.stack = truncateText(String(source.stack), WSL_MAX_OUTPUT_CHARS).text;
+  return error;
+}
+
 function normalizeTimeoutMs(timeoutMs) {
   const value = Number(timeoutMs ?? WSL_COMMAND_TIMEOUT_MS);
   if (!Number.isFinite(value) || value <= 0) return WSL_COMMAND_TIMEOUT_MS;
@@ -739,7 +804,7 @@ function normalizeTimeoutMs(timeoutMs) {
 }
 
 function shellParseBangHint(result, { rawBang = false } = {}) {
-  if (rawBang || result?.timedOut || result?.exitCode === 0 || result?.exitCode == null) return null;
+  if (rawBang || result?.error || result?.exitCode === 0 || result?.exitCode == null) return null;
   const text = `${result?.stderr ?? ""}\n${result?.stdout ?? ""}`;
   if (
     !/(?:unexpected EOF while looking for matching|unexpected end of file|syntax error near unexpected token|unmatched (?:quote|['"`])|ParserError|The string is missing the terminator|Unexpected token .* in expression or statement|IncompleteParseException)/i.test(
@@ -758,7 +823,7 @@ function publicRunResult(result, env = {}, diagnostics = {}) {
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
     status: result.exitCode,
-    timedOut: Boolean(result.timedOut),
+    error: publicJsError(result.error),
     durationMs: result.durationMs,
     stdoutTruncated: Boolean(result.stdoutTruncated),
     stderrTruncated: Boolean(result.stderrTruncated),
@@ -787,14 +852,28 @@ class HostShellSession {
     this.queue = Promise.resolve();
     this.proc = this.strategy.spawnPersistent(runtimeProfile);
     this.currentRun = null;
+    this.lastResult = null;
     this.outputLog = "";
     this.outputTruncated = false;
 
     this.proc.stdout.setEncoding("utf8");
     this.proc.stderr.setEncoding("utf8");
-    this.proc.stdout.on("data", (chunk) => this.handleStdout(chunk));
-    this.proc.stderr.on("data", (chunk) => this.handleStderr(chunk));
-    this.proc.on("error", (error) => this.handleExit(`spawn error: ${error.message}`));
+    this.proc.stdout.on("data", (chunk) => {
+      try {
+        this.handleStdout(chunk);
+      } catch (error) {
+        this.handleCallbackError(error);
+      }
+    });
+    this.proc.stderr.on("data", (chunk) => {
+      try {
+        this.handleStderr(chunk);
+      } catch (error) {
+        this.handleCallbackError(error);
+      }
+    });
+    this.proc.stdin.on("error", (error) => this.handleCallbackError(error));
+    this.proc.on("error", (error) => this.handleExit(`spawn error: ${error.message}`, error));
     this.proc.on("exit", (code, signal) =>
       this.handleExit(`exit code=${code ?? ""} signal=${signal ?? ""}`.trim()),
     );
@@ -802,7 +881,7 @@ class HostShellSession {
     const initCommand = this.strategy.buildInitCwdCommand(cwd, runtimeProfile);
     this.ready = initCommand
       ? this.run(initCommand, { timeoutMs: 10_000, maxOutputChars: 2000 })
-      : Promise.resolve({ id: this.id, stdout: "", stderr: "", exitCode: 0, timedOut: false, durationMs: 0 });
+      : Promise.resolve({ id: this.id, stdout: "", stderr: "", exitCode: 0, error: null, durationMs: 0 });
   }
 
   appendOutput(text) {
@@ -820,7 +899,7 @@ class HostShellSession {
       this.appendOutput(chunk);
       return;
     }
-    this.currentRun.stdout += chunk;
+    this.currentRun.stdout.append(chunk);
     this.tryCompleteCurrentRun();
   }
 
@@ -829,23 +908,74 @@ class HostShellSession {
       this.appendOutput(chunk);
       return;
     }
-    this.currentRun.stderr += chunk;
+    this.currentRun.stderr.append(chunk);
   }
 
-  handleExit(reason) {
+  finishRun(run, result) {
+    if (run.settled) return;
+    run.settled = true;
+    if (this.currentRun === run) this.currentRun = null;
+    clearTimeout(run.timer);
+    const maxOutputChars = run.maxOutputChars;
+    const stdout = truncateText(result.stdout, maxOutputChars);
+    const stderr = truncateText(result.stderr, maxOutputChars);
+    const finalResult = {
+      ...result,
+      error: result.error ?? null,
+      stdout: stdout.text,
+      stderr: stderr.text,
+      stdoutTruncated: Boolean(result.stdoutTruncated || stdout.truncated),
+      stderrTruncated: Boolean(result.stderrTruncated || stderr.truncated),
+    };
+    this.lastResult = finalResult;
+    this.appendOutput(finalResult.stdout);
+    this.appendOutput(finalResult.stderr);
+    run.resolve(finalResult);
+  }
+
+  handleCallbackError(error) {
+    if (this.closed && !this.currentRun) return;
+    const run = this.currentRun;
+    if (run) {
+      this.finishRun(run, {
+        id: this.id,
+        stdout: run.stdout.text,
+        stderr: run.stderr.text,
+        exitCode: null,
+        error,
+        durationMs: Date.now() - run.startedAt,
+        stdoutTruncated: run.stdout.truncated,
+        stderrTruncated: run.stderr.truncated,
+      });
+    } else {
+      this.lastResult = {
+        id: this.id,
+        stdout: "",
+        stderr: "",
+        exitCode: null,
+        error,
+        durationMs: 0,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      };
+    }
+    void this.close(`console callback failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  handleExit(reason, error = null) {
     this.closed = true;
     this.closeReason ||= reason;
     if (this.currentRun) {
       const run = this.currentRun;
-      this.currentRun = null;
-      clearTimeout(run.timer);
-      run.resolve({
+      this.finishRun(run, {
         id: this.id,
-        stdout: run.stdout,
-        stderr: run.stderr,
+        stdout: run.stdout.text,
+        stderr: run.stderr.text,
         exitCode: null,
-        timedOut: false,
+        error: error || consoleExitError(reason),
         durationMs: Date.now() - run.startedAt,
+        stdoutTruncated: run.stdout.truncated,
+        stderrTruncated: run.stderr.truncated,
       });
     }
   }
@@ -853,24 +983,22 @@ class HostShellSession {
   tryCompleteCurrentRun() {
     const run = this.currentRun;
     if (!run) return;
-    const match = run.stdout.match(run.endRegex);
+    const match = run.stdout.text.match(run.endRegex);
     if (!match) return;
 
-    this.currentRun = null;
-    clearTimeout(run.timer);
-    const stdout = run.stdout.slice(0, match.index).replace(/\r\n/g, "\n");
-    const stderr = run.stderr.replace(/\r\n/g, "\n");
+    const stdout = run.stdout.text.slice(0, match.index).replace(/\r\n/g, "\n");
+    const stderr = run.stderr.text.replace(/\r\n/g, "\n");
     const exitCode = Number(match[1]);
     this.lastUsedAt = new Date();
-    this.appendOutput(stdout);
-    this.appendOutput(stderr);
-    run.resolve({
+    this.finishRun(run, {
       id: this.id,
       stdout,
       stderr,
       exitCode: Number.isFinite(exitCode) ? exitCode : null,
-      timedOut: false,
+      error: null,
       durationMs: Date.now() - run.startedAt,
+      stdoutTruncated: run.stdout.truncated,
+      stderrTruncated: run.stderr.truncated,
     });
   }
 
@@ -893,44 +1021,40 @@ class HostShellSession {
     const marker = `__MCP_HOST_END_${crypto.randomUUID().replaceAll("-", "")}__`;
     const startedAt = Date.now();
     const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
+    const outputLimit = normalizeOutputChars(maxOutputChars);
     const script = this.strategy.buildRunScript(command, marker, this.runtimeProfile);
 
     return new Promise((resolve) => {
-      const finish = (result) => {
-        const stdout = truncateText(result.stdout, maxOutputChars);
-        const stderr = truncateText(result.stderr, maxOutputChars);
-        resolve({
-          ...result,
-          stdout: stdout.text,
-          stderr: stderr.text,
-          stdoutTruncated: stdout.truncated,
-          stderrTruncated: stderr.truncated,
-        });
-      };
-
       const run = {
-        stdout: "",
-        stderr: "",
+        stdout: createTailBuffer(Math.max(outputLimit, 512)),
+        stderr: createTailBuffer(outputLimit),
         endRegex: this.strategy.endRegex(marker, this.runtimeProfile),
         startedAt,
-        resolve: finish,
+        maxOutputChars: outputLimit,
+        resolve,
+        settled: false,
         timer: setTimeout(() => {
           if (this.currentRun !== run) return;
-          this.currentRun = null;
-          void this.close(`line timed out after ${effectiveTimeoutMs}ms`);
-          finish({
+          this.finishRun(run, {
             id: this.id,
-            stdout: run.stdout,
-            stderr: run.stderr,
+            stdout: run.stdout.text,
+            stderr: run.stderr.text,
             exitCode: null,
-            timedOut: true,
+            error: commandTimeoutError(effectiveTimeoutMs),
             durationMs: Date.now() - startedAt,
+            stdoutTruncated: run.stdout.truncated,
+            stderrTruncated: run.stderr.truncated,
           });
+          void this.close(`line timed out after ${effectiveTimeoutMs}ms`);
         }, effectiveTimeoutMs),
       };
 
       this.currentRun = run;
-      this.proc.stdin.write(`${script}\n`);
+      try {
+        this.proc.stdin.write(`${script}\n`);
+      } catch (error) {
+        this.handleCallbackError(error);
+      }
     });
   }
 
@@ -956,6 +1080,7 @@ class HostShellSession {
       shell: this.shell,
       user: this.user,
       running: !this.closed,
+      busy: Boolean(this.currentRun),
       closeReason: this.closeReason,
     };
   }
@@ -975,6 +1100,9 @@ function sessionHandle(session) {
     },
     get outputTruncated() {
       return Boolean(session.outputTruncated);
+    },
+    get lastResult() {
+      return session.lastResult ? publicRunResult(session.lastResult, session) : null;
     },
     read() {
       const text = session.outputLog;
@@ -1162,6 +1290,10 @@ function namespaceConsoleHandle(flowId) {
     get outputTruncated() {
       return Boolean(ensureNamespace(flowId).consoleSession?.outputTruncated);
     },
+    get lastResult() {
+      const session = ensureNamespace(flowId).consoleSession;
+      return session?.lastResult ? publicRunResult(session.lastResult, session) : null;
+    },
     read() {
       const session = ensureNamespace(flowId).consoleSession;
       if (!session) return { text: "", truncated: false };
@@ -1245,55 +1377,94 @@ function runOneShot(line, opts = {}, dynamicProfiles = null, diagnostics = {}) {
   const strategy = runtimeStrategyFor(profile);
   const startedAt = Date.now();
   const effectiveTimeoutMs = normalizeTimeoutMs(opts.timeoutMs);
-  const proc = strategy.spawnOneShot(profile, strategy.wrapCommandWithCwd(command, profile.cwd));
-  proc.stdout.setEncoding("utf8");
-  proc.stderr.setEncoding("utf8");
-  let stdout = "";
-  let stderr = "";
-  proc.stdout.on("data", (chunk) => {
-    stdout += chunk;
-  });
-  proc.stderr.on("data", (chunk) => {
-    stderr += chunk;
-  });
+  const outputLimit = normalizeOutputChars(opts.maxOutputChars);
+  const stdout = createTailBuffer(outputLimit);
+  const stderr = createTailBuffer(outputLimit);
+  let proc;
+  try {
+    proc = strategy.spawnOneShot(profile, strategy.wrapCommandWithCwd(command, profile.cwd));
+    proc.stdout.setEncoding("utf8");
+    proc.stderr.setEncoding("utf8");
+  } catch (error) {
+    return Promise.resolve(
+      publicRunResult(
+        {
+          id: "run",
+          stdout: stdout.text,
+          stderr: stderr.text,
+          exitCode: null,
+          error,
+          durationMs: Date.now() - startedAt,
+          stdoutTruncated: stdout.truncated,
+          stderrTruncated: stderr.truncated,
+        },
+        profile,
+        diagnostics,
+      ),
+    );
+  }
 
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (exitCode, timedOut) => {
+    let timer;
+    const cleanup = () => {
+      clearTimeout(timer);
+      proc.stdout.off("data", onStdout);
+      proc.stderr.off("data", onStderr);
+    };
+    const finish = (exitCode, error = null) => {
       if (settled) return;
       settled = true;
-      const out = truncateText(stdout, opts.maxOutputChars);
-      const err = truncateText(stderr, opts.maxOutputChars);
+      cleanup();
       resolve(
         publicRunResult(
           {
             id: "run",
-            stdout: out.text,
-            stderr: err.text,
+            stdout: stdout.text,
+            stderr: stderr.text,
             exitCode,
-            timedOut,
+            error,
             durationMs: Date.now() - startedAt,
-            stdoutTruncated: out.truncated,
-            stderrTruncated: err.truncated,
+            stdoutTruncated: stdout.truncated,
+            stderrTruncated: stderr.truncated,
           },
           profile,
           diagnostics,
         ),
       );
     };
-    const timer = setTimeout(() => {
-      proc.kill();
-      finish(null, true);
-    }, effectiveTimeoutMs);
-    proc.on("error", (error) => {
-      clearTimeout(timer);
-      stderr += error.message;
-      finish(null, false);
-    });
-    proc.on("close", (code) => {
-      clearTimeout(timer);
-      finish(Number.isInteger(code) ? code : null, false);
-    });
+    const fail = (error) => {
+      if (settled) return;
+      try {
+        proc.kill();
+      } catch {
+        // Preserve the original execution error.
+      }
+      finish(null, error);
+    };
+    const onStdout = (chunk) => {
+      try {
+        stdout.append(chunk);
+      } catch (error) {
+        fail(error);
+      }
+    };
+    const onStderr = (chunk) => {
+      try {
+        stderr.append(chunk);
+      } catch (error) {
+        fail(error);
+      }
+    };
+    const onError = (error) => fail(error);
+    const onClose = (code) => finish(Number.isInteger(code) ? code : null);
+
+    proc.stdout.on("data", onStdout);
+    proc.stderr.on("data", onStderr);
+    proc.stdin?.once("error", onError);
+    proc.once("error", onError);
+    proc.once("close", onClose);
+    timer = setTimeout(() => fail(commandTimeoutError(effectiveTimeoutMs)), effectiveTimeoutMs);
   });
 }
 

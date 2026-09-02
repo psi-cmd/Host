@@ -325,6 +325,111 @@ return { moved: moved.stdout, stdout: here.stdout, status: here.status, on: here
   }
 });
 
+test("host.run returns bounded output and serialized JavaScript errors", async () => {
+  const nodeExe = process.execPath;
+  try {
+    const result = await runHostEdit(`
+host.profiles.register("node-test", {
+  oneShot(command) {
+    return { exe: ${JSON.stringify(nodeExe)}, args: ["-e", command] };
+  },
+});
+host.profiles.register("missing-bin", {
+  oneShot() {
+    return { exe: "__missing_host_runtime_executable__" };
+  },
+});
+const normal = await host.run({ on: "node-test" }, 'process.stdout.write("ok")');
+const large = await host.run(
+  { on: "node-test", maxOutputChars: 128 },
+  'process.stdout.write("x".repeat(200000))',
+);
+const timeout = await host.run(
+  { on: "node-test", timeoutMs: 20 },
+  'setTimeout(() => {}, 200)',
+);
+const spawnError = await host.run({ on: "missing-bin" }, "ignored");
+return { normal, large, timeout, spawnError };
+`);
+
+    assert.equal(result.value.normal.status, 0);
+    assert.equal(result.value.normal.error, null);
+    assert.equal(result.value.normal.timedOut, undefined);
+    assert.equal(result.value.large.stdout.length, 128);
+    assert.equal(result.value.large.stdoutTruncated, true);
+    assert.equal(result.value.large.error, null);
+    assert.equal(result.value.timeout.status, null);
+    assert.equal(result.value.timeout.error.name, "TimeoutError");
+    assert.equal(result.value.timeout.error.code, "ERR_HOST_COMMAND_TIMEOUT");
+    assert.equal(result.value.timeout.error.timeoutMs, 20);
+    assert.equal(result.value.timeout.timedOut, undefined);
+    assert.equal(result.value.spawnError.status, null);
+    assert.equal(result.value.spawnError.error.name, "Error");
+    assert.equal(result.value.spawnError.error.code, "ENOENT");
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("persistent console exposes its terminal result across applies", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("persistent PowerShell fixture uses pwsh.exe");
+    return;
+  }
+  let flowId = "";
+  try {
+    await assert.rejects(
+      async () => {
+        try {
+          await runHostEdit(
+            `await host.ns.console.run(
+              { on: "windows-pwsh", timeoutMs: 500 },
+              "Start-Sleep -Milliseconds 120; Write-Output delayed-result"
+            );`,
+            { timeoutMs: 20 },
+          );
+        } catch (error) {
+          flowId = error.sessionId;
+          throw error;
+        }
+      },
+      /deadline exceeded/,
+    );
+    assert.ok(flowId);
+    let observed = null;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      observed = await runHostEdit(
+        `return { lastResult: host.ns.console.lastResult, output: host.ns.console.output };`,
+        { id: flowId },
+      );
+      if (/delayed-result/.test(observed.value.lastResult?.stdout || "")) break;
+    }
+    assert.equal(observed.value.lastResult.status, 0);
+    assert.equal(observed.value.lastResult.error, null);
+    assert.equal(observed.value.lastResult.timedOut, undefined);
+    assert.match(observed.value.lastResult.stdout, /delayed-result/);
+    assert.match(observed.value.output, /delayed-result/);
+
+    const timeout = await runHostEdit(
+      `return await host.ns.console.run(
+        "Start-Sleep -Milliseconds 200",
+        { timeoutMs: 20 }
+      );`,
+      { id: flowId, timeoutMs: 1000 },
+    );
+    assert.equal(timeout.value.status, null);
+    assert.equal(timeout.value.error.name, "TimeoutError");
+    assert.equal(timeout.value.error.code, "ERR_HOST_COMMAND_TIMEOUT");
+    assert.equal(timeout.value.timedOut, undefined);
+
+    const terminal = await runHostEdit(`return host.ns.console.lastResult;`, { id: flowId });
+    assert.deepEqual(terminal.value.error, timeout.value.error);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("Windows Bash and PowerShell profiles execute their locked syntax", async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
