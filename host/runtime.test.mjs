@@ -12,6 +12,7 @@ import {
   HostEditError,
   hostEditToMcpResult,
   normalizeSpawnProfile,
+  readHostFlowApplyActivity,
   runHostEdit,
 } from "./runtime.mjs";
 
@@ -276,7 +277,47 @@ return "apply-ended";
   }
 });
 
-test("host.inbox.afterIdle wakes without consuming mail and does not duplicate mail already delivered by an active apply", async (t) => {
+test("runHostEdit records process-global flow apply activity", async () => {
+  try {
+    const first = await runHostEdit("return host.id;");
+    const firstActivity = readHostFlowApplyActivity(first.id);
+    assert.equal(firstActivity.active, 0);
+    assert.ok(firstActivity.lastApplyAt > 0);
+    assert.ok(firstActivity.sequence >= 1);
+
+    await runHostEdit("return true;", { id: first.id });
+    const secondActivity = readHostFlowApplyActivity(first.id);
+    assert.equal(secondActivity.active, 0);
+    assert.ok(secondActivity.lastApplyAt >= firstActivity.lastApplyAt);
+    assert.equal(secondActivity.sequence, firstActivity.sequence + 1);
+    assert.equal(secondActivity.mailClaimSequence, firstActivity.mailClaimSequence);
+    assert.equal(secondActivity.lastMailClaimAt, firstActivity.lastMailClaimAt);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("Host inbox exposes only the new post-apply mail hook, with no afterIdle compatibility alias", async () => {
+  const result = await runHostEdit(`return {
+    onMailAfterApply: typeof host.inbox.onMailAfterApply,
+    cancelOnMailAfterApply: typeof host.inbox.cancelOnMailAfterApply,
+    afterIdle: typeof host.inbox.afterIdle,
+  };`);
+  assert.deepEqual(result.value, {
+    onMailAfterApply: "function",
+    cancelOnMailAfterApply: "undefined",
+    afterIdle: "undefined",
+  });
+});
+
+test("host.inbox.onMailAfterApply(null) cancels the armed hook", async () => {
+  const target = await runHostEdit("return host.id;");
+  await runHostEdit(`host.inbox.onMailAfterApply(() => {}); return true;`, { id: target.id });
+  const cancelled = await runHostEdit(`return host.inbox.onMailAfterApply(null);`, { id: target.id });
+  assert.deepEqual(cancelled.value, { cancelled: true });
+});
+
+test("onMailAfterApply survives later apply activity but cancels with warning when that active apply claims mail", async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows timing fixture uses windows-pwsh");
     return;
@@ -284,38 +325,56 @@ test("host.inbox.afterIdle wakes without consuming mail and does not duplicate m
   try {
     const target = await runHostEdit("return host.id;");
     const receiver = await runHostEdit("return host.id;");
-    const running = runHostEdit(
-      `
+    await runHostEdit(`
 const receiverId = ${JSON.stringify(receiver.id)};
-host.inbox.afterIdle(async (signal) => {
-  host.message(receiverId, "wake:" + signal.pending);
-});
-await host.run({ on: "windows-pwsh", timeoutMs: 2000 }, "Start-Sleep -Milliseconds 300");
-return "target-resting";
-`,
+host.inbox.onMailAfterApply((signal) => host.message(receiverId, "stale-wake:" + signal.pending));
+return true;
+`, { id: target.id });
+
+    const continued = await runHostEdit("return 'continued work';", { id: target.id });
+    assert.equal(continued.logs, undefined);
+    const beforeClaim = readHostFlowApplyActivity(target.id);
+    const claiming = runHostEdit(
+      `await host.run({ on: "windows-pwsh", timeoutMs: 2000 }, "Start-Sleep -Milliseconds 250"); return "claiming";`,
       { id: target.id },
     );
     await new Promise((resolve) => setTimeout(resolve, 60));
-    const sender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "child-finished");`);
-
-    const beforeIdle = await runHostEdit("return true;", { id: receiver.id });
-    assert.equal(beforeIdle.mail, undefined);
-
-    const targetResult = await running;
-    assert.equal(targetResult.value, "target-resting");
-    assert.deepEqual(targetResult.mail, [{ from: sender.id, text: "child-finished" }]);
+    const sender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "mail while active");`);
+    const claimed = await claiming;
+    assert.equal(claimed.value, "claiming");
+    assert.deepEqual(claimed.mail, [{ from: sender.id, text: "mail while active" }]);
+    assert.deepEqual(claimed.logs, [
+      "WARNING: automatically cancelled host.inbox.onMailAfterApply because this host_apply claimed queued mail for the same flow.",
+    ]);
+    const afterClaim = readHostFlowApplyActivity(target.id);
+    assert.equal(afterClaim.mailClaimSequence, beforeClaim.mailClaimSequence + 1);
+    assert.ok(afterClaim.lastMailClaimAt >= beforeClaim.lastMailClaimAt);
     await new Promise((resolve) => setTimeout(resolve, 20));
+    const receiverResult = await runHostEdit("return true;", { id: receiver.id });
+    assert.equal(receiverResult.mail, undefined);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
 
-    const noDuplicateWake = await runHostEdit("return true;", { id: receiver.id });
-    assert.equal(noDuplicateWake.mail, undefined);
-
-    const laterSender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "after-idle mail");`);
+test("host.inbox.onMailAfterApply fires for mail that arrives after the arming apply ended and does not consume it", async () => {
+  try {
+    const target = await runHostEdit("return host.id;");
+    const receiver = await runHostEdit("return host.id;");
+    await runHostEdit(`
+const receiverId = ${JSON.stringify(receiver.id)};
+host.inbox.onMailAfterApply(async (signal) => {
+  host.message(receiverId, "wake:" + signal.pending);
+});
+return "armed";
+`, { id: target.id });
+    const sender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "post-apply mail");`);
     await new Promise((resolve) => setTimeout(resolve, 20));
     const woke = await runHostEdit("return true;", { id: receiver.id });
     assert.deepEqual(woke.mail, [{ from: target.id, text: "wake:1" }]);
-
     const deliveredAfterWake = await runHostEdit("return true;", { id: target.id });
-    assert.deepEqual(deliveredAfterWake.mail, [{ from: laterSender.id, text: "after-idle mail" }]);
+    assert.deepEqual(deliveredAfterWake.mail, [{ from: sender.id, text: "post-apply mail" }]);
+    assert.equal(deliveredAfterWake.logs, undefined, "a hook that already fired is not auto-cancelled at later mail consumption");
     const consumed = await runHostEdit("return true;", { id: target.id });
     assert.equal(consumed.mail, undefined);
   } finally {

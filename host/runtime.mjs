@@ -61,9 +61,20 @@ const sessions = new Map();
 const namespaces = new Map();
 const pendingMessages = new Map();
 const inboxWaiters = new Map();
-const idleInboxCallbacks = new Map();
-const idleInboxCallbackErrors = new Map();
+const inboxOnMailAfterApplyCallbacks = new Map();
+const inboxOnMailAfterApplyErrors = new Map();
 const activeFlowApplies = new Map();
+const FLOW_APPLY_ACTIVITY_SLOT = Symbol.for("host.flow-apply-activity.v1");
+let flowApplyActivity = globalThis[FLOW_APPLY_ACTIVITY_SLOT];
+if (!(flowApplyActivity instanceof Map)) {
+  flowApplyActivity = new Map();
+  Object.defineProperty(globalThis, FLOW_APPLY_ACTIVITY_SLOT, {
+    value: flowApplyActivity,
+    writable: false,
+    configurable: false,
+    enumerable: false,
+  });
+}
 let nextPeerMessageSequence = 1;
 const consoleHandles = new WeakSet();
 const RAW_BANG_RUN = Symbol("host.raw-bang-run");
@@ -120,6 +131,7 @@ export function takeHostMail(flowId) {
   const queue = pendingMessages.get(targetFlowId);
   if (!queue?.length) return [];
   pendingMessages.delete(targetFlowId);
+  markFlowMailClaimed(targetFlowId);
   return queue.map((item) => Object.freeze({ from: item.from, text: item.text }));
 }
 
@@ -172,16 +184,64 @@ function flowIsActive(flowId) {
   return (activeFlowApplies.get(flowId) || 0) > 0;
 }
 
-function dispatchIdleInboxIfReady(flowId) {
+function markFlowApplyStarted(flowId) {
+  const id = String(flowId);
+  const previous = flowApplyActivity.get(id) || { active: 0, lastApplyAt: 0, sequence: 0, lastMailClaimAt: 0, mailClaimSequence: 0 };
+  const next = Object.freeze({
+    active: Math.max(0, Number(previous.active) || 0) + 1,
+    lastApplyAt: Date.now(),
+    sequence: Math.max(0, Number(previous.sequence) || 0) + 1,
+    lastMailClaimAt: Math.max(0, Number(previous.lastMailClaimAt) || 0),
+    mailClaimSequence: Math.max(0, Number(previous.mailClaimSequence) || 0),
+  });
+  flowApplyActivity.set(id, next);
+  return next;
+}
+
+function markFlowApplyFinished(flowId) {
+  const id = String(flowId);
+  const previous = flowApplyActivity.get(id) || { active: 1, lastApplyAt: 0, sequence: 0, lastMailClaimAt: 0, mailClaimSequence: 0 };
+  const next = Object.freeze({
+    active: Math.max(0, (Number(previous.active) || 0) - 1),
+    lastApplyAt: Date.now(),
+    sequence: Math.max(0, Number(previous.sequence) || 0),
+    lastMailClaimAt: Math.max(0, Number(previous.lastMailClaimAt) || 0),
+    mailClaimSequence: Math.max(0, Number(previous.mailClaimSequence) || 0),
+  });
+  flowApplyActivity.set(id, next);
+  return next;
+}
+
+function markFlowMailClaimed(flowId) {
+  const id = String(flowId);
+  const previous = flowApplyActivity.get(id) || { active: 0, lastApplyAt: 0, sequence: 0, lastMailClaimAt: 0, mailClaimSequence: 0 };
+  const next = Object.freeze({
+    active: Math.max(0, Number(previous.active) || 0),
+    lastApplyAt: Math.max(0, Number(previous.lastApplyAt) || 0),
+    sequence: Math.max(0, Number(previous.sequence) || 0),
+    lastMailClaimAt: Date.now(),
+    mailClaimSequence: Math.max(0, Number(previous.mailClaimSequence) || 0) + 1,
+  });
+  flowApplyActivity.set(id, next);
+  return next;
+}
+
+export function readHostFlowApplyActivity(flowId) {
+  const current = flowApplyActivity.get(String(flowId));
+  if (!current) return Object.freeze({ active: 0, lastApplyAt: 0, sequence: 0, lastMailClaimAt: 0, mailClaimSequence: 0 });
+  return Object.freeze({ ...current });
+}
+
+function dispatchInboxOnMailAfterApplyIfReady(flowId) {
   if (flowIsActive(flowId)) return false;
-  const callback = idleInboxCallbacks.get(flowId);
+  const callback = inboxOnMailAfterApplyCallbacks.get(flowId);
   const queue = pendingMessages.get(flowId);
   if (typeof callback !== "function" || !queue?.length) return false;
-  idleInboxCallbacks.delete(flowId);
+  inboxOnMailAfterApplyCallbacks.delete(flowId);
   void Promise.resolve()
     .then(() => callback(Object.freeze({ pending: queue.length })))
     .catch((error) => {
-      idleInboxCallbackErrors.set(flowId, error instanceof Error ? error.message : String(error));
+      inboxOnMailAfterApplyErrors.set(flowId, error instanceof Error ? error.message : String(error));
     });
   return true;
 }
@@ -194,7 +254,7 @@ function queueHostMessage(fromFlowId, targetId, message) {
   queue.push(Object.freeze({ sequence: nextPeerMessageSequence++, from: String(fromFlowId), text }));
   pendingMessages.set(targetFlowId, queue);
   dispatchInboxWaiterIfReady(targetFlowId);
-  dispatchIdleInboxIfReady(targetFlowId);
+  dispatchInboxOnMailAfterApplyIfReady(targetFlowId);
   return { from: String(fromFlowId), to: targetFlowId, queued: true };
 }
 
@@ -1264,9 +1324,10 @@ async function clearNamespace(flowId) {
   if (slot.consoleSession?.id) ids.add(slot.consoleSession.id);
   else ids.add(namespaceConsoleId(flowId));
   namespaces.delete(String(flowId));
+  flowApplyActivity.delete(String(flowId));
   pendingMessages.delete(String(flowId));
-  idleInboxCallbacks.delete(String(flowId));
-  idleInboxCallbackErrors.delete(String(flowId));
+  inboxOnMailAfterApplyCallbacks.delete(String(flowId));
+  inboxOnMailAfterApplyErrors.delete(String(flowId));
   activeFlowApplies.delete(String(flowId));
   await Promise.all([...ids].map((id) => closeSessionById(id).catch(() => {})));
   return { id: String(flowId), closed: true };
@@ -1789,6 +1850,9 @@ export function createHostApi(
       return queueHostMessage(flowId, targetId, message);
     },
     inbox: {
+      pendingCount() {
+        return pendingMessages.get(flowId)?.length || 0;
+      },
       async wait(options = {}) {
         if (!applyGate.active) throw new HostEditError("host.inbox.wait is only valid during this apply", flowId);
         if (inboxWaiters.has(flowId)) {
@@ -1830,16 +1894,16 @@ export function createHostApi(
           applyGate.resumeDeadline?.();
         }
       },
-      afterIdle(callback) {
-        if (!applyGate.active) throw new HostEditError("host.inbox.afterIdle is only valid during this apply", flowId);
-        if (typeof callback !== "function") throw new HostEditError("host.inbox.afterIdle requires a callback function.", flowId);
-        applyGate.idleInboxCallback = callback;
-        return { armed: true, after: "idle" };
-      },
-      cancel() {
-        applyGate.idleInboxCallback = null;
-        const cancelled = idleInboxCallbacks.delete(flowId);
-        return { cancelled };
+      onMailAfterApply(callback) {
+        if (!applyGate.active) throw new HostEditError("host.inbox.onMailAfterApply is only valid during this apply", flowId);
+        if (callback === null) {
+          applyGate.onMailAfterApplyCallback = null;
+          const cancelled = inboxOnMailAfterApplyCallbacks.delete(flowId);
+          return { cancelled };
+        }
+        if (typeof callback !== "function") throw new HostEditError("host.inbox.onMailAfterApply requires a callback function or null to cancel.", flowId);
+        applyGate.onMailAfterApplyCallback = callback;
+        return { armed: true, after: "apply", event: "mail" };
       },
     },
     async close() {
@@ -1876,8 +1940,8 @@ export async function closeAllHostSessions(reason = "runtime shutdown") {
   sessions.clear();
   namespaces.clear();
   pendingMessages.clear();
-  idleInboxCallbacks.clear();
-  idleInboxCallbackErrors.clear();
+  inboxOnMailAfterApplyCallbacks.clear();
+  inboxOnMailAfterApplyErrors.clear();
   activeFlowApplies.clear();
   await Promise.all(open.map((session) => session.close(reason).catch(() => {})));
   await closeAllHostCdpSessions();
@@ -2174,10 +2238,11 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
   }
   const deadlineMs = normalizeEditTimeoutMs(timeoutMs);
   const logs = [];
-  const applyGate = { active: true, extraIds: new Set(), observations: [], deadlineMs, idleInboxCallback: undefined };
+  const applyGate = { active: true, extraIds: new Set(), observations: [], deadlineMs, onMailAfterApplyCallback: undefined };
   activeFlowApplies.set(sessionId, (activeFlowApplies.get(sessionId) || 0) + 1);
   const host = createHostApi(sessionId, applyGate);
   const bangDispatcher = createBangDispatcher(host, bang.cells, sessionId);
+  markFlowApplyStarted(sessionId);
   const consoleProxy = {
     log: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
     info: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
@@ -2207,11 +2272,17 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
     const nextActive = Math.max(0, (activeFlowApplies.get(sessionId) || 1) - 1);
     if (nextActive) activeFlowApplies.set(sessionId, nextActive);
     else activeFlowApplies.delete(sessionId);
-    if (typeof applyGate.idleInboxCallback === "function") idleInboxCallbacks.set(sessionId, applyGate.idleInboxCallback);
+    markFlowApplyFinished(sessionId);
+    if (typeof applyGate.onMailAfterApplyCallback === "function") {
+      inboxOnMailAfterApplyCallbacks.set(sessionId, applyGate.onMailAfterApplyCallback);
+    }
   }
   const mail = takeHostMail(sessionId);
-  dispatchIdleInboxIfReady(sessionId);
-  const inboxError = idleInboxCallbackErrors.get(sessionId) || "";
-  if (inboxError) idleInboxCallbackErrors.delete(sessionId);
+  if (mail.length && inboxOnMailAfterApplyCallbacks.delete(sessionId)) {
+    logs.push("WARNING: automatically cancelled host.inbox.onMailAfterApply because this host_apply claimed queued mail for the same flow.");
+  }
+  dispatchInboxOnMailAfterApplyIfReady(sessionId);
+  const inboxError = inboxOnMailAfterApplyErrors.get(sessionId) || "";
+  if (inboxError) inboxOnMailAfterApplyErrors.delete(sessionId);
   return wrapEditResult(sessionId, value, logs, applyGate.observations, mail, inboxError);
 }

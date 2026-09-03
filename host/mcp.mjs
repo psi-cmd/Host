@@ -216,7 +216,7 @@ export function createJsShellMcpServer() {
           .positive()
           .max(MAX_EDIT_TIMEOUT_MS)
           .optional()
-          .describe(`Execution timeout in milliseconds (default: 25000, max: ${MAX_EDIT_TIMEOUT_MS}); host.inbox.wait() pauses this execution budget while waiting for peer mail.`),
+          .describe(`Execution timeout in milliseconds (default: 25000, max: ${MAX_EDIT_TIMEOUT_MS}).`),
         id: z
           .string()
           .min(1)
