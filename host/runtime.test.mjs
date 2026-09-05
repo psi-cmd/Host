@@ -127,6 +127,36 @@ return { before, after: host.id, enumerable: Object.keys(host).includes("id") };
   }
 });
 
+test("host._allocateFlowId reserves an unused child flow until it is consumed or released", async () => {
+  try {
+    const owner = await runHostEdit(`
+const a = host._allocateFlowId();
+const b = host._allocateFlowId();
+return { a, b };
+`);
+    assert.match(owner.value.a, /^h[0-9a-f]{8}$/);
+    assert.match(owner.value.b, /^h[0-9a-f]{8}$/);
+    assert.notEqual(owner.value.a, owner.value.b);
+
+    const child = await runHostEdit("return host.id;", { id: owner.value.a });
+    assert.equal(child.id, owner.value.a);
+    assert.equal(child.value, owner.value.a);
+
+    const released = await runHostEdit(
+      `return host._releaseFlowId(${JSON.stringify(owner.value.b)});`,
+      { id: owner.id },
+    );
+    assert.deepEqual(released.value, { released: true, id: owner.value.b });
+    const releasedAgain = await runHostEdit(
+      `return host._releaseFlowId(${JSON.stringify(owner.value.b)});`,
+      { id: owner.id },
+    );
+    assert.deepEqual(releasedAgain.value, { released: false, id: owner.value.b });
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("host.message delivers free-form peer context once on the target flow", async () => {
   try {
     const target = await runHostEdit("return host.id;");

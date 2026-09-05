@@ -65,6 +65,7 @@ const inboxOnMailAfterApplyCallbacks = new Map();
 const inboxOnMailCallbacks = new Map();
 const inboxOnMailAfterApplyErrors = new Map();
 const activeFlowApplies = new Map();
+const reservedFlowIds = new Set();
 const FLOW_APPLY_ACTIVITY_SLOT = Symbol.for("host.flow-apply-activity.v1");
 let flowApplyActivity = globalThis[FLOW_APPLY_ACTIVITY_SLOT];
 if (!(flowApplyActivity instanceof Map)) {
@@ -104,8 +105,30 @@ export function normalizeFlowId(id) {
   return text;
 }
 
+function flowIdOccupied(flowId) {
+  const id = String(flowId || "");
+  return reservedFlowIds.has(id)
+    || namespaces.has(id)
+    || pendingMessages.has(id)
+    || inboxWaiters.has(id)
+    || inboxOnMailAfterApplyCallbacks.has(id)
+    || inboxOnMailCallbacks.has(id)
+    || activeFlowApplies.has(id)
+    || flowApplyActivity.has(id);
+}
+
 export function allocateFlowId() {
-  return `h${crypto.randomBytes(4).toString("hex")}`;
+  for (let attempt = 0; attempt < 128; attempt += 1) {
+    const candidate = `h${crypto.randomBytes(4).toString("hex")}`;
+    if (!flowIdOccupied(candidate)) return candidate;
+  }
+  throw new HostEditError("could not allocate an unused Host flow id");
+}
+
+function reserveFlowId() {
+  const id = allocateFlowId();
+  reservedFlowIds.add(id);
+  return id;
 }
 
 function allocateInternalSessionId() {
@@ -1916,6 +1939,16 @@ export function createHostApi(
     message(targetId, message) {
       return queueHostMessage(flowId, targetId, message);
     },
+    _allocateFlowId() {
+      if (!applyGate.active) throw new HostEditError("host._allocateFlowId is only valid during this apply", flowId);
+      return reserveFlowId();
+    },
+    _releaseFlowId(targetId) {
+      if (!applyGate.active) throw new HostEditError("host._releaseFlowId is only valid during this apply", flowId);
+      const targetFlowId = normalizeFlowId(targetId);
+      if (!targetFlowId) throw new HostEditError("host._releaseFlowId requires a flow id.", flowId);
+      return { released: reservedFlowIds.delete(targetFlowId), id: targetFlowId };
+    },
     inbox: {
       pendingCount(options = {}) {
         return pendingMailSummary(flowId, normalizeInboxSenderFilter(options, flowId)).pending;
@@ -2029,6 +2062,7 @@ export async function closeAllHostSessions(reason = "runtime shutdown") {
   inboxOnMailCallbacks.clear();
   inboxOnMailAfterApplyErrors.clear();
   activeFlowApplies.clear();
+  reservedFlowIds.clear();
   await Promise.all(open.map((session) => session.close(reason).catch(() => {})));
   await closeAllHostCdpSessions();
   await closeAllHostBrowserSessions();
@@ -2316,6 +2350,7 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
   }
 
   const sessionId = normalizeFlowId(id) || allocateFlowId();
+  reservedFlowIds.delete(sessionId);
   let bang;
   try {
     bang = transformBangCells(source);
