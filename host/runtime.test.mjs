@@ -297,17 +297,96 @@ test("runHostEdit records process-global flow apply activity", async () => {
   }
 });
 
-test("Host inbox exposes only the new post-apply mail hook, with no afterIdle compatibility alias", async () => {
+test("Host inbox exposes persistent mail plus canonical once naming with the old post-apply alias", async () => {
   const result = await runHostEdit(`return {
+    onMail: typeof host.inbox.onMail,
+    onMailAfterApplyOnce: typeof host.inbox.onMailAfterApplyOnce,
     onMailAfterApply: typeof host.inbox.onMailAfterApply,
     cancelOnMailAfterApply: typeof host.inbox.cancelOnMailAfterApply,
     afterIdle: typeof host.inbox.afterIdle,
   };`);
   assert.deepEqual(result.value, {
+    onMail: "function",
+    onMailAfterApplyOnce: "function",
     onMailAfterApply: "function",
     cancelOnMailAfterApply: "undefined",
     afterIdle: "undefined",
   });
+});
+
+test("host.inbox.pendingCount can filter queued mail by sender flow id", async () => {
+  try {
+    const target = await runHostEdit("return host.id;");
+    const senderA = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "from-a");`);
+    const senderB = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "from-b");`);
+    const result = await runHostEdit(`return {
+      all: host.inbox.pendingCount(),
+      a: host.inbox.pendingCount({ from: ${JSON.stringify(senderA.id)} }),
+      b: host.inbox.pendingCount({ from: [${JSON.stringify(senderB.id)}] }),
+    };`, { id: target.id });
+    assert.deepEqual(result.value, { all: 2, a: 1, b: 1 });
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.inbox.onMail persists across delivery and later mail claims", async () => {
+  try {
+    const target = await runHostEdit("return host.id;");
+    const receiver = await runHostEdit("return host.id;");
+    await runHostEdit(`
+const receiverId = ${JSON.stringify(receiver.id)};
+host.inbox.onMail((signal) => host.message(receiverId, "persistent:" + signal.pending + ":" + signal.senders.join(",")));
+return true;
+`, { id: target.id });
+
+    const firstSender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "first");`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const firstWake = await runHostEdit("return true;", { id: receiver.id });
+    assert.deepEqual(firstWake.mail, [{ from: target.id, text: `persistent:1:${firstSender.id}` }]);
+    const firstClaim = await runHostEdit("return true;", { id: target.id });
+    assert.deepEqual(firstClaim.mail, [{ from: firstSender.id, text: "first" }]);
+
+    const secondSender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "second");`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const secondWake = await runHostEdit("return true;", { id: receiver.id });
+    assert.deepEqual(secondWake.mail, [{ from: target.id, text: `persistent:1:${secondSender.id}` }]);
+    const secondClaim = await runHostEdit("return true;", { id: target.id });
+    assert.deepEqual(secondClaim.mail, [{ from: secondSender.id, text: "second" }]);
+
+    const cancelled = await runHostEdit("return host.inbox.onMail(null);", { id: target.id });
+    assert.deepEqual(cancelled.value, { cancelled: true });
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("host.inbox.onMail does not fire after an active apply naturally claims the arriving mail", async () => {
+  try {
+    const target = await runHostEdit("return host.id;");
+    const receiver = await runHostEdit("return host.id;");
+    await runHostEdit(`
+const receiverId = ${JSON.stringify(receiver.id)};
+host.inbox.onMail(() => host.message(receiverId, "unexpected-wake"));
+return true;
+`, { id: target.id });
+
+    const active = runHostEdit(`
+await host.inbox.wait({ timeoutMs: 500 });
+return "claimed-in-active-apply";
+`, { id: target.id });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const sender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "arrived-while-active");`);
+    const claimed = await active;
+    assert.equal(claimed.value, "claimed-in-active-apply");
+    assert.deepEqual(claimed.mail, [{ from: sender.id, text: "arrived-while-active" }]);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const receiverResult = await runHostEdit("return true;", { id: receiver.id });
+    assert.equal(receiverResult.mail, undefined);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
 });
 
 test("host.inbox.onMailAfterApply(null) cancels the armed hook", async () => {
