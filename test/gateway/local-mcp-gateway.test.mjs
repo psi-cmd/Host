@@ -586,6 +586,7 @@ test("gateway automatically respawns a stdio upstream after it exits", async () 
 
 test("js-shell stdio mount lists host_apply and remaps edit to code", async () => {
   const fixture = fileURLToPath(new URL("../../host/mcp.mjs", import.meta.url));
+  const mailTestDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-gateway-mail-"));
   const source = {
     id: "js-shell",
     title: "Host Console",
@@ -595,7 +596,10 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
       type: "stdio",
       command: process.execPath,
       args: [fixture],
-      env: {},
+      env: {
+        HOST_MAIL_STORE_FILE: path.join(mailTestDir, "mail.jsonl"),
+        HOST_APPLY_LOG_FILE: path.join(mailTestDir, "apply.jsonl"),
+      },
       cwd: "",
     },
     upstreamAuth: { type: "none" },
@@ -743,6 +747,7 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     await closeAllGatewaySessions();
     setLocalMcpSources([]);
     registerMountScopes([]);
+    fs.rmSync(mailTestDir, { recursive: true, force: true });
   }
 });
 
