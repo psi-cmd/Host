@@ -16,6 +16,27 @@ import {
   runHostEdit,
 } from "./runtime.mjs";
 
+let mailStoreTestDir = "";
+let previousMailStoreFile;
+let previousApplyLogFile;
+
+test.beforeEach(() => {
+  previousMailStoreFile = process.env.HOST_MAIL_STORE_FILE;
+  previousApplyLogFile = process.env.HOST_APPLY_LOG_FILE;
+  mailStoreTestDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-runtime-mail-"));
+  process.env.HOST_MAIL_STORE_FILE = path.join(mailStoreTestDir, "mail.jsonl");
+  process.env.HOST_APPLY_LOG_FILE = path.join(mailStoreTestDir, "apply.jsonl");
+});
+
+test.afterEach(() => {
+  if (mailStoreTestDir) fs.rmSync(mailStoreTestDir, { recursive: true, force: true });
+  mailStoreTestDir = "";
+  if (previousMailStoreFile === undefined) delete process.env.HOST_MAIL_STORE_FILE;
+  else process.env.HOST_MAIL_STORE_FILE = previousMailStoreFile;
+  if (previousApplyLogFile === undefined) delete process.env.HOST_APPLY_LOG_FILE;
+  else process.env.HOST_APPLY_LOG_FILE = previousApplyLogFile;
+});
+
 function firstWslOn() {
   return listHostEnvironments().find((item) => item.via === "wsl")?.on || "";
 }
@@ -329,6 +350,7 @@ test("runHostEdit records process-global flow apply activity", async () => {
 
 test("Host inbox exposes persistent mail plus canonical once naming with the old post-apply alias", async () => {
   const result = await runHostEdit(`return {
+    history: typeof host.inbox.history,
     onMail: typeof host.inbox.onMail,
     onMailAfterApplyOnce: typeof host.inbox.onMailAfterApplyOnce,
     onMailAfterApply: typeof host.inbox.onMailAfterApply,
@@ -336,12 +358,42 @@ test("Host inbox exposes persistent mail plus canonical once naming with the old
     afterIdle: typeof host.inbox.afterIdle,
   };`);
   assert.deepEqual(result.value, {
+    history: "function",
     onMail: "function",
     onMailAfterApplyOnce: "function",
     onMailAfterApply: "function",
     cancelOnMailAfterApply: "undefined",
     afterIdle: "undefined",
   });
+});
+
+test("host.inbox.history persists received mail, supports negative offsets, and filters by sender", async () => {
+  try {
+    const target = await runHostEdit("return host.id;");
+    const senderA = await runHostEdit(`host.message(${JSON.stringify(target.id)}, "a-1"); host.message(${JSON.stringify(target.id)}, "a-2"); return host.id;`);
+    const senderB = await runHostEdit(`host.message(${JSON.stringify(target.id)}, "b-1"); return host.id;`);
+
+    const all = await runHostEdit(`return host.inbox.history({ offset: -2, limit: 10 });`, { id: target.id });
+    assert.deepEqual(all.value, [
+      { from: senderA.id, text: "a-2" },
+      { from: senderB.id, text: "b-1" },
+    ]);
+
+    const filtered = await runHostEdit(`return host.inbox.history({ offset: 0, limit: 10, from: ${JSON.stringify(senderA.id)} });`, { id: target.id });
+    assert.deepEqual(filtered.value, [
+      { from: senderA.id, text: "a-1" },
+      { from: senderA.id, text: "a-2" },
+    ]);
+
+    const claimed = await runHostEdit("return host.inbox.history({ offset: -3, limit: 3 });", { id: target.id });
+    assert.deepEqual(claimed.value, [
+      { from: senderA.id, text: "a-1" },
+      { from: senderA.id, text: "a-2" },
+      { from: senderB.id, text: "b-1" },
+    ]);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
 });
 
 test("host.inbox.pendingCount can filter queued mail by sender flow id", async () => {

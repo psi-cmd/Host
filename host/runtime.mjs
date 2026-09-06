@@ -36,6 +36,7 @@ import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
 import { transformBangCells } from "./bang.mjs";
 import { seekText } from "./seek.mjs";
+import { appendHostMail, readHostMailHistory } from "./mail-store.mjs";
 import { invalidateReadmeReceipt, restoreReadmeReceipt } from "./readme-receipts.mjs";
 import {
   listElevatedCapabilities,
@@ -357,6 +358,7 @@ function queueHostMessage(fromFlowId, targetId, message) {
   const targetFlowId = normalizeFlowId(targetId);
   if (!targetFlowId) throw new HostEditError("host.message requires a target flow id.", fromFlowId);
   const text = normalizePeerMessage(message, fromFlowId);
+  appendHostMail({ from: String(fromFlowId), to: targetFlowId, text });
   const queue = pendingMessages.get(targetFlowId) || [];
   queue.push(Object.freeze({ sequence: nextPeerMessageSequence++, from: String(fromFlowId), text }));
   pendingMessages.set(targetFlowId, queue);
@@ -1987,6 +1989,13 @@ export function createHostApi(
       return setInboxOnMailListener(targetFlowId, callback);
     },
     inbox: {
+      history(options = {}) {
+        try {
+          return readHostMailHistory(flowId, options);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
       pendingCount(options = {}) {
         return pendingMailSummary(flowId, normalizeInboxSenderFilter(options, flowId)).pending;
       },

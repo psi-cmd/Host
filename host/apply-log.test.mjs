@@ -34,14 +34,17 @@ let logFile = "";
 let prevFile;
 let prevEnabled;
 let prevChars;
+let prevMailStoreFile;
 
 test.beforeEach(() => {
   prevFile = process.env.HOST_APPLY_LOG_FILE;
   prevEnabled = process.env.HOST_APPLY_LOG_ENABLED;
   prevChars = process.env.HOST_APPLY_LOG_VALUE_CHARS;
+  prevMailStoreFile = process.env.HOST_MAIL_STORE_FILE;
   logDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-apply-"));
   logFile = path.join(logDir, "history.jsonl");
   process.env.HOST_APPLY_LOG_FILE = logFile;
+  process.env.HOST_MAIL_STORE_FILE = path.join(logDir, "mail.jsonl");
   delete process.env.HOST_APPLY_LOG_ENABLED;
   delete process.env.HOST_APPLY_LOG_VALUE_CHARS;
 });
@@ -58,6 +61,8 @@ test.afterEach(async () => {
   else process.env.HOST_APPLY_LOG_ENABLED = prevEnabled;
   if (prevChars === undefined) delete process.env.HOST_APPLY_LOG_VALUE_CHARS;
   else process.env.HOST_APPLY_LOG_VALUE_CHARS = prevChars;
+  if (prevMailStoreFile === undefined) delete process.env.HOST_MAIL_STORE_FILE;
+  else process.env.HOST_MAIL_STORE_FILE = prevMailStoreFile;
 });
 
 test("listHostApis tags cheap host surfaces without parsing JS", () => {
