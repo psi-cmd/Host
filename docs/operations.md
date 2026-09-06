@@ -37,11 +37,12 @@ ChatGPT connector testing requires a reachable HTTPS endpoint. Point the public 
 - `data/oauth-store.json` — persistent OAuth clients and tokens.
 - `data/page-bridge.log.jsonl` — page-bridge events and bounded previews.
 - `data/mcp-http.log.jsonl` — MCP HTTP access summaries without authorization values.
-- `%USERPROFILE%\.cache\host-apply\history.jsonl` — Host apply history.
+- `.cache/host-apply/history.jsonl` — Host apply history.
+- `.cache/host-mail/history.jsonl` — persistent Host receive-mail history.
 - `.cache/host-elevated/<name>/` — ignored project capability runtime data.
 - `secrets.env` — ignored credentials and local tokens.
 
-Moving gateway modules does not move these defaults; they remain anchored by root `config.mjs`.
+Gateway data remains anchored by root `config.mjs`; Host cache paths above are anchored to the project root.
 
 ## Shell backend
 

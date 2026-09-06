@@ -1,10 +1,10 @@
 import crypto from "node:crypto";
-import os from "node:os";
 import path from "node:path";
 import { promises as fsp } from "node:fs";
 import { listBangApis } from "./bang.mjs";
+import { hostCachePath } from "./cache-paths.mjs";
 
-export const DEFAULT_HOST_APPLY_LOG_FILE = path.join(os.homedir(), ".cache", "host-apply", "history.jsonl");
+export const DEFAULT_HOST_APPLY_LOG_FILE = hostCachePath("host-apply", "history.jsonl");
 export const DEFAULT_HOST_APPLY_LOG_VALUE_CHARS = 8_000;
 
 const API_PATTERNS = [

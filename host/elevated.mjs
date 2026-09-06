@@ -2,14 +2,15 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { register } from "node:module";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { readLocalSecrets } from "../load-secrets.mjs";
+import { HOST_PROJECT_ROOT, hostCachePath } from "./cache-paths.mjs";
 import { attachHostCdp, listHostCdpTargets, openHostCdpPage } from "./cdp.mjs";
 import { applyDeadlineGate } from "./turnstile.mjs";
 
-export const HOST_PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export { HOST_PROJECT_ROOT };
 export const DEFAULT_HOST_ELEVATED_DIR = path.join(HOST_PROJECT_ROOT, "host-elevated");
-export const DEFAULT_HOST_ELEVATED_CACHE_DIR = path.join(HOST_PROJECT_ROOT, ".cache", "host-elevated");
+export const DEFAULT_HOST_ELEVATED_CACHE_DIR = hostCachePath("host-elevated");
 export const ELEVATED_CATALOG_TOKEN = "{{elevated_catalog}}";
 export const MAX_USAGE_LINE_CHARS = 240;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
