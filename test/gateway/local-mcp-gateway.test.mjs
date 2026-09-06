@@ -135,6 +135,7 @@ test("parseLocalMcpConfig accepts stdio command/args/env like Cursor mcp.json", 
           id: "figma-console",
           scope: "figma",
           title: "Figma Console",
+          ensure: { restart: true, disconnectHint: "Figma state was lost." },
           upstream: {
             command: "npx",
             args: ["-y", "figma-console-mcp@latest"],
@@ -145,6 +146,10 @@ test("parseLocalMcpConfig accepts stdio command/args/env like Cursor mcp.json", 
       ],
     });
     assert.equal(ok.sources[0].upstream.type, "stdio");
+    assert.deepEqual(ok.sources[0].ensure, {
+      restart: true,
+      disconnectHint: "Figma state was lost.",
+    });
     assert.equal(ok.sources[0].upstream.command, "npx");
     assert.deepEqual(ok.sources[0].upstream.args, ["-y", "figma-console-mcp@latest"]);
     assert.equal(ok.sources[0].upstream.env.FIGMA_ACCESS_TOKEN, "figd_test_token");
@@ -168,6 +173,21 @@ test("parseLocalMcpConfig accepts stdio command/args/env like Cursor mcp.json", 
         ],
       }),
     /stdio upstream does not use upstreamAuth/,
+  );
+
+  assert.throws(
+    () =>
+      parseLocalMcpConfig({
+        sources: [
+          {
+            id: "bad-ensure",
+            scope: "local.bad-ensure",
+            ensure: { restart: true, disconnectHint: 42 },
+            upstream: { command: process.execPath, args: ["upstream.mjs"] },
+          },
+        ],
+      }),
+    /ensure\.disconnectHint must be a string/,
   );
 });
 
@@ -496,6 +516,71 @@ test("gateway lists and calls a stdio upstream", async () => {
     await closeAllGatewaySessions();
     setLocalMcpSources([]);
     registerMountScopes([]);
+  }
+});
+
+test("gateway automatically respawns a stdio upstream after it exits", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-ensure-"));
+  const startFile = path.join(dir, "starts.txt");
+  const source = {
+    id: "restarting-stdio",
+    title: "RestartingStdio",
+    scope: "local.restarting-stdio",
+    ensure: {
+      restart: true,
+      disconnectHint: "The fake upstream lost its in-process state.",
+    },
+    README_FIRST: "",
+    upstream: {
+      type: "stdio",
+      command: process.execPath,
+      args: [fixture],
+      env: { FAKE_STDIO_ENABLE_CRASH: "true", FAKE_STDIO_START_FILE: startFile },
+      cwd: "",
+    },
+    upstreamAuth: { type: "none" },
+    export: {
+      allowTools: ["echo_stdio", "crash_stdio"],
+      serverInstructions: "restarting stdio",
+      toolOverrides: {},
+    },
+  };
+  registerMountScopes([source.scope]);
+  setLocalMcpSources([source]);
+  try {
+    await assert.rejects(() => callGatewayTool(source.scope, "crash_stdio", {}), (error) => {
+      assert.equal(error.code, -32000);
+      assert.match(error.message, /Connection closed/);
+      assert.match(error.message, /lost its in-process state/);
+      return true;
+    });
+
+    const deadline = Date.now() + 5_000;
+    while (
+      Date.now() < deadline &&
+      (!fs.existsSync(startFile) || fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/).length < 2)
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/).length, 2);
+
+    const tools = await listGatewayToolsForScope(source.scope, { forceRefresh: true });
+    assert.deepEqual(
+      tools.map((tool) => tool.name).sort(),
+      ["crash_stdio", "echo_stdio"],
+    );
+    const result = await callGatewayTool(source.scope, "echo_stdio", { text: "after-crash" });
+    assert.match(JSON.stringify(result), /stdio:after-crash/);
+
+    await closeAllGatewaySessions();
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    assert.equal(fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/).length, 2);
+  } finally {
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

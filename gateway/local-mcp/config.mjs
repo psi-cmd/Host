@@ -376,6 +376,26 @@ export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json" } = {}) {
 
     const parsedUpstream = validateUpstream(entry.upstream, sourceLabel, { configDir });
     const upstreamAuth = validateUpstreamAuth(entry.upstreamAuth, sourceLabel);
+    let ensure = null;
+    if (entry.ensure != null) {
+      if (typeof entry.ensure !== "object" || Array.isArray(entry.ensure)) {
+        throw new Error(`${sourceLabel}: ensure must be an object.`);
+      }
+      const restart = entry.ensure.restart ?? true;
+      if (typeof restart !== "boolean") {
+        throw new Error(`${sourceLabel}: ensure.restart must be a boolean.`);
+      }
+      const disconnectHint = entry.ensure.disconnectHint ?? "";
+      if (typeof disconnectHint !== "string") {
+        throw new Error(`${sourceLabel}: ensure.disconnectHint must be a string.`);
+      }
+      if (restart && parsedUpstream.type !== "stdio") {
+        throw new Error(
+          `${sourceLabel}: ensure.restart is only supported for gateway-owned stdio upstreams.`,
+        );
+      }
+      ensure = { restart, disconnectHint };
+    }
     if (parsedUpstream.type === "stdio" && upstreamAuth.type !== "none") {
       throw new Error(
         `${sourceLabel}: stdio upstream does not use upstreamAuth; put secrets in upstream.env (or \${ENV} interpolation).`,
@@ -386,6 +406,7 @@ export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json" } = {}) {
       id,
       title: entry.title != null ? String(entry.title) : id,
       scope,
+      ensure,
       README_FIRST: readmeFirstPath,
       upstream: parsedUpstream,
       upstreamAuth,

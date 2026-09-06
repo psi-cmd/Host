@@ -48,8 +48,11 @@ const GET_FUNCTION_SCHEMA_INPUT = {
   additionalProperties: false,
 };
 
-/** @type {Map<string, { source: object, client: Client, transport: StreamableHTTPClientTransport, tools: any[], toolsFetchedAt: number, connectPromise?: Promise<void> }>} */
+/** @type {Map<string, { source: object, client: Client, transport: StreamableHTTPClientTransport, tools: any[], toolsFetchedAt: number, connectPromise?: Promise<void>, closed: boolean, connected: boolean, intentionalClose: boolean }>} */
 const sessionsByScope = new Map();
+
+/** scope -> pending restart timer for stdio mounts configured with ensure.restart */
+const ensureRestartTimers = new Map();
 
 /** toolName -> mount scopes that currently advertise it on ChatGPT MCP (from last successful list) */
 const toolScopeIndex = new Map();
@@ -113,6 +116,9 @@ function upstreamFingerprint(source) {
 export function setLocalMcpSources(sources = []) {
   configuredSources = Array.isArray(sources) ? [...sources] : [];
   const byScope = new Map(configuredSources.map((source) => [source.scope, source]));
+  for (const scope of ensureRestartTimers.keys()) {
+    if (!byScope.get(scope)?.ensure?.restart) cancelEnsuredRestart(scope);
+  }
   for (const [scope, session] of sessionsByScope) {
     const next = byScope.get(scope);
     if (!next || upstreamFingerprint(next) !== upstreamFingerprint(session.source)) {
@@ -120,6 +126,11 @@ export function setLocalMcpSources(sources = []) {
       continue;
     }
     session.source = next;
+  }
+  for (const source of configuredSources) {
+    if (source.ensure?.restart && !sessionsByScope.has(source.scope)) {
+      scheduleEnsuredRestart(source, { delayMs: 0 });
+    }
   }
   rebuildToolScopeIndex();
 }
@@ -150,11 +161,51 @@ export function getPageBridgeWriteToolScope(toolName) {
   return writeToolScopeIndex.get(toolName) || "";
 }
 
+function evictSession(session) {
+  session.closed = true;
+  if (sessionsByScope.get(session.source.scope) !== session) return false;
+  sessionsByScope.delete(session.source.scope);
+  rebuildToolScopeIndex();
+  return true;
+}
+
+function cancelEnsuredRestart(scope) {
+  const timer = ensureRestartTimers.get(scope);
+  if (timer) clearTimeout(timer);
+  ensureRestartTimers.delete(scope);
+}
+
+function scheduleEnsuredRestart(source, { delayMs = 1_000 } = {}) {
+  const scope = source?.scope;
+  if (!scope || !source.ensure?.restart || ensureRestartTimers.has(scope)) return;
+
+  const timer = setTimeout(async () => {
+    ensureRestartTimers.delete(scope);
+    const current = getSourceByScope(scope);
+    if (
+      !current?.ensure?.restart ||
+      upstreamFingerprint(current) !== upstreamFingerprint(source) ||
+      sessionsByScope.has(scope)
+    ) {
+      return;
+    }
+    try {
+      await ensureSession(current);
+    } catch (error) {
+      console.error(
+        `local MCP ensure restart failed for ${current.id} (${scope}): ${describeError(error)}`,
+      );
+    }
+  }, delayMs);
+  timer.unref?.();
+  ensureRestartTimers.set(scope, timer);
+}
+
 async function closeSession(scope) {
   const session = sessionsByScope.get(scope);
   if (!session) return;
-  sessionsByScope.delete(scope);
-  rebuildToolScopeIndex();
+  session.intentionalClose = true;
+  evictSession(session);
   try {
     await session.client.close();
   } catch {
@@ -168,6 +219,7 @@ async function closeSession(scope) {
 }
 
 export async function closeAllGatewaySessions() {
+  for (const scope of [...ensureRestartTimers.keys()]) cancelEnsuredRestart(scope);
   await Promise.allSettled([...sessionsByScope.keys()].map((scope) => closeSession(scope)));
 }
 
@@ -406,7 +458,7 @@ function createUpstreamTransport(source) {
 
 async function ensureSession(source) {
   const existing = sessionsByScope.get(source.scope);
-  if (existing?.client) {
+  if (existing?.client && !existing.closed) {
     if (existing.connectPromise) await existing.connectPromise;
     return existing;
   }
@@ -420,6 +472,13 @@ async function ensureSession(source) {
     tools: [],
     toolsFetchedAt: 0,
     connectPromise: null,
+    closed: false,
+    connected: false,
+    intentionalClose: false,
+  };
+  client.onclose = () => {
+    const shouldRestart = session.connected && !session.intentionalClose && evictSession(session);
+    if (shouldRestart) scheduleEnsuredRestart(session.source);
   };
   sessionsByScope.set(source.scope, session);
 
@@ -429,8 +488,9 @@ async function ensureSession(source) {
 
   try {
     await session.connectPromise;
+    session.connected = true;
   } catch (error) {
-    sessionsByScope.delete(source.scope);
+    evictSession(session);
     try {
       await client.close();
     } catch {
@@ -684,6 +744,19 @@ async function refreshUpstreamTools(session, { forceRefresh = false } = {}) {
   rebuildToolScopeIndex();
 }
 
+async function callUpstreamTool(session, request) {
+  try {
+    return await session.client.callTool(request);
+  } catch (error) {
+    const hint = session.source.ensure?.disconnectHint?.trim();
+    if (session.closed && hint && error instanceof Error && !error.message.includes(hint)) {
+      // Keep the original McpError instance (and therefore its numeric code/data).
+      error.message = `${error.message}\n${hint}`;
+    }
+    throw error;
+  }
+}
+
 /** ChatGPT-facing tools for a mount scope (excludes page-bridge writes; may include README_FIRST). */
 export async function listGatewayToolsForScope(scope, { forceRefresh = false } = {}) {
   const source = getSourceByScope(scope);
@@ -776,7 +849,7 @@ export async function callGatewayTool(scope, name, args = {}) {
   }
 
   const session = await ensureSession(source);
-  return session.client.callTool({
+  return callUpstreamTool(session, {
     name: upstreamName,
     arguments: remapToolArguments(source, upstreamName, args ?? {}),
   });
@@ -802,7 +875,7 @@ export async function callPageBridgeWriteTool(name, args = {}) {
   }
 
   const session = await ensureSession(source);
-  return session.client.callTool({
+  return callUpstreamTool(session, {
     name: upstreamName,
     arguments: remapToolArguments(source, upstreamName, args ?? {}),
   });
