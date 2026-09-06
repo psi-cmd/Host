@@ -36,6 +36,7 @@ import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
 import { transformBangCells } from "./bang.mjs";
 import { seekText } from "./seek.mjs";
+import { invalidateReadmeReceipt, restoreReadmeReceipt } from "./readme-receipts.mjs";
 import {
   listElevatedCapabilities,
   loadElevatedCapability,
@@ -1942,6 +1943,14 @@ export function createHostApi(
     _allocateFlowId() {
       if (!applyGate.active) throw new HostEditError("host._allocateFlowId is only valid during this apply", flowId);
       return reserveFlowId();
+    },
+    _invalidateReadmeReceipt() {
+      if (!applyGate.active) throw new HostEditError("host._invalidateReadmeReceipt is only valid during this apply", flowId);
+      return { id: flowId, ...invalidateReadmeReceipt(flowId) };
+    },
+    _restoreReadmeReceipt(receiptManualSha256 = null) {
+      if (!applyGate.active) throw new HostEditError("host._restoreReadmeReceipt is only valid during this apply", flowId);
+      return { id: flowId, ...restoreReadmeReceipt(flowId, receiptManualSha256) };
     },
     _releaseFlowId(targetId) {
       if (!applyGate.active) throw new HostEditError("host._releaseFlowId is only valid during this apply", flowId);

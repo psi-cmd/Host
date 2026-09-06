@@ -18,12 +18,12 @@ import {
   runHostEdit,
   takeHostMail,
 } from "./runtime.mjs";
+import { getReadmeReceipt, setReadmeReceipt } from "./readme-receipts.mjs";
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
 const HOST_SKILL_PATH = fileURLToPath(new URL("../skills/host-console.md", import.meta.url));
 const README_PINNED_HEADING = "## Pinned invariants";
-const readmeReceipts = new Map();
 
 const BANG_ESCAPING_HINT =
   "This failure looks like JavaScript/string escaping around an embedded shell command. " +
@@ -83,8 +83,8 @@ export function resolveReadmeFirst({ id, manualText } = {}) {
   const requestedId = normalizeFlowId(id);
   const flowId = requestedId || allocateFlowId();
   const hash = crypto.createHash("sha256").update(manual).digest("hex");
-  const full = !requestedId || readmeReceipts.get(flowId) !== hash;
-  if (full) readmeReceipts.set(flowId, hash);
+  const full = !requestedId || getReadmeReceipt(flowId) !== hash;
+  if (full) setReadmeReceipt(flowId, hash);
   const body = full ? manual.trim() : extractPinnedInvariants(manual);
   const status = full ? "full" : "unchanged; pinned invariants only";
   return {
@@ -98,7 +98,7 @@ export function resolveReadmeFirst({ id, manualText } = {}) {
 function readmeTelemetry(flowId) {
   const manual = buildHostReadmeFirstManual();
   const effectiveManualSha256 = crypto.createHash("sha256").update(manual).digest("hex");
-  const receiptManualSha256 = flowId ? readmeReceipts.get(String(flowId)) || null : null;
+  const receiptManualSha256 = flowId ? getReadmeReceipt(flowId) : null;
   const readmeReceipt = !receiptManualSha256
     ? "missing"
     : receiptManualSha256 === effectiveManualSha256

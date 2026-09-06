@@ -60,6 +60,19 @@ test("README_FIRST returns full text once per flow per effective manual hash", (
   assert.equal(otherFlow.full, true);
 });
 
+test("current Host flow can invalidate its README receipt for conversation handoff", async () => {
+  const first = resolveReadmeFirst({ id: "hreadme-handoff", manualText: README_FIXTURE });
+  assert.equal(first.full, true);
+  const same = resolveReadmeFirst({ id: first.id, manualText: README_FIXTURE });
+  assert.equal(same.full, false);
+  const invalidated = await runHostEdit("return host._invalidateReadmeReceipt();", { id: first.id });
+  assert.equal(invalidated.value.id, first.id);
+  assert.equal(invalidated.value.invalidated, true);
+  const successor = resolveReadmeFirst({ id: first.id, manualText: README_FIXTURE });
+  assert.equal(successor.full, true);
+  assert.match(successor.text, /detail-a/);
+});
+
 test("id-less host_apply allocation does not create a README receipt", async () => {
   try {
     const apply = await runHostEdit("return host.id;");
