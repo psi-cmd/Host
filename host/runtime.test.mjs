@@ -360,6 +360,31 @@ test("host.inbox.pendingCount can filter queued mail by sender flow id", async (
   }
 });
 
+test("Host internal cross-flow inbox listener can bind a reserved child mailbox before the child applies", async () => {
+  const observer = await runHostEdit("return host.id;");
+  const childId = "hcrossflowchild";
+  const owner = await runHostEdit(`
+const childId = ${JSON.stringify(childId)};
+const observerId = ${JSON.stringify(observer.id)};
+const armed = host._inboxOnMailForFlow(childId, (signal) => {
+  host.message(observerId, "child-wake:" + signal.pending + ":" + signal.senders.join(","));
+});
+return { armed, pending: host._inboxPendingCountForFlow(childId) };
+`);
+  assert.equal(owner.value.pending, 0);
+  assert.equal(owner.value.armed.id, childId);
+
+  const sender = await runHostEdit(`return host.message(${JSON.stringify(childId)}, "parent correction");`);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const observed = await runHostEdit("return true;", { id: observer.id });
+  assert.deepEqual(observed.mail, [{ from: owner.id, text: `child-wake:1:${sender.id}` }]);
+
+  const cancelled = await runHostEdit(`return host._inboxOnMailForFlow(${JSON.stringify(childId)}, null);`, { id: owner.id });
+  assert.equal(cancelled.value.cancelled, true);
+  const child = await runHostEdit("return true;", { id: childId });
+  assert.deepEqual(child.mail, [{ from: sender.id, text: "parent correction" }]);
+});
+
 test("host.inbox.onMail persists across delivery and later mail claims", async () => {
   try {
     const target = await runHostEdit("return host.id;");

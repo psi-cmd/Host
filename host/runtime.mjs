@@ -335,6 +335,24 @@ function dispatchInboxOnMailIfReady(flowId) {
   return true;
 }
 
+function setInboxOnMailListener(flowId, callback) {
+  const id = normalizeFlowId(flowId);
+  if (!id) throw new HostEditError("host inbox listener requires a valid flow id.", String(flowId || ""));
+  if (callback === null) {
+    const cancelled = inboxOnMailCallbacks.delete(id);
+    return { cancelled };
+  }
+  if (typeof callback !== "function") throw new HostEditError("host inbox listener requires a callback function or null to cancel.", id);
+  const previous = inboxOnMailCallbacks.get(id);
+  inboxOnMailCallbacks.set(id, {
+    callback,
+    lastDeliveredSequence: Math.max(0, Number(previous?.lastDeliveredSequence) || 0),
+    inFlight: false,
+  });
+  dispatchInboxOnMailIfReady(id);
+  return { armed: true, persistent: true, event: "mail", id };
+}
+
 function queueHostMessage(fromFlowId, targetId, message) {
   const targetFlowId = normalizeFlowId(targetId);
   if (!targetFlowId) throw new HostEditError("host.message requires a target flow id.", fromFlowId);
@@ -1958,6 +1976,16 @@ export function createHostApi(
       if (!targetFlowId) throw new HostEditError("host._releaseFlowId requires a flow id.", flowId);
       return { released: reservedFlowIds.delete(targetFlowId), id: targetFlowId };
     },
+    _inboxPendingCountForFlow(targetId, options = {}) {
+      const targetFlowId = normalizeFlowId(targetId);
+      if (!targetFlowId) throw new HostEditError("host._inboxPendingCountForFlow requires a flow id.", flowId);
+      return pendingMailSummary(targetFlowId, normalizeInboxSenderFilter(options, targetFlowId)).pending;
+    },
+    _inboxOnMailForFlow(targetId, callback) {
+      const targetFlowId = normalizeFlowId(targetId);
+      if (!targetFlowId) throw new HostEditError("host._inboxOnMailForFlow requires a flow id.", flowId);
+      return setInboxOnMailListener(targetFlowId, callback);
+    },
     inbox: {
       pendingCount(options = {}) {
         return pendingMailSummary(flowId, normalizeInboxSenderFilter(options, flowId)).pending;
@@ -2018,19 +2046,10 @@ export function createHostApi(
         return this.onMailAfterApplyOnce(callback);
       },
       onMail(callback) {
-        if (callback === null) {
-          const cancelled = inboxOnMailCallbacks.delete(flowId);
-          return { cancelled };
-        }
-        if (typeof callback !== "function") throw new HostEditError("host.inbox.onMail requires a callback function or null to cancel.", flowId);
-        const previous = inboxOnMailCallbacks.get(flowId);
-        inboxOnMailCallbacks.set(flowId, {
-          callback,
-          lastDeliveredSequence: Math.max(0, Number(previous?.lastDeliveredSequence) || 0),
-          inFlight: false,
-        });
-        dispatchInboxOnMailIfReady(flowId);
-        return { armed: true, persistent: true, event: "mail" };
+        const result = setInboxOnMailListener(flowId, callback);
+        if (callback === null) return result;
+        const { id: _id, ...publicResult } = result;
+        return publicResult;
       },
     },
     async close() {
