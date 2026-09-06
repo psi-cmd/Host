@@ -17,6 +17,9 @@ import {
   AUTH_PASSCODE,
   authEnabled,
   host,
+  MCP_LOOPBACK_ENABLED,
+  MCP_LOOPBACK_HOST,
+  MCP_LOOPBACK_PORT,
   MCP_PATH,
   normalizeScopeList,
   OAUTH_STORE_FILE,
@@ -35,6 +38,7 @@ import {
   safeAuthorizeReturnTo,
 } from "./gateway/oauth/provider.mjs";
 import { startPageBridgeServer } from "./gateway/page-bridge.mjs";
+import { startLoopbackMcpServer } from "./gateway/loopback-mcp.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
 import { closeAllWslSessions } from "./gateway/wsl-tools.mjs";
 import { loadLocalMcpConfigFile, describeUpstream } from "./gateway/local-mcp/config.mjs";
@@ -502,6 +506,13 @@ const httpServer = app.listen(port, host, () => {
   }
 });
 const pageBridgeServer = PAGE_BRIDGE_ENABLED ? startPageBridgeServer() : null;
+const loopbackMcpServer = MCP_LOOPBACK_ENABLED
+  ? startLoopbackMcpServer({
+      articlePdfRuntime,
+      host: MCP_LOOPBACK_HOST,
+      port: MCP_LOOPBACK_PORT,
+    })
+  : null;
 
 function closeServer(server) {
   if (!server) return Promise.resolve();
@@ -517,7 +528,7 @@ async function shutdown(signal) {
     closeAllGatewaySessions(),
     articlePdfRuntime.close(),
   ]);
-  await Promise.all([closeServer(httpServer), closeServer(pageBridgeServer)]);
+  await Promise.all([closeServer(httpServer), closeServer(pageBridgeServer), closeServer(loopbackMcpServer)]);
   process.exit(0);
 }
 

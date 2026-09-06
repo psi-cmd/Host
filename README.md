@@ -74,6 +74,8 @@ Builtin scopes are `wsl.shell`, `wsl.shell.control`, `read`, `article_pdf`, and 
 
 `tools/list` exposure and `tools/call` authorization are both scope-aware. ChatGPT bearer tokens terminate at this gateway; southbound MCP credentials are configured separately.
 
+For local coding agents, the app also exposes a loopback northbound MCP listener at `http://127.0.0.1:8790/mcp?scope=<scope>` by default. The `scope` query is mandatory: `/mcp` without it is rejected rather than exposing an aggregate catalog. Multiple scopes remain possible only when explicitly requested, for example `?scope=host,figma`. This listener uses the same in-process gateway and `sessionsByScope` registry as the public ChatGPT-facing MCP, so `?scope=host` reaches the same Host upstream instead of starting another Host instance. Configure it with `MCP_LOOPBACK_ENABLED`, `MCP_LOOPBACK_HOST`, and `MCP_LOOPBACK_PORT`.
+
 The Host console is a stdio MCP mounted by the sample `local_mcp.json`. Call `README_FIRST`, then use `host_apply`; the served manual is [skills/host-console.md](skills/host-console.md).
 
 ## Documentation

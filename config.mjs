@@ -137,6 +137,9 @@ export const MCP_HTTP_LOG_ENABLED = process.env.MCP_HTTP_LOG_ENABLED !== "false"
 export const MCP_HTTP_LOG_CONSOLE = process.env.MCP_HTTP_LOG_CONSOLE !== "false";
 export const MCP_HTTP_LOG_FILE =
   process.env.MCP_HTTP_LOG_FILE ?? fileURLToPath(new URL("./data/mcp-http.log.jsonl", import.meta.url));
+export const MCP_LOOPBACK_ENABLED = process.env.MCP_LOOPBACK_ENABLED !== "false";
+export const MCP_LOOPBACK_HOST = process.env.MCP_LOOPBACK_HOST ?? "127.0.0.1";
+export const MCP_LOOPBACK_PORT = Number(process.env.MCP_LOOPBACK_PORT ?? 8790);
 export const WSL_SHELL_BRIDGE_MAX_BUFFER_CHARS = Number(process.env.MCP_WSL_SHELL_BRIDGE_MAX_BUFFER_CHARS ?? 0);
 
 export function describeError(error) {
