@@ -295,7 +295,7 @@ function createBrowserHandle(session, mode) {
     engine: session.engine,
     mode,
     get closed() {
-      return lease.released || session.closed;
+      return lease.released || session.closed || !browserSessionConnected(session);
     },
     get browser() {
       return session.browser;
@@ -328,6 +328,32 @@ function lookupLiveSession(profileDir) {
   if (existing && !existing.closed) return existing;
   if (existing) byUserDataDir.delete(profileDir);
   return null;
+}
+
+function browserSessionConnected(session) {
+  if (!session || session.closed) return false;
+  const isConnected = session.browser?.isConnected;
+  if (typeof isConnected !== "function") return true;
+  try {
+    return isConnected.call(session.browser) !== false;
+  } catch {
+    return false;
+  }
+}
+
+function browserSessionHasOpenPages(session) {
+  try {
+    return session.context.pages().some((page) => {
+      if (typeof page?.isClosed !== "function") return true;
+      try {
+        return !page.isClosed();
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
 }
 
 function createBrowserSession({ engine, userDataDir, browser, context, headless }) {
@@ -372,11 +398,16 @@ export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
   if (engine !== "camoufox") {
     throw new Error(`host.browser.launch engine ${JSON.stringify(engine)} is not supported.`);
   }
-  const { engine: _engine, ...launchOpts } = bag;
+  const restartIfNoPages = bag.restartIfNoPages === true;
+  const { engine: _engine, restartIfNoPages: _restartIfNoPages, ...launchOpts } = bag;
   const pwTimeout = playwrightLaunchTimeoutForDeadline(timeoutMs);
   const profileDir = resolveCamoufoxProfileDir(launchOpts);
   const headless = camoufoxHeadless(launchOpts);
-  const live = lookupLiveSession(profileDir);
+  let live = lookupLiveSession(profileDir);
+  if (live && (!browserSessionConnected(live) || (restartIfNoPages && !browserSessionHasOpenPages(live)))) {
+    await live.close().catch(() => {});
+    live = null;
+  }
   if (live) {
     if (live.headless !== headless) {
       throw new Error(

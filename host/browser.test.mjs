@@ -27,12 +27,22 @@ const PNG_1X1 = Buffer.from(
 );
 
 class Page {
-  constructor(url = "about:blank") {
+  constructor(url = "about:blank", onClose = null) {
     this._url = url;
+    this._closed = false;
+    this._onClose = onClose;
     this.child = this;
   }
   url() {
     return this._url;
+  }
+  isClosed() {
+    return this._closed;
+  }
+  async close() {
+    if (this._closed) return;
+    this._closed = true;
+    this._onClose?.(this);
   }
   async goto(url) {
     this._url = String(url);
@@ -59,7 +69,10 @@ function mockLaunch(_opts, pwTimeout) {
       context.defaultNavigationTimeout = ms;
     },
     async newPage() {
-      const page = new Page();
+      const page = new Page("about:blank", (closedPage) => {
+        const index = pages.indexOf(closedPage);
+        if (index >= 0) pages.splice(index, 1);
+      });
       pages.push(page);
       return page;
     },
@@ -69,6 +82,9 @@ function mockLaunch(_opts, pwTimeout) {
   };
   const browser = {
     closed: false,
+    isConnected() {
+      return !browser.closed;
+    },
     contexts() {
       return [];
     },
@@ -309,6 +325,56 @@ return { closed: host.ns.web.closed, urls: host.ns.web.pages().map((page) => pag
 
   await runHostEdit("return await host.close();", { id: second.id });
   assert.equal(hostBrowserSessionCount(), 0);
+});
+
+test("restartIfNoPages replaces an empty shared Camoufox session and invalidates old leases", async () => {
+  let launches = 0;
+  setHostBrowserLaunchForTest((opts, pwTimeout) => {
+    launches += 1;
+    return mockLaunch(opts, pwTimeout);
+  });
+  const first = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+const page = await host.ns.web.newPage();
+await page.close();
+return { id: host.ns.web.id, pages: host.ns.web.pages().length };
+`);
+  assert.equal(first.value.pages, 0);
+  assert.equal(launches, 1);
+
+  const second = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox", restartIfNoPages: true });
+return { id: host.ns.web.id, mode: host.ns.web.mode, closed: host.ns.web.closed };
+`);
+  assert.equal(launches, 2);
+  assert.equal(second.value.mode, "persistent");
+  assert.equal(second.value.closed, false);
+
+  const stale = await runHostEdit(`return { closed: host.ns.web.closed };`, { id: first.id });
+  assert.equal(stale.value.closed, true, "restarting the empty shared session must retire every old lease");
+});
+
+test("an underlying Camoufox disconnect makes old handles closed and the next launch replaces the session", async () => {
+  let launches = 0;
+  setHostBrowserLaunchForTest((opts, pwTimeout) => {
+    launches += 1;
+    return mockLaunch(opts, pwTimeout);
+  });
+  const first = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+host.ns.web.browser.closed = true;
+return { closed: host.ns.web.closed };
+`);
+  assert.equal(first.value.closed, true);
+  assert.equal(launches, 1);
+
+  const second = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+return { closed: host.ns.web.closed, mode: host.ns.web.mode };
+`);
+  assert.equal(launches, 2);
+  assert.equal(second.value.closed, false);
+  assert.equal(second.value.mode, "persistent");
 });
 
 test("shared launch rejects opposite headless on the same profile", async () => {
