@@ -92,7 +92,26 @@ function parseHeader(line) {
   if (!body) invalid(line, "empty bang header");
 
   if (!/[ \t]/.test(body)) {
-    return { operation: "console", profile: null, target: requireTarget(line, body), shorthand: true };
+    return {
+      operation: "console",
+      profile: null,
+      target: requireTarget(line, body),
+      resultTarget: null,
+      shorthand: true,
+    };
+  }
+
+  const shorthandParts = body.trim().split(/[ \t]+/);
+  if (
+    shorthandParts.length === 2
+    && shorthandParts[0].startsWith("host.ns.")
+    && TARGET_RE.test(shorthandParts[0])
+    && TARGET_RE.test(shorthandParts[1])
+  ) {
+    const target = requireTarget(line, shorthandParts[0]);
+    const resultTarget = requireTarget(line, shorthandParts[1]);
+    if (target === resultTarget) invalid(line, "console result target must differ from the console target");
+    return { operation: "console", profile: null, target, resultTarget, shorthand: true };
   }
 
   const firstSeparator = body.search(/[ \t]/);
@@ -121,6 +140,16 @@ function parseHeader(line) {
   if (operation === "run" && !rest) {
     return { operation, profile, target: null, shorthand: false };
   }
+  if (operation === "console") {
+    const parts = rest.trim().split(/[ \t]+/).filter(Boolean);
+    if (parts.length < 1 || parts.length > 2) {
+      invalid(line, "console requires a console target and at most one result target");
+    }
+    const target = requireTarget(line, parts[0]);
+    const resultTarget = parts[1] ? requireTarget(line, parts[1]) : null;
+    if (target === resultTarget) invalid(line, "console result target must differ from the console target");
+    return { operation, profile, target, resultTarget, shorthand: false };
+  }
   if (!rest || /[ \t]/.test(rest)) {
     invalid(line, `${operation} requires exactly one target`);
   }
@@ -142,10 +171,11 @@ function statementFor(cell, index, dispatcherName) {
   }
   if (cell.operation === "write") return `{ await ${call}.write(${index}); }`;
   if (cell.operation === "patch") return `{ await ${call}.patch(${index}); }`;
+  const resultPrefix = cell.resultTarget ? `${cell.resultTarget} = ` : "";
   if (cell.shorthand) {
-    return `{ await ${call}.console(${index}, typeof ${cell.target} === "undefined" ? undefined : ${cell.target}); }`;
+    return `{ ${resultPrefix}await ${call}.console(${index}, typeof ${cell.target} === "undefined" ? undefined : ${cell.target}); }`;
   }
-  return `{ if (typeof ${cell.target} === "undefined") ${cell.target} = await ${call}.open(${index}); await ${call}.console(${index}, ${cell.target}); }`;
+  return `{ if (typeof ${cell.target} === "undefined") ${cell.target} = await ${call}.open(${index}); ${resultPrefix}await ${call}.console(${index}, ${cell.target}); }`;
 }
 
 /**

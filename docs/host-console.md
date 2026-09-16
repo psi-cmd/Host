@@ -14,6 +14,7 @@ Profiles lock transport, shell syntax, quoting, cwd conversion, and spawn behavi
 
 - `windows-bash`
 - `windows-pwsh`
+- `windows-pwsh-admin` (persistent console only; JavaScript `host.open({ on: "windows-pwsh-admin" })` may create/bind the console object, but privileged command execution is raw-bang-only. Bind it to `host.ns`, then execute with `! host.ns.<name> <result>` when the run record is needed; `<result>` receives status/stdout/stderr/error. Direct JS command APIs are rejected with a bang-syntax hint. If an apply deadline expires before consent, Host reports `waiting for UAC` and preserves the same flow-scoped pending console; after approval, repeat the same `host.open(...)` binding on that flow and do not issue a second UAC request)
 - `wsl-<distro>`, such as `wsl-ubuntu` or `wsl-debian`
 
 There is no default profile and no `shell` alias.
@@ -35,7 +36,7 @@ printf '%s\n' "$(pwd)" '${literal}' `date`
 return { status: result.status, stdout: result.stdout };
 ```
 
-The manual documents the full `run`, `console`, `write`, and `patch` grammar. Every full cell explicitly names a profile; persistent console targets can use apply-local identifiers or `host.ns.<identifier>`.
+The manual documents the full `run`, `console`, `write`, and `patch` grammar. `console` accepts an optional result target separate from the console target, so a persistent console can execute raw payloads without sacrificing the ordinary run record. Every full cell explicitly names a profile; persistent console targets can use apply-local identifiers or `host.ns.<identifier>`.
 
 ## Persistent and optional capabilities
 

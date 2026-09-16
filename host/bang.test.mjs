@@ -52,18 +52,51 @@ test("run target is optional when the caller wants only side effects", () => {
   assert.doesNotMatch(parsed.transformedSource, /= await __hostBangDispatcher0\.run/);
 });
 
-test("console full and shorthand headers produce structured cells", () => {
+test("console full and shorthand headers can bind command results", () => {
   const parsed = transformBangCells(
-    "! windows-bash console host.ns.dev\npwd\n! <EOF>\n! host.ns.dev\nls\n! <EOF>",
+    "! windows-bash console host.ns.dev first\npwd\n! <EOF>\n! host.ns.dev second\nls\n! <EOF>",
   );
   assert.deepEqual(
-    parsed.cells.map(({ operation, profile, target, shorthand }) => ({ operation, profile, target, shorthand })),
+    parsed.cells.map(({ operation, profile, target, resultTarget, shorthand }) => ({
+      operation,
+      profile,
+      target,
+      resultTarget,
+      shorthand,
+    })),
     [
-      { operation: "console", profile: "windows-bash", target: "host.ns.dev", shorthand: false },
-      { operation: "console", profile: null, target: "host.ns.dev", shorthand: true },
+      {
+        operation: "console",
+        profile: "windows-bash",
+        target: "host.ns.dev",
+        resultTarget: "first",
+        shorthand: false,
+      },
+      {
+        operation: "console",
+        profile: null,
+        target: "host.ns.dev",
+        resultTarget: "second",
+        shorthand: true,
+      },
     ],
   );
   assert.deepEqual(parsed.apis, ["ns"]);
+  assert.match(parsed.transformedSource, /first = await __hostBangDispatcher0\.console\(0/);
+  assert.match(parsed.transformedSource, /second = await __hostBangDispatcher0\.console\(1/);
+});
+
+test("console result target is optional and cannot replace the console handle", () => {
+  const parsed = transformBangCells("! host.ns.dev\npwd\n! <EOF>");
+  assert.equal(parsed.cells[0].resultTarget, null);
+  assert.throws(
+    () => transformBangCells("! host.ns.dev host.ns.dev\npwd\n! <EOF>"),
+    /result target must differ/,
+  );
+  assert.throws(
+    () => transformBangCells("! windows-bash console dev dev\npwd\n! <EOF>"),
+    /result target must differ/,
+  );
 });
 
 test("bang accepts dynamic profile names without knowing their implementation", () => {

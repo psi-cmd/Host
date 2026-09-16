@@ -37,6 +37,7 @@ import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFr
 import { transformBangCells } from "./bang.mjs";
 import { seekText } from "./seek.mjs";
 import { appendHostMail, readHostMailHistory } from "./mail-store.mjs";
+import { spawnElevatedPowerShellHost } from "./windows-elevated-pwsh.mjs";
 import { invalidateReadmeReceipt, restoreReadmeReceipt } from "./readme-receipts.mjs";
 import {
   listElevatedCapabilities,
@@ -82,6 +83,19 @@ if (!(flowApplyActivity instanceof Map)) {
 let nextPeerMessageSequence = 1;
 const consoleHandles = new WeakSet();
 const RAW_BANG_RUN = Symbol("host.raw-bang-run");
+
+const ADMIN_PWSH_BANG_HINT = [
+  "windows-pwsh-admin command execution is raw-bang-console-only to avoid JavaScript string/template escaping before privileged execution.",
+  "Creating/binding the console with JavaScript is allowed:",
+  "host.ns.admin = await host.open({ on: \"windows-pwsh-admin\" });",
+  "Run privileged PowerShell only with a first-column bang cell; append a result variable when you need the run record:",
+  "! host.ns.admin adminResult",
+  "<PowerShell payload>",
+  "! <EOF>",
+  "Then inspect adminResult.status / .stdout / .stderr / .error in JavaScript.",
+  "A full ! windows-pwsh-admin console <target> cell is also valid and creates the same kind of console.",
+  "If an earlier apply returned waiting for UAC, do not issue another UAC request. After the user approves the existing prompt, repeat host.open on the same flow to bind/reclaim the same pending admin session, then use the bang target; Host does not launch another UAC request.",
+].join("\n");
 
 const RAW_BANG_RUN_HINT =
   "This shell parse failure may be genuine shell syntax, but an inline command passed through JavaScript can also be changed by string/template escaping. " +
@@ -877,6 +891,18 @@ const RUNTIME_PROFILE_STRATEGIES = Object.freeze({
     spawnPersistent: (profile) => spawnWindowsPowerShellHost(profile.exe),
     spawnOneShot: spawnPowerShellOneShot,
   }),
+  "windows-pwsh-admin": Object.freeze({
+    wrapCommandWithCwd: wrapPowerShellCommandWithCwd,
+    buildInitCwdCommand: buildPowerShellInitCwdCommand,
+    buildRunScript: buildPowerShellRunScript,
+    spawnPersistent: (profile) => spawnElevatedPowerShellHost(
+      profile.exe,
+      encodePowerShellCommand(buildWindowsPowerShellHostCommand()),
+    ),
+    spawnOneShot() {
+      throw new Error('profile "windows-pwsh-admin" is console-only; use host.open({ on: "windows-pwsh-admin" }) and reuse that console');
+    },
+  }),
   "wsl-bash": Object.freeze({
     wrapCommandWithCwd: wrapBashCommandWithCwd,
     buildInitCwdCommand: buildBashInitCwdCommand,
@@ -1065,6 +1091,7 @@ class HostShellSession {
     this.lastResult = null;
     this.outputLog = "";
     this.outputTruncated = false;
+    this.readyPending = true;
 
     this.proc.stdout.setEncoding("utf8");
     this.proc.stderr.setEncoding("utf8");
@@ -1089,9 +1116,18 @@ class HostShellSession {
     );
 
     const initCommand = this.strategy.buildInitCwdCommand(cwd, runtimeProfile);
-    this.ready = initCommand
-      ? this.run(initCommand, { timeoutMs: 10_000, maxOutputChars: 2000 })
+    const startInit = () => initCommand
+      ? this.runNow(initCommand, { timeoutMs: 10_000, maxOutputChars: 2000 })
       : Promise.resolve({ id: this.id, stdout: "", stderr: "", exitCode: 0, error: null, durationMs: 0 });
+    const startup = this.proc.ready ? Promise.resolve(this.proc.ready).then(startInit) : startInit();
+    this.ready = Promise.resolve(startup).then(
+      (result) => { this.readyPending = false; return result; },
+      (error) => { this.readyPending = false; throw error; },
+    );
+  }
+
+  get waitingForUac() {
+    return this.runtimeProfile.runtime === "windows-pwsh-admin" && Boolean(this.proc?.waitingForUac);
   }
 
   appendOutput(text) {
@@ -1291,6 +1327,7 @@ class HostShellSession {
       user: this.user,
       running: !this.closed,
       busy: Boolean(this.currentRun),
+      waitingForUac: this.waitingForUac,
       closeReason: this.closeReason,
     };
   }
@@ -1314,6 +1351,9 @@ function sessionHandle(session) {
     get lastResult() {
       return session.lastResult ? publicRunResult(session.lastResult, session) : null;
     },
+    get waitingForUac() {
+      return session.waitingForUac;
+    },
     read() {
       const text = session.outputLog;
       const truncated = Boolean(session.outputTruncated);
@@ -1321,8 +1361,13 @@ function sessionHandle(session) {
       session.outputTruncated = false;
       return { text, truncated };
     },
-    run: async (line, opts = {}) =>
-      publicRunResult(await session.run(line, opts), session, { rawBang: Boolean(opts?.[RAW_BANG_RUN]) }),
+    run: async (line, opts = {}) => {
+      const rawBang = Boolean(opts?.[RAW_BANG_RUN]);
+      if (session.runtimeProfile.runtime === "windows-pwsh-admin" && !rawBang) {
+        throw new Error(ADMIN_PWSH_BANG_HINT);
+      }
+      return publicRunResult(await session.run(line, opts), session, { rawBang });
+    },
     close: async () => closeSessionById(session.id),
   };
   consoleHandles.add(handle);
@@ -1346,6 +1391,15 @@ function collectRetainedSessionIds(bag) {
 
 function namespaceConsoleId(flowId) {
   return `c${flowId}`;
+}
+
+function adminConsoleId(flowId) {
+  return `a${flowId}`;
+}
+
+function waitingForUacSession(flowId) {
+  const session = sessions.get(adminConsoleId(flowId));
+  return session && !session.closed && session.waitingForUac ? session : null;
 }
 
 function ensureNamespace(flowId) {
@@ -1376,7 +1430,7 @@ function listFlowProfiles(flowId) {
   const builtins = listHostEnvironments().map((item) => ({
     ...item,
     dynamic: false,
-    capabilities: ["run", "console", "files", "workspace"],
+    capabilities: item.on === "windows-pwsh-admin" ? ["console"] : ["run", "console", "files", "workspace"],
   }));
   const dynamic = [...profileRegistryFor(flowId).values()].map((profile) => ({
     on: profile.on,
@@ -1396,7 +1450,10 @@ function detachConsoleFromNamespaces(session) {
 async function ensureSession(id, opts = {}, dynamicProfiles = null) {
   const key = String(id);
   const existing = sessions.get(key);
-  if (existing && !existing.closed) return existing;
+  if (existing && !existing.closed) {
+    await existing.ready;
+    return existing;
+  }
   if (existing?.closed) sessions.delete(key);
   const profile = normalizeSpawnProfile(opts, dynamicProfiles);
   const session = new HostShellSession({ id: key, ...profile });
@@ -1422,7 +1479,13 @@ async function closeSessionById(id) {
 async function closeUnretainedExtras(extraIds, bag) {
   const retained = collectRetainedSessionIds(bag);
   await Promise.all(
-    [...extraIds].filter((id) => !retained.has(id)).map((id) => closeSessionById(id).catch(() => {})),
+    [...extraIds]
+      .filter((id) => !retained.has(id))
+      .filter((id) => {
+        const session = sessions.get(String(id));
+        return !(session?.runtimeProfile?.runtime === "windows-pwsh-admin" && session.readyPending);
+      })
+      .map((id) => closeSessionById(id).catch(() => {})),
   );
 }
 
@@ -1433,6 +1496,7 @@ async function clearNamespace(flowId) {
   const ids = collectRetainedSessionIds(slot.bag);
   if (slot.consoleSession?.id) ids.add(slot.consoleSession.id);
   else ids.add(namespaceConsoleId(flowId));
+  ids.add(adminConsoleId(flowId));
   namespaces.delete(String(flowId));
   flowApplyActivity.delete(String(flowId));
   pendingMessages.delete(String(flowId));
@@ -1519,6 +1583,9 @@ function namespaceConsoleHandle(flowId) {
     async run(first, second) {
       const slot = ensureNamespace(flowId);
       if (slot.consoleSession && !slot.consoleSession.closed) {
+        if (slot.consoleSession.runtimeProfile.runtime === "windows-pwsh-admin") {
+          throw new HostEditError(ADMIN_PWSH_BANG_HINT, flowId);
+        }
         if (typeof first !== "string") {
           throw new HostEditError(
             `host.ns.console is already on ${JSON.stringify(slot.consoleSession.on)}; pass the command line as the first argument`,
@@ -1533,9 +1600,13 @@ function namespaceConsoleHandle(flowId) {
       } catch (error) {
         throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
       }
+      const prepared = withWorkspaceCwd(flowId, parsed.profile);
+      if (resolveFlowProfile(flowId, prepared).runtime === "windows-pwsh-admin") {
+        throw new HostEditError(ADMIN_PWSH_BANG_HINT, flowId);
+      }
       const session = await ensureSession(
         consoleId,
-        withWorkspaceCwd(flowId, parsed.profile),
+        prepared,
         profileRegistryFor(flowId),
       );
       slot.consoleSession = session;
@@ -1816,15 +1887,18 @@ export function createHostApi(
         return decoded.stub;
       },
     },
-    async open(opts = {}) {
+    async open(opts = {}, diagnostics = null) {
       if (!applyGate.active) {
         throw new HostEditError("host.open is only valid during this apply", flowId);
       }
-      const id = allocateInternalSessionId();
+      const requested = requireOpenProfile(opts, "host.open");
+      const prepared = withWorkspaceCwd(flowId, requested);
+      const resolved = resolveFlowProfile(flowId, prepared);
+      const id = resolved.runtime === "windows-pwsh-admin" ? adminConsoleId(flowId) : allocateInternalSessionId();
       applyGate.extraIds.add(id);
       const session = await ensureSession(
         id,
-        withWorkspaceCwd(flowId, requireOpenProfile(opts, "host.open")),
+        prepared,
         profileRegistryFor(flowId),
       );
       return sessionHandle(session);
@@ -1947,9 +2021,13 @@ export function createHostApi(
     async run(profile, line, diagnostics = null) {
       try {
         const parsed = requireProfileLine(profile, line, "host.run");
+        const prepared = withWorkspaceCwd(flowId, parsed.profile);
+        if (resolveFlowProfile(flowId, prepared).runtime === "windows-pwsh-admin") {
+          throw new HostEditError(ADMIN_PWSH_BANG_HINT, flowId);
+        }
         return await runOneShot(
           parsed.line,
-          withWorkspaceCwd(flowId, parsed.profile),
+          prepared,
           profileRegistryFor(flowId),
           { rawBang: diagnostics === RAW_BANG_RUN },
         );
@@ -2204,7 +2282,7 @@ function createBangDispatcher(host, cells, sessionId) {
       if (!cell.profile || cell.shorthand) {
         throw new HostEditError(`bang console cell ${index} cannot create a console`, sessionId);
       }
-      return host.open({ on: cell.profile });
+      return host.open({ on: cell.profile }, RAW_BANG_RUN);
     },
     console(index, handle) {
       const cell = requireCell(index, "console");
@@ -2421,6 +2499,15 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
       applyGate,
     );
   } catch (error) {
+    if (/host apply deadline exceeded/i.test(String(error?.message || error)) && waitingForUacSession(sessionId)) {
+      failWithSession(
+        sessionId,
+        new HostEditError(
+          "waiting for UAC: windows-pwsh-admin is still pending approval. If the user approves the existing UAC prompt later, reuse this same pending admin console/session on the next apply; do not issue a second UAC request.",
+          sessionId,
+        ),
+      );
+    }
     failWithSession(sessionId, error);
   } finally {
     cancelInboxWaiter(sessionId, "Host apply ended while inbox wait was still active");

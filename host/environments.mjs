@@ -138,6 +138,7 @@ export function listHostEnvironments() {
       // Do not advertise an unavailable profile.
     }
     out.push({ on: "windows-pwsh", via: "native", shell: "pwsh" });
+    out.push({ on: "windows-pwsh-admin", via: "native", shell: "pwsh" });
   }
   for (const distro of listWslDistros()) {
     out.push({ on: wslEnvironmentOn(distro), via: "wsl", distro });
@@ -194,6 +195,18 @@ export function resolveHostEnvironment(input = {}) {
       shell: "pwsh",
       exe: resolveWindowsShellExe(),
       runtime: "windows-pwsh",
+      cwdStyle: "windows",
+    });
+  }
+  if (on === "windows-pwsh-admin") {
+    return lockedProfile(on, {
+      via: "native",
+      platform: "windows",
+      distro: "Windows",
+      user: user || process.env.USERNAME || process.env.USER || "Windows",
+      shell: "pwsh",
+      exe: resolveWindowsShellExe(),
+      runtime: "windows-pwsh-admin",
       cwdStyle: "windows",
     });
   }

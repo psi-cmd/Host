@@ -781,10 +781,35 @@ return { bash, pwsh, locked, catalog: host.environments };
     assert.match(result.value.locked, /locks shell/);
     assert.deepEqual(
       result.value.catalog.filter((item) => item.on.startsWith("windows-")).map((item) => item.on),
-      ["windows-bash", "windows-pwsh"],
+      ["windows-bash", "windows-pwsh", "windows-pwsh-admin"],
     );
   } finally {
     await closeAllHostSessions("test done");
+  }
+});
+
+test("windows-pwsh-admin is built-in, console-only, and raw-bang-execution-only", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows profiles are available only on Windows");
+    return;
+  }
+  const catalog = await runHostEdit(`return host.profiles.get("windows-pwsh-admin");`);
+  assert.equal(catalog.value.on, "windows-pwsh-admin");
+  assert.equal(catalog.value.dynamic, false);
+  assert.deepEqual(catalog.value.capabilities, ["console"]);
+
+  for (const source of [
+    `await host.run({ on: "windows-pwsh-admin" }, "whoami");`,
+    `await host.ns.console.run({ on: "windows-pwsh-admin" }, "whoami");`,
+  ]) {
+    await assert.rejects(
+      () => runHostEdit(source),
+      (error) =>
+        /raw-bang-console-only|raw-bang-console/.test(error.message)
+        && /host\.ns\.admin = await host\.open/.test(error.message)
+        && /! host\.ns\.admin/.test(error.message)
+        && /do not issue another UAC request/.test(error.message),
+    );
   }
 });
 
@@ -1163,29 +1188,31 @@ test("bang console creates, reuses, and persists only host.ns targets across app
   try {
     const first = await runHostEdit(
       [
-        "! windows-bash console dev",
+        "! windows-bash console dev firstRun",
         "printf 'first\\n'",
         "! <EOF>",
         "! dev",
         "printf 'second\\n'",
         "! <EOF>",
         "host.ns.saved = dev;",
-        "return { on: dev.on, output: dev.output };",
+        "return { on: dev.on, output: dev.output, firstRun };",
       ].join("\n"),
     );
     assert.equal(first.value.on, "windows-bash");
     assert.match(first.value.output, /first/);
     assert.match(first.value.output, /second/);
+    assert.equal(first.value.firstRun.status, 0);
+    assert.match(first.value.firstRun.stdout, /first/);
 
     const second = await runHostEdit(
       [
-        "! windows-bash console host.ns.saved",
+        "! windows-bash console host.ns.saved thirdRun",
         "printf 'third\\n'",
         "! <EOF>",
-        "! host.ns.saved",
+        "! host.ns.saved fourthRun",
         "printf 'fourth\\n'",
         "! <EOF>",
-        "return { on: host.ns.saved.on, output: host.ns.saved.output, localGone: typeof dev };",
+        "return { on: host.ns.saved.on, output: host.ns.saved.output, localGone: typeof dev, thirdRun, fourthRun };",
       ].join("\n"),
       { id: first.id },
     );
@@ -1193,6 +1220,10 @@ test("bang console creates, reuses, and persists only host.ns targets across app
     assert.match(second.value.output, /third/);
     assert.match(second.value.output, /fourth/);
     assert.equal(second.value.localGone, "undefined");
+    assert.equal(second.value.thirdRun.status, 0);
+    assert.match(second.value.thirdRun.stdout, /third/);
+    assert.equal(second.value.fourthRun.status, 0);
+    assert.match(second.value.fourthRun.stdout, /fourth/);
   } finally {
     await closeAllHostSessions("test done");
   }
@@ -1626,3 +1657,4 @@ test("host.observe.audio rejects non-audio bytes", async () => {
     /WAV, MP3, FLAC, and Ogg/,
   );
 });
+

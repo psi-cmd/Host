@@ -9,10 +9,10 @@
 - Reuse the exact flow id returned by `README_FIRST` (or a deliberately id-less `host_apply`); `host.ns` and the workspace are flow-local.
 - `host.id` is that same read-only flow id inside every apply. Treat it as the namespace identity for flow-owned persistent state.
 - Each apply is fresh JavaScript. Persist deliberate state through top-level `host.ns.*`, files, or external process state; unretained live handles close at apply cleanup.
-- `host.run` is one-shot. Every process launch names an explicit profile: built-ins are `windows-bash`, `windows-pwsh`, and `wsl-<distro>`; flows may register more with `host.profiles.register(...)`.
+- `host.run` is one-shot. Every process launch names an explicit profile: built-ins are `windows-bash`, `windows-pwsh`, `windows-pwsh-admin`, and `wsl-<distro>`; flows may register more with `host.profiles.register(...)`. `windows-pwsh-admin` is console-only, and only privileged command execution is raw-bang-only. JavaScript `host.open({ on: "windows-pwsh-admin" })` is allowed for creating/binding the persistent console object to `host.ns`; direct `host.run(...)`, admin handle `.run(...)`, and `host.ns.console.run(...)` command execution is rejected with a bang-syntax hint. Execute commands with a first-column bang console target such as `! host.ns.admin adminResult`; the optional trailing result target receives that command's `{status,stdout,stderr,error,...}` run record. If the apply deadline arrives before approval, Host reports `waiting for UAC` but keeps that pending console alive for the same flow; after the user approves the existing prompt, repeat the same `host.open(...)` binding on that flow and then reuse the bang target. Do not issue a second UAC request.
 - Flow-local profiles survive later applies with the same id and disappear with `host.close()` / runtime teardown.
 - Inside a known repository/tree, normal `rg`/`find` is preferred. For broad or full-machine discovery outside a known tree, use indexed tools instead of recursive scans: on Windows `es.exe` for filenames and `ATGUI.ps1` for file contents; in WSL `locate` for filenames.
-- Raw bang cells are first-column `! <profile> run [target]`, `console <target>`, `write <path>`, or `patch`, terminated by first-column `! <EOF>`. Prefer them for multiline or quoting-heavy shell payloads over embedding shell inside a JavaScript string; `run` may omit its target when the result is not needed.
+- Raw bang cells are first-column `! <profile> run [target]`, `console <console-target> [result-target]`, `write <path>`, or `patch`, terminated by first-column `! <EOF>`. Console reuse may use `! <target>`; a persistent `host.ns.*` console may also use `! <target> <result-target>` to bind that command's run record. Prefer raw cells for multiline or quoting-heavy shell payloads over embedding shell inside a JavaScript string; result targets receive the usual `{status,stdout,stderr,error,...}` record.
 - `host.message(targetId, text)` queues one-shot peer mail and returns `{from,to,queued:true}`. A receiving apply gets `mail:[{from,text}]`; every successfully queued mail is also appended to persistent receive history. `host.inbox.history({offset?,limit?,from?})` reads this flow's history, with negative offsets counting from the end and optional sender filtering. If one mail is returned its stored text is returned in full; multi-mail reads preview each message at 8,000 chars and mark incomplete text with `truncated:true` (including old backfill that was already incomplete).
 - `host.inbox.onMailAfterApplyOnce(callback|null)` arms one one-shot post-apply mail hook for this flow; `onMailAfterApply(...)` remains a compatibility alias. It fires after the current apply has ended when queued mail is available, without consuming that mail. Later `host_apply` calls without mail leave it armed. If a later apply actually claims queued mail for this flow, that consumption cancels the hook and the consuming apply result carries a warning.
 - `host.inbox.onMail(callback|null)` installs/cancels one process-local persistent mail listener for this flow. It survives later mail claims and receives `{pending,sequence,senders}` whenever new queued mail becomes observable while the flow has no active apply. `host.inbox.pendingCount({from?})` can count all queued mail or only mail from selected sender flow ids.
@@ -38,6 +38,7 @@ Locked built-ins:
 
 - `windows-bash` — native Git Bash; prefer for ordinary Windows work.
 - `windows-pwsh` — native PowerShell 7.
+- `windows-pwsh-admin` — native elevated PowerShell 7. It is console-only; JavaScript may create/bind the console object with `host.ns.admin = await host.open({ on: "windows-pwsh-admin" })`, but privileged PowerShell payloads must execute through raw bang console cells. Direct JS command APIs are rejected. After binding, use `! host.ns.admin result` when the caller needs the run record, then inspect `result.status`, `result.stdout`, `result.stderr`, or `result.error`. A Host apply may time out while the consent dialog is still pending; in that case the result says `waiting for UAC`, the pending console survives apply cleanup, and after approval a repeated `host.open(...)` on the same flow reclaims that same session. Never issue a second UAC request for that pending session.
 - `wsl-<distro>`, e.g. `wsl-ubuntu` — that WSL guest.
 
 Built-ins fix shell syntax, quoting, cwd conversion, and launcher. Do not pass `kind`, `distro`, `shell`, `via`, or other transport overrides. `host.profiles.list()` lists built-ins plus this flow's profiles; `host.environments` is the compatibility listing.
@@ -46,7 +47,7 @@ Register a temporary adapter with `host.profiles.register(name, adapter)`. `oneS
 
 `host.run({ on, cwd?, timeoutMs?, maxOutputChars? }, line)` starts a fresh process each time; its `cd` does not affect later calls. Chain dependent commands in one payload, use a workspace, or keep a console. Independent runs may use `Promise.all`. Run records contain `status` plus a serialized JavaScript `error`: normal process exits, including nonzero statuses, have `error: null`; timeouts have `error.name === "TimeoutError"` and `error.code === "ERR_HOST_COMMAND_TIMEOUT"`; spawn, stream, and capture failures retain their JavaScript error name and available system fields. One-shot output may be a tail; inspect `stdoutTruncated`, `stderrTruncated`, or `outputTruncated` and raise `maxOutputChars` when needed.
 
-`timeout` on `host_apply` is only the apply execution deadline and does not cancel an in-flight console command. If a child itself must stop by a deadline, use an OS-level timeout or leave work on a retained console and poll later. A lone `exit` closes a persistent console; use a child such as `bash -c "exit 7"` when only its status matters.
+`timeout` on `host_apply` is only the apply execution deadline and does not cancel an in-flight console command. Pending `windows-pwsh-admin` startup is likewise not cancelled: if UAC is still awaiting consent when the deadline arrives, Host reports `waiting for UAC` and keeps the same flow-scoped startup alive so approval can happen afterward; after approval, the next apply must use the same raw bang console target to reclaim that session and must not issue a second UAC request. If a child itself must stop by a deadline, use an OS-level timeout or leave work on a retained console and poll later. A lone `exit` closes a persistent console; use a child such as `bash -c "exit 7"` when only its status matters.
 
 ## Large strings
 
@@ -58,12 +59,12 @@ First-column bang cells keep commands, file bodies, and V4A patches outside Java
 
 ~~~text
 ! <profile> run [<target>]
-! <profile> console <target>
+! <profile> console <console-target> [<result-target>]
 ! <profile> write <path including spaces>
 ! <profile> patch
 ~~~
 
-A plain target is apply-local; `host.ns.<identifier>` can persist. `run` assigns its result when a target is present and otherwise discards it. For example:
+A plain target is apply-local; `host.ns.<identifier>` can persist. `run` assigns its result when a target is present and otherwise discards it. `console` keeps the console object at its console target and, when a separate result target is supplied, assigns that command's run record there. The console target and result target must differ. For example:
 
 ~~~text
 ! windows-pwsh run r
@@ -73,7 +74,20 @@ $x | Select-Object -First 3
 console.log(r.stdout);
 ~~~
 
-A full `console` header creates a missing target with `host.open({ on })`, then runs the payload; an existing target must be a Host console on the same profile. `! <target>` reuses an existing console. `write` uses the rest of its header as the path and discards the result; `patch` takes one complete V4A patch body and relative paths use the workspace.
+A full `console` header creates a missing target with `host.open({ on })`, then runs the payload; an existing target must be a Host console on the same profile. `! <target>` reuses an existing console. For persistent `host.ns.*` consoles, `! <target> <result-target>` is the compact reuse-and-bind form; bare local console identifiers use the full profile form when a result binding is needed, avoiding ambiguity with profile syntax. `write` uses the rest of its header as the path and discards the result; `patch` takes one complete V4A patch body and relative paths use the workspace.
+
+`windows-pwsh-admin` is stricter only at the command boundary: JavaScript may create and bind the console object, while privileged commands must use raw bang console cells so JavaScript string/template escaping cannot alter the PowerShell payload before execution. Canonical form:
+
+~~~text
+host.ns.admin = await host.open({ on: "windows-pwsh-admin" });
+! host.ns.admin adminResult
+$path = 'C:\\Program Files'
+Get-ChildItem -LiteralPath $path | Select-Object -First 3
+! <EOF>
+return { status: adminResult.status, stdout: adminResult.stdout, stderr: adminResult.stderr };
+~~~
+
+After that console exists, reuse it with `! host.ns.admin result` whenever the caller needs that command's run record, or `! host.ns.admin` for side effects only. The full `! windows-pwsh-admin console host.ns.admin result` form also remains valid. If the first apply returned `waiting for UAC` before the JS assignment completed, approve the already-open UAC prompt and repeat `host.ns.admin = await host.open({ on: "windows-pwsh-admin" })` on the same flow; Host reuses the pending flow-scoped admin session rather than launching another UAC request.
 
 Headers and the exact terminator line `! <EOF>` must start in column 1. Payload text is preserved literally rather than JS-escaped, so a literal `! <EOF>` line cannot occur inside it. Bang scanning precedes JavaScript lexing, so a first-column bang marker inside a comment or template is still protocol syntax. Operations are exactly `run`, `console`, `write`, and `patch`; there is no `shell` alias.
 

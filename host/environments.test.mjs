@@ -35,6 +35,14 @@ test("resolveHostEnvironment maps locked Windows profiles", (t) => {
   assert.equal(pwsh.shell, "pwsh");
   assert.ok(pwsh.exe);
 
+  const admin = resolveHostEnvironment({ on: "windows-pwsh-admin" });
+  assert.equal(admin.on, "windows-pwsh-admin");
+  assert.equal(admin.runtime, "windows-pwsh-admin");
+  assert.equal(admin.via, "native");
+  assert.equal(admin.platform, "windows");
+  assert.equal(admin.shell, "pwsh");
+  assert.ok(admin.exe);
+
   assert.throws(() => resolveHostEnvironment({ on: "windows" }), /windows-bash|windows-pwsh/);
   assert.throws(() => resolveHostEnvironment({ on: "windows-bash", shell: "pwsh" }), /locks shell/);
   assert.throws(() => resolveHostEnvironment({ on: "windows-bash", via: "wsl" }), /locks via/);
