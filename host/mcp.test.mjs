@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { bangHintForFailure, resolveReadmeFirst } from "./mcp.mjs";
+import { bangHintForFailure, handleHostEvalTool, resolveReadmeFirst } from "./mcp.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
 
 function runInlineModule(source) {
@@ -97,10 +97,18 @@ test("bang hint is suggested only for escaping-like embedded shell failures", ()
   );
 
   const alreadyBang = `! windows-bash run r\nprintf '%s\\n' "a'b"\n! <EOF>\nreturn r;`;
-  assert.equal(
+  assert.match(
     bangHintForFailure(alreadyBang, Object.assign(new SyntaxError("bad bang header"), { name: "BangSyntaxError" })),
-    null,
+    /protocol\/framing error/i,
   );
+
+  const missingEof = `! windows-bash run r\nprintf ok\n`;
+  const missingEofHint = bangHintForFailure(
+    missingEof,
+    Object.assign(new SyntaxError("bang syntax at line 1: missing ! <EOF>"), { name: "BangSyntaxError" }),
+  );
+  assert.match(missingEofHint, /reissue the same cell unchanged/i);
+  assert.match(missingEofHint, /append `! <EOF>`/);
 
   const badConsole = `await host.ns.console.run({ on: "windows-bash" }, "printf "x\\n"");`;
   assert.match(
@@ -112,6 +120,17 @@ test("bang hint is suggested only for escaping-like embedded shell failures", ()
     bangHintForFailure(`await unrelated.run("x");`, new SyntaxError("Unexpected token ';'")),
     null,
   );
+});
+
+test("host eval returns a dedicated hint when a raw bang cell is missing EOF", async () => {
+  const result = await handleHostEvalTool({
+    code: "! windows-bash run r\nprintf ok\n",
+  });
+  assert.equal(result.isError, true);
+  const payload = JSON.parse(result.content[0].text);
+  assert.match(payload.error, /missing ! <EOF>/);
+  assert.match(payload.hint, /reissue the same cell unchanged/i);
+  assert.match(payload.hint, /append `! <EOF>`/);
 });
 
 test("bang write hint is suggested for escaping-like inline file bodies", () => {
@@ -159,12 +178,12 @@ test("bang patch hint is suggested only when a V4A payload is lost to JavaScript
   );
 
   const alreadyBangPatch = `! windows-bash patch\n*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch\n! <EOF>`;
-  assert.equal(
+  assert.match(
     bangHintForFailure(
-      alreadyBangPatch,
+      alreadyBangPatch.slice(0, -"! <EOF>".length),
       Object.assign(new SyntaxError("missing ! <EOF>"), { name: "BangSyntaxError" }),
     ),
-    null,
+    /reissue the same cell unchanged/i,
   );
 });
 

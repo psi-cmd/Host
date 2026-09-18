@@ -42,10 +42,22 @@ const BANG_WRITE_ESCAPING_HINT =
   "This failure looks like JavaScript/string escaping around a path or inline file body passed to host.write. " +
   "Prefer a first-column raw bang write cell (`! <profile> write <path>` ... `! <EOF>`) so the path and file body are not JavaScript-escaped.";
 
+const BANG_PROTOCOL_HINT =
+  "This is a raw bang protocol/framing error, not a payload execution failure. " +
+  "Fix the bang header/framing named by the error and retry; preserve the payload unchanged when possible. " +
+  "Raw bang cells start at the first column and terminate with a first-column `! <EOF>` line.";
+
+const BANG_MISSING_EOF_HINT =
+  BANG_PROTOCOL_HINT +
+  " For missing `! <EOF>`, reissue the same cell unchanged and append `! <EOF>` only instead of reconstructing the payload.";
+
 export function bangHintForFailure(source, error) {
   const edit = String(source ?? "");
   const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? "");
-  if (/^BangSyntaxError:/i.test(message)) return null;
+  const bangSyntaxFailure = /^BangSyntaxError:/i.test(message) || /bang syntax at line \d+:/i.test(message);
+  if (bangSyntaxFailure) {
+    return /missing ! <EOF>/i.test(message) ? BANG_MISSING_EOF_HINT : BANG_PROTOCOL_HINT;
+  }
   const inlinePatch = /\bhost\.patch\s*\(/.test(edit) && /\*\*\*\s+Begin Patch|\*\*\*\s+(?:Add|Update|Delete) File:/m.test(edit);
   if (
     inlinePatch &&
