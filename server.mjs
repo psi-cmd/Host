@@ -39,6 +39,7 @@ import {
 } from "./gateway/oauth/provider.mjs";
 import { startPageBridgeServer } from "./gateway/page-bridge.mjs";
 import { startLoopbackMcpServer } from "./gateway/loopback-mcp.mjs";
+import { createHttpForwarder } from "./gateway/http-forward.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
 import { closeAllWslSessions } from "./gateway/wsl-tools.mjs";
 import { loadLocalMcpConfigFile, describeUpstream } from "./gateway/local-mcp/config.mjs";
@@ -57,6 +58,7 @@ import {
 const articlePdfRuntime = await createArticlePdfRuntime();
 
 const localMcpConfig = loadLocalMcpConfigFile();
+const httpForwarder = createHttpForwarder(localMcpConfig.httpForwards);
 registerMountScopes(localMcpConfig.sources.map((source) => source.scope));
 setLocalMcpSources(localMcpConfig.sources);
 if (localMcpConfig.missing) {
@@ -406,6 +408,7 @@ async function handleLocalMcpReload(req, res) {
   try {
     const scopes = req.query.scope ?? req.query.scopes ?? req.body?.scope ?? req.body?.scopes;
     const result = await reloadLocalMcpConfig({ scopes });
+    httpForwarder.setRoutes(result.httpForwards);
     for (const row of result.health) {
       console.log(formatLocalMcpHealthLog(row));
     }
@@ -426,6 +429,7 @@ app.get(["/", "/healthz"], (_req, res) => {
 
 app.get("/v1/local-mcp/reload", requireLoopback, handleLocalMcpReload);
 app.post("/v1/local-mcp/reload", requireLoopback, express.json({ limit: "32kb" }), handleLocalMcpReload);
+app.use((req, res, next) => httpForwarder.handle(req, res, next));
 
 if (authEnabled) {
   // OpenAI/MCP clients try RFC 8414 path insertion and path-append, not only the origin well-known.
@@ -505,6 +509,7 @@ const httpServer = app.listen(port, host, () => {
     );
   }
 });
+httpForwarder.attach(httpServer);
 const pageBridgeServer = PAGE_BRIDGE_ENABLED ? startPageBridgeServer() : null;
 const loopbackMcpServer = MCP_LOOPBACK_ENABLED
   ? startLoopbackMcpServer({
@@ -513,7 +518,6 @@ const loopbackMcpServer = MCP_LOOPBACK_ENABLED
       port: MCP_LOOPBACK_PORT,
     })
   : null;
-
 function closeServer(server) {
   if (!server) return Promise.resolve();
   return new Promise((resolve) => {
@@ -523,12 +527,17 @@ function closeServer(server) {
 
 async function shutdown(signal) {
   console.log(`Received ${signal}; shutting down ${APP_NAME}.`);
+  httpForwarder.close();
   await Promise.all([
     closeAllWslSessions(`server shutdown: ${signal}`),
     closeAllGatewaySessions(),
     articlePdfRuntime.close(),
   ]);
-  await Promise.all([closeServer(httpServer), closeServer(pageBridgeServer), closeServer(loopbackMcpServer)]);
+  await Promise.all([
+    closeServer(httpServer),
+    closeServer(pageBridgeServer),
+    closeServer(loopbackMcpServer),
+  ]);
   process.exit(0);
 }
 
@@ -543,6 +552,7 @@ process.on("SIGHUP", () => {
     console.log("Received SIGHUP; reloading local_mcp.json mounts.");
     try {
       const result = await reloadLocalMcpConfig();
+      httpForwarder.setRoutes(result.httpForwards);
       for (const row of result.health) {
         console.log(formatLocalMcpHealthLog(row));
       }

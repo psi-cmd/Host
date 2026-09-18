@@ -271,6 +271,7 @@ async function reloadLocalMcpConfigUnlocked({ scopes, probe = true, filePath } =
     ok: health.every((row) => row.ok),
     missing: Boolean(config.missing),
     filePath: config.filePath,
+    httpForwards: config.httpForwards,
     reloaded: selected.map(summarizeReloadSource),
     health,
   };

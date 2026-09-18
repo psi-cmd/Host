@@ -10,7 +10,7 @@ Each apply runs in a fresh JavaScript VM realm with a `host` global. `host.run({
 
 Flows can exchange free-form model context through `host.message(targetId, text)`, and the target id does not need a current namespace in this Host process. Delivery is tied to the target flow id, not to a console: if the target apply is still running, the text is attached when that result is wrapped; otherwise it is attached to the target's next result as optional mail. Pending delivery remains one-shot and process-local, while every successfully queued mail is also appended to a persistent receive history. `host.inbox.history({ offset?, limit?, from? })` reads that history for the current flow; negative offsets count from the end and `from` optionally filters sender flow ids. A single-result history read returns the stored text in full; multi-result reads preview each message at 8,000 characters and add `truncated: true` whenever the returned text is incomplete. Old history backfilled from Host apply telemetry can also carry `truncated: true` when the original logged preview was already incomplete. The runtime intentionally does not classify message kinds or impose an evidence schema.
 
-Profiles lock transport, shell syntax, quoting, cwd conversion, and spawn behavior as one decision:
+Profiles lock transport, shell syntax, quoting, cwd conversion, and spawn behavior as one decision. Remote machines connected through HostLink choose their own profile name; those profiles are process-wide, appear automatically in `host.profiles.list()` for every flow, and disappear on disconnect:
 
 - `windows-bash`
 - `windows-pwsh`
@@ -19,9 +19,11 @@ Profiles lock transport, shell syntax, quoting, cwd conversion, and spawn behavi
 
 There is no default profile and no `shell` alias.
 
+HostLink profiles currently expose `run`, `console`, `write`, and `patch`. `write` and `patch` are lowered through the connected shell, so the remote machine does not need Node, Python, or a second file-transfer service. `read`, `replace`, and remote workspace routing are not yet exposed.
+
 ## Files and workspace
 
-Use `host.read`, `host.replace`, `host.write`, and `host.patch`. Relative paths require the flow-local `host.workspace` to be set; absolute paths describe themselves. `host.patch` accepts complete Codex V4A patches.
+Use `host.read`, `host.replace`, `host.write`, and `host.patch`. Relative paths on built-in file profiles require the flow-local `host.workspace` to be set; absolute paths describe themselves. HostLink `write`/`patch` currently interpret relative paths in the remote shell's launch cwd, so prefer absolute paths when targeting a connected profile. `host.patch` accepts complete Codex V4A patches.
 
 Every apply-local string has synchronous `seek(patterns, { maxChars? })`, which projects literal/RegExp matches into a bounded plain string with source coordinates and context. The default budget is 12,000 characters.
 

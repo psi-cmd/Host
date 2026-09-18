@@ -1,0 +1,4 @@
+*
+!.gitignore
+!darwin-arm64
+!darwin-x86_64

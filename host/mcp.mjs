@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated.mjs";
+import { startHostLinkServer } from "./link-server.mjs";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
 import { logHostApply, logHostReadme } from "./apply-log.mjs";
 import {
@@ -252,7 +253,20 @@ async function startStdio() {
   const server = createJsShellMcpServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);
+  let linkServer = null;
+  try {
+    linkServer = await startHostLinkServer();
+    process.stderr.write(
+      `[mcp:js-shell] host link ready on 127.0.0.1:${linkServer.port} (pid ${linkServer.pid})\n`,
+    );
+  } catch (error) {
+    logHostMcpUnhandled("host-link-startup", error);
+  }
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    await linkServer?.close().catch(() => {});
     await closeAllHostSessions("stdio mcp shutdown").catch(() => {});
     await closeAllHostMcpClients().catch(() => {});
     try {
@@ -262,6 +276,7 @@ async function startStdio() {
     }
     process.exit(0);
   };
+  process.stdin.once("end", () => void shutdown());
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
 }

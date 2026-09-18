@@ -85,6 +85,41 @@ function validateHttpUpstream(upstream, sourceLabel) {
   return { type: "http", url: url.href };
 }
 
+function validateHttpForwards(value, filePath) {
+  if (value == null) return [];
+  if (!Array.isArray(value)) throw new Error(`${filePath}: "httpForwards" must be an array.`);
+  const seenPaths = new Set();
+  return value.map((entry, index) => {
+    const label = `${filePath} httpForwards[${index}]`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error(`${label} must be an object.`);
+    }
+    const publicPath = assertNonEmptyString(entry.path, `${label}.path`);
+    if (!publicPath.startsWith("/") || publicPath.includes("?") || publicPath.includes("#")) {
+      throw new Error(`${label}.path must be an absolute URL path without query or fragment.`);
+    }
+    const normalizedPath = publicPath.length > 1 ? publicPath.replace(/\/+$/, "") : publicPath;
+    if (seenPaths.has(normalizedPath)) throw new Error(`${filePath}: duplicate HTTP forward path ${JSON.stringify(normalizedPath)}.`);
+    seenPaths.add(normalizedPath);
+
+    const upstreamText = assertNonEmptyString(entry.upstream, `${label}.upstream`);
+    let upstream;
+    try {
+      upstream = new URL(upstreamText);
+    } catch {
+      throw new Error(`${label}.upstream is not a valid URL: ${upstreamText}`);
+    }
+    if (upstream.protocol !== "http:") throw new Error(`${label}.upstream must use http:.`);
+    if (!LOOPBACK_HOSTS.has(upstream.hostname.toLowerCase())) {
+      throw new Error(`${label}.upstream host must be loopback; got ${JSON.stringify(upstream.hostname)}.`);
+    }
+    if (upstream.pathname !== "/" || upstream.search || upstream.hash) {
+      throw new Error(`${label}.upstream must name only a loopback HTTP origin; request paths are preserved.`);
+    }
+    return { path: normalizedPath, upstream: upstream.origin };
+  });
+}
+
 function validateStdioUpstream(upstream, sourceLabel, { configDir }) {
   const command = assertNonEmptyString(upstream.command, `${sourceLabel}.upstream.command`);
   let args = [];
@@ -326,6 +361,8 @@ export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json" } = {}) {
     throw new Error(`${filePath}: "sources" must be an array.`);
   }
 
+  const httpForwards = validateHttpForwards(raw.httpForwards, filePath);
+
   const configDir = path.dirname(path.resolve(filePath));
   const seenIds = new Set();
   const seenScopes = new Set();
@@ -414,13 +451,13 @@ export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json" } = {}) {
     });
   }
 
-  return { sources, filePath };
+  return { sources, httpForwards, filePath };
 }
 
 export function loadLocalMcpConfigFile(filePath = process.env.MCP_LOCAL_MCP_FILE || DEFAULT_LOCAL_MCP_FILE) {
   const resolved = path.resolve(filePath);
   if (!fs.existsSync(resolved)) {
-    return { sources: [], filePath: resolved, missing: true };
+    return { sources: [], httpForwards: [], filePath: resolved, missing: true };
   }
   let rawText;
   try {

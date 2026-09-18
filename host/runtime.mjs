@@ -35,6 +35,7 @@ import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
 import { transformBangCells } from "./bang.mjs";
+import { createHostLinkFileOps } from "./link-files.mjs";
 import { seekText } from "./seek.mjs";
 import { appendHostMail, readHostMailHistory } from "./mail-store.mjs";
 import { spawnElevatedPowerShellHost } from "./windows-elevated-pwsh.mjs";
@@ -62,6 +63,7 @@ const FLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PROFILE_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const sessions = new Map();
 const namespaces = new Map();
+const connectedProfiles = new Map();
 const pendingMessages = new Map();
 const inboxWaiters = new Map();
 const inboxOnMailAfterApplyCallbacks = new Map();
@@ -386,7 +388,7 @@ export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
   try {
     const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
     const on = String(bag.on ?? "").trim().toLowerCase();
-    const dynamic = dynamicProfiles?.get?.(on);
+    const dynamic = dynamicProfiles?.get?.(on) || connectedProfiles.get(on);
     if (dynamic) {
       const allowed = new Set(["on", "cwd", "timeoutMs", "maxOutputChars"]);
       for (const field of Object.keys(bag)) {
@@ -832,6 +834,55 @@ function normalizeDynamicProfile(name, input) {
     capabilities,
     adapter: Object.freeze({ oneShot: oneShot || null, console: consoleAdapter }),
   });
+}
+
+export function attachConnectedProfile(name, adapter, metadata = {}) {
+  const profile = normalizeDynamicProfile(name, adapter);
+  if (listHostEnvironments().some((item) => item.on === profile.on)) {
+    throw new Error(`profile ${JSON.stringify(profile.on)} is built in and cannot be replaced by HostLink`);
+  }
+  for (const slot of namespaces.values()) {
+    if (slot.profiles?.has(profile.on)) {
+      throw new Error(`profile ${JSON.stringify(profile.on)} is already registered by a Host flow`);
+    }
+  }
+  const connected = Object.freeze({
+    ...profile,
+    capabilities: Object.freeze([...profile.capabilities, "write", "patch"]),
+    connected: true,
+    connectionId: String(metadata.connectionId || ""),
+    shell: String(metadata.shell || ""),
+    description: metadata.description == null ? profile.description : String(metadata.description),
+  });
+  connectedProfiles.set(profile.on, connected);
+  return {
+    on: connected.on,
+    connected: true,
+    description: connected.description,
+    capabilities: [...connected.capabilities],
+    shell: connected.shell,
+  };
+}
+
+export function detachConnectedProfile(name, connectionId = "") {
+  const on = String(name ?? "").trim().toLowerCase();
+  const current = connectedProfiles.get(on);
+  if (!current) return { on, removed: false };
+  const expected = String(connectionId || "");
+  if (expected && current.connectionId !== expected) return { on, removed: false };
+  connectedProfiles.delete(on);
+  return { on, removed: true };
+}
+
+export function listConnectedProfiles() {
+  return [...connectedProfiles.values()].map((profile) => ({
+    on: profile.on,
+    dynamic: false,
+    connected: true,
+    description: profile.description,
+    capabilities: [...profile.capabilities],
+    shell: profile.shell,
+  }));
 }
 
 function spawnGitBashHost(profile) {
@@ -1438,7 +1489,8 @@ function listFlowProfiles(flowId) {
     description: profile.description,
     capabilities: [...profile.capabilities],
   }));
-  return [...builtins, ...dynamic];
+  const connected = listConnectedProfiles();
+  return [...builtins, ...connected, ...dynamic];
 }
 
 function detachConsoleFromNamespaces(session) {
@@ -1521,7 +1573,7 @@ function hostFs(flowId) {
   return createHostFsApi(ensureNamespace(flowId), {
     resolveProfile(profile) {
       const on = String(profile?.on ?? "").trim().toLowerCase();
-      if (profileRegistryFor(flowId).has(on)) {
+      if (profileRegistryFor(flowId).has(on) || connectedProfiles.has(on)) {
         throw new Error(`profile ${JSON.stringify(on)} does not provide files`);
       }
       const resolved = resolveFlowProfile(flowId, profile);
@@ -1759,6 +1811,22 @@ export function createHostApi(
   if (!flowId) throw new HostEditError("flow id is required");
   if (!applyGate.observations) applyGate.observations = [];
   const fsFor = () => hostFs(flowId);
+  const connectedFileOpsFor = (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value) || value.on == null) return null;
+    const on = String(value.on).trim().toLowerCase();
+    const connected = connectedProfiles.get(on);
+    if (!connected) return null;
+    return createHostLinkFileOps({
+      shell: connected.shell,
+      execute(command, options = {}) {
+        return hostApi.run(
+          { on: connected.on, maxOutputChars: options.maxOutputChars },
+          command,
+          RAW_BANG_RUN,
+        );
+      },
+    });
+  };
   const hostApi = {
     get id() {
       return flowId;
@@ -1784,6 +1852,9 @@ export function createHostApi(
           if (listHostEnvironments().some((item) => item.on === profile.on)) {
             throw new Error(`profile ${JSON.stringify(profile.on)} is built in and cannot be replaced`);
           }
+          if (connectedProfiles.has(profile.on)) {
+            throw new Error(`profile ${JSON.stringify(profile.on)} is connected through HostLink and cannot be shadowed by a flow-local profile`);
+          }
           profileRegistryFor(flowId).set(profile.on, profile);
           return {
             on: profile.on,
@@ -1806,6 +1877,17 @@ export function createHostApi(
             capabilities: [...dynamic.capabilities],
           };
         }
+        const connected = connectedProfiles.get(on);
+        if (connected) {
+          return {
+            on: connected.on,
+            dynamic: false,
+            connected: true,
+            description: connected.description,
+            capabilities: [...connected.capabilities],
+            shell: connected.shell,
+          };
+        }
         const builtin = listFlowProfiles(flowId).find((item) => item.on === on && !item.dynamic);
         return builtin || null;
       },
@@ -1825,12 +1907,16 @@ export function createHostApi(
       return fsFor().read(...args);
     },
     write(...args) {
+      const remote = connectedFileOpsFor(args[0]);
+      if (remote) return remote.write(args[1], args[2]);
       return fsFor().write(...args);
     },
     replace(...args) {
       return fsFor().replace(...args);
     },
     patch(...args) {
+      const remote = connectedFileOpsFor(args[0]);
+      if (remote) return remote.patch(args[1]);
       return fsFor().patch(...args);
     },
     observe: {

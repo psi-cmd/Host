@@ -9,6 +9,47 @@
 - `logging/` contains HTTP access and page-bridge JSONL logging.
 - `article/` contains article PDF and structured-content tool handlers.
 - `wsl-tools.mjs` owns WSL/Windows shell and PTY sessions.
+- `http-forward.mjs` provides generic configured HTTP/Upgrade forwarding to loopback services. It has no HostLink-specific behavior.
+
+## HostLink reverse profiles
+
+The Host stdio child starts its own loopback HTTP sidecar. That sidecar serves the bootstrap files and owns a standard WebSocket endpoint at `/host-link/connect`; after the WebSocket handshake, Host interprets WebSocket payload bytes as the HostLink stream. A target machine declares its own profile name and, while the connection is alive, that name appears automatically in every Host flow's `host.profiles.list()`. `run`/`console` use the stream directly; raw-bang `write`/`patch` are encoded and lowered through that same remote shell rather than adding a separate file-transfer protocol.
+
+The ChatGPT Tools APP does not know the HostLink protocol. `local_mcp.json` contains a generic HTTP-forward mapping from the public `/host-link` prefix to the Host sidecar's loopback HTTP origin. The same config gives the stdio Host child the selected local port:
+
+```json
+{
+  "httpForwards": [
+    { "path": "/host-link", "upstream": "http://127.0.0.1:8792" }
+  ],
+  "sources": [
+    {
+      "id": "js-shell",
+      "upstream": {
+        "command": "node",
+        "args": ["host/mcp.mjs"],
+        "env": { "HOST_LINK_HTTP_PORT": "8792" }
+      }
+    }
+  ]
+}
+```
+
+Bootstrap files are served without MCP/OAuth protocol involvement:
+
+```text
+/host-link/connect.sh
+/host-link/connect.ps1
+/host-link/connect.cmd
+/host-link/connect      # WebSocket endpoint
+/host-link/bin/<target> # optional native bootstrap helper
+```
+
+Run a downloaded script with the desired profile name, for example `sh connect.sh lab-pc` or `./connect.ps1 lab-pc`. Unix bootstrap prefers `websocat` when it exists; otherwise `connect.sh` falls back to a WebSocket client implemented entirely with the Python 3 standard library and launches `/bin/sh` behind it. This keeps old Alpine/iSH usable with `apk add python3` and no pip packages. If neither dependency exists, clean macOS machines may use a Host-published native helper: the script detects `Darwin arm64` / `Darwin x86_64`, downloads the matching helper into `mktemp -d`, verifies the SHA-256 embedded in that generated script, executes it, and removes the temporary directory when the bootstrap exits. The helper dynamically links macOS Foundation for TLS/WebSocket and therefore does not require Python, Homebrew, Xcode, or another runtime on the target machine. Windows PowerShell uses the built-in .NET `ClientWebSocket`.
+
+Native helpers are deliberately a Host concern, not a Gateway concern. Build the Darwin artifacts on macOS with `host/native/build-darwin.sh all`; by default they are read from `host/native-bin/` at Host sidecar startup, or `HOST_LINK_NATIVE_DIR` can point at another artifact directory. Host computes each binary's SHA-256 at startup and only advertises architectures whose artifact actually exists. The generic Gateway forwards helper GETs and WebSocket Upgrade traffic under `/host-link` unchanged.
+
+The bootstrap scripts derive their `/host-link/connect` URL inside Host from the incoming request, including `X-Forwarded-Proto` / `X-Forwarded-Host` preserved by the generic gateway proxy.
 
 ## Scopes
 
@@ -24,7 +65,7 @@ No `scope` query means no tools are exposed. Repeated and comma-separated values
 
 ## `local_mcp.json`
 
-Each source declares a unique non-builtin `scope` and either a loopback HTTP upstream or a stdio command. The default file remains at the repository root; override it with `MCP_LOCAL_MCP_FILE`.
+Each source declares a unique non-builtin `scope` and either a loopback HTTP upstream or a stdio command. Top-level `httpForwards` optionally maps public path prefixes to loopback HTTP origins; request paths are preserved and standard WebSocket Upgrade traffic is proxied transparently. The default file remains at the repository root; override it with `MCP_LOCAL_MCP_FILE`.
 
 ```json
 {
