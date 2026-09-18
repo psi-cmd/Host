@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { normalizeObjectSchema } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import { z } from "zod";
@@ -201,11 +201,7 @@ function scheduleEnsuredRestart(source, { delayMs = 1_000 } = {}) {
   ensureRestartTimers.set(scope, timer);
 }
 
-async function closeSession(scope) {
-  const session = sessionsByScope.get(scope);
-  if (!session) return;
-  session.intentionalClose = true;
-  evictSession(session);
+async function closeSessionTransport(session) {
   try {
     await session.client.close();
   } catch {
@@ -216,6 +212,14 @@ async function closeSession(scope) {
   } catch {
     // best-effort
   }
+}
+
+async function closeSession(scope) {
+  const session = sessionsByScope.get(scope);
+  if (!session) return;
+  session.intentionalClose = true;
+  evictSession(session);
+  await closeSessionTransport(session);
 }
 
 export async function closeAllGatewaySessions() {
@@ -739,22 +743,39 @@ async function refreshUpstreamTools(session, { forceRefresh = false } = {}) {
   if (!forceRefresh && session.tools.length > 0 && Date.now() - session.toolsFetchedAt < staleMs) {
     return;
   }
-  const listed = await session.client.listTools();
+  let listed;
+  try {
+    listed = await session.client.listTools();
+  } catch (error) {
+    throw handleUpstreamFailure(session, error);
+  }
   session.tools = Array.isArray(listed?.tools) ? listed.tools : [];
   session.toolsFetchedAt = Date.now();
   rebuildToolScopeIndex();
+}
+
+function handleUpstreamFailure(session, error) {
+  if (error?.code === ErrorCode.RequestTimeout && session.source.ensure?.restart) {
+    session.intentionalClose = true;
+    if (evictSession(session)) {
+      void closeSessionTransport(session);
+      scheduleEnsuredRestart(session.source);
+    }
+  }
+
+  const hint = session.source.ensure?.disconnectHint?.trim();
+  if (session.closed && hint && error instanceof Error && !error.message.includes(hint)) {
+    // Keep the original McpError instance (and therefore its numeric code/data).
+    error.message = `${error.message}\n${hint}`;
+  }
+  return error;
 }
 
 async function callUpstreamTool(session, request) {
   try {
     return await session.client.callTool(request);
   } catch (error) {
-    const hint = session.source.ensure?.disconnectHint?.trim();
-    if (session.closed && hint && error instanceof Error && !error.message.includes(hint)) {
-      // Keep the original McpError instance (and therefore its numeric code/data).
-      error.message = `${error.message}\n${hint}`;
-    }
-    throw error;
+    throw handleUpstreamFailure(session, error);
   }
 }
 

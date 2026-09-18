@@ -28,8 +28,10 @@ import {
   setLocalMcpSources,
   stdioTransportEnv,
 } from "../../gateway/local-mcp/gateway.mjs";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 test("default local MCP paths remain anchored at the repository root", () => {
   const expectedConfig = fileURLToPath(new URL("../../local_mcp.json", import.meta.url));
@@ -577,6 +579,81 @@ test("gateway automatically respawns a stdio upstream after it exits", async () 
     await new Promise((resolve) => setTimeout(resolve, 1_100));
     assert.equal(fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/).length, 2);
   } finally {
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gateway recycles an ensured stdio upstream after an MCP request timeout", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-timeout-ensure-"));
+  const startFile = path.join(dir, "starts.txt");
+  const source = {
+    id: "timeout-stdio",
+    title: "TimeoutStdio",
+    scope: "local.timeout-stdio",
+    ensure: {
+      restart: true,
+      disconnectHint: "The timed-out upstream lost its in-process state.",
+    },
+    README_FIRST: "",
+    upstream: {
+      type: "stdio",
+      command: process.execPath,
+      args: [fixture],
+      env: { FAKE_STDIO_START_FILE: startFile },
+      cwd: "",
+    },
+    upstreamAuth: { type: "none" },
+    export: {
+      allowTools: ["echo_stdio"],
+      serverInstructions: "timeout stdio",
+      toolOverrides: {},
+    },
+  };
+  const originalListTools = Client.prototype.listTools;
+  let remainingTimeouts = 4;
+  Client.prototype.listTools = function listToolsWithInjectedTimeouts(...args) {
+    if (remainingTimeouts > 0) {
+      remainingTimeouts -= 1;
+      return Promise.reject(
+        McpError.fromError(ErrorCode.RequestTimeout, "Request timed out", { timeout: 60_000 }),
+      );
+    }
+    return originalListTools.apply(this, args);
+  };
+
+  registerMountScopes([source.scope]);
+  setLocalMcpSources([source]);
+  try {
+    const attempts = await Promise.allSettled(
+      Array.from({ length: 4 }, () =>
+        listGatewayToolsForScope(source.scope, { forceRefresh: true }),
+      ),
+    );
+    assert.equal(attempts.every((attempt) => attempt.status === "rejected"), true);
+    for (const attempt of attempts) {
+      assert.equal(attempt.reason.code, ErrorCode.RequestTimeout);
+      assert.match(attempt.reason.message, /lost its in-process state/);
+    }
+
+    const deadline = Date.now() + 5_000;
+    while (
+      Date.now() < deadline &&
+      (!fs.existsSync(startFile) || fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/).length < 2)
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/).length, 2);
+
+    const tools = await listGatewayToolsForScope(source.scope, { forceRefresh: true });
+    assert.deepEqual(tools.map((tool) => tool.name), ["echo_stdio"]);
+    const result = await callGatewayTool(source.scope, "echo_stdio", { text: "after-timeout" });
+    assert.match(JSON.stringify(result), /stdio:after-timeout/);
+  } finally {
+    Client.prototype.listTools = originalListTools;
     await closeAllGatewaySessions();
     setLocalMcpSources([]);
     registerMountScopes([]);

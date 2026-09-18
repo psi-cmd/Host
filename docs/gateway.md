@@ -85,9 +85,10 @@ Each source declares a unique non-builtin `scope` and either a loopback HTTP ups
 HTTP upstreams must be loopback. Stdio upstreams accept Cursor-style `command`, `args`, `env`, and `cwd`; `${ENV_VAR}` interpolation uses the gateway environment. ChatGPT bearer tokens never pass through to an upstream. HTTP credentials use `upstreamAuth` (`none`, `bearer`, or `header`); stdio sources do not use it.
 
 Gateway-owned stdio sources may opt into supervision with
-`"ensure": { "restart": true, "disconnectHint": "..." }`. Unexpected child exits evict the
-dead session and start a replacement. `disconnectHint` is optional; when set, it is appended to
-the disconnect error without replacing the original MCP error code. Intentional closes do not
+`"ensure": { "restart": true, "disconnectHint": "..." }`. Unexpected child exits and MCP
+request timeouts evict the unhealthy session, close its transport, and start one replacement.
+`disconnectHint` is optional; when set, it is appended to the failure without replacing the
+original MCP error code. Intentional closes do not
 invoke the supervisor: config reload keeps using its existing probe/restart path, while normal
 gateway shutdown does not start a replacement.
 
