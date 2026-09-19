@@ -28,9 +28,14 @@ export class PatchParseError extends Error {
 }
 
 export class PatchApplyError extends Error {
-  constructor(message) {
+  constructor(message, details = {}) {
     super(message);
     this.name = "PatchApplyError";
+    this.code = details.code || "PATCH_APPLY_ERROR";
+    if (details.filePath != null) this.filePath = details.filePath;
+    if (details.hunkIndex != null) this.hunkIndex = details.hunkIndex;
+    if (details.matchMode != null) this.matchMode = details.matchMode;
+    if (Array.isArray(details.matchLines)) this.matchLines = [...details.matchLines];
   }
 }
 
@@ -352,63 +357,66 @@ function normalise(value) {
     .replace(/[\u00A0\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u202F\u205F\u3000]/g, " ");
 }
 
+const SEQUENCE_MATCHERS = [
+  ["exact", (left, right) => left === right],
+  ["trim-end", (left, right) => left.trimEnd() === right.trimEnd()],
+  ["trim", (left, right) => left.trim() === right.trim()],
+  ["normalized", (left, right) => normalise(left) === normalise(right)],
+];
+
+function seekSequenceDiagnostic(lines, pattern, start, eof) {
+  if (pattern.length === 0) return { index: start, secondIndex: -1, mode: "empty" };
+  if (pattern.length > lines.length) return { index: -1, secondIndex: -1, mode: null };
+  const searchStart = eof && lines.length >= pattern.length ? lines.length - pattern.length : start;
+  const last = lines.length - pattern.length;
+  for (const [mode, equals] of SEQUENCE_MATCHERS) {
+    let firstIndex = -1;
+    let secondIndex = -1;
+    for (let i = searchStart; i <= last; i += 1) {
+      let ok = true;
+      for (let p = 0; p < pattern.length; p += 1) {
+        if (!equals(lines[i + p], pattern[p])) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      if (firstIndex < 0) firstIndex = i;
+      else {
+        secondIndex = i;
+        break;
+      }
+      if (eof) break;
+    }
+    if (firstIndex >= 0) return { index: firstIndex, secondIndex, mode };
+  }
+  return { index: -1, secondIndex: -1, mode: null };
+}
+
 /** Find `pattern` in `lines` at or after `start`. Decreasing strictness, matching Codex. */
 export function seekSequence(lines, pattern, start, eof) {
   if (pattern.length === 0) return start;
-  if (pattern.length > lines.length) return -1;
-  const searchStart = eof && lines.length >= pattern.length ? lines.length - pattern.length : start;
-  const last = lines.length - pattern.length;
-  for (let i = searchStart; i <= last; i += 1) {
-    let ok = true;
-    for (let p = 0; p < pattern.length; p += 1) {
-      if (lines[i + p] !== pattern[p]) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) return i;
-  }
-  for (let i = searchStart; i <= last; i += 1) {
-    let ok = true;
-    for (let p = 0; p < pattern.length; p += 1) {
-      if (lines[i + p].trimEnd() !== pattern[p].trimEnd()) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) return i;
-  }
-  for (let i = searchStart; i <= last; i += 1) {
-    let ok = true;
-    for (let p = 0; p < pattern.length; p += 1) {
-      if (lines[i + p].trim() !== pattern[p].trim()) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) return i;
-  }
-  for (let i = searchStart; i <= last; i += 1) {
-    let ok = true;
-    for (let p = 0; p < pattern.length; p += 1) {
-      if (normalise(lines[i + p]) !== normalise(pattern[p])) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) return i;
-  }
-  return -1;
+  return seekSequenceDiagnostic(lines, pattern, start, eof).index;
+}
+
+function patchLinesPreview(lines, maxChars = 240) {
+  const text = lines.join("\n");
+  if (text.length <= maxChars) return JSON.stringify(text);
+  return JSON.stringify(`${text.slice(0, maxChars)}… <${text.length - maxChars} chars omitted>`);
 }
 
 function computeReplacements(originalLines, filePath, chunks) {
   const replacements = [];
   let lineIndex = 0;
-  for (const chunk of chunks) {
+  for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
+    const chunk = chunks[chunkIndex];
     if (chunk.changeContext != null) {
       const idx = seekSequence(originalLines, [chunk.changeContext], lineIndex, false);
       if (idx < 0) {
-        throw new PatchApplyError(`Failed to find context '${chunk.changeContext}' in ${filePath}`);
+        throw new PatchApplyError(
+          `PATCH_NO_CONTEXT_MATCH: update hunk ${chunkIndex + 1} in ${filePath} found 0 matches for change context ${JSON.stringify(chunk.changeContext)}`,
+          { code: "PATCH_NO_CONTEXT_MATCH", filePath, hunkIndex: chunkIndex + 1 },
+        );
       }
       lineIndex = idx + 1;
     }
@@ -419,15 +427,32 @@ function computeReplacements(originalLines, filePath, chunks) {
       continue;
     }
     let pattern = chunk.oldLines;
-    let found = seekSequence(originalLines, pattern, lineIndex, Boolean(chunk.isEndOfFile));
+    let match = seekSequenceDiagnostic(originalLines, pattern, lineIndex, Boolean(chunk.isEndOfFile));
+    let found = match.index;
     let newSlice = chunk.newLines;
     if (found < 0 && pattern.at(-1) === "") {
       pattern = pattern.slice(0, -1);
       if (newSlice.at(-1) === "") newSlice = newSlice.slice(0, -1);
-      found = seekSequence(originalLines, pattern, lineIndex, Boolean(chunk.isEndOfFile));
+      match = seekSequenceDiagnostic(originalLines, pattern, lineIndex, Boolean(chunk.isEndOfFile));
+      found = match.index;
     }
     if (found < 0) {
-      throw new PatchApplyError(`Failed to find expected lines in ${filePath}:\n${chunk.oldLines.join("\n")}`);
+      throw new PatchApplyError(
+        `PATCH_NO_HUNK_MATCH: Failed to find expected lines for update hunk ${chunkIndex + 1} in ${filePath}; found 0 matches after line ${lineIndex + 1}; expected ${pattern.length} line(s) ${patchLinesPreview(pattern)}`,
+        { code: "PATCH_NO_HUNK_MATCH", filePath, hunkIndex: chunkIndex + 1 },
+      );
+    }
+    if (match.secondIndex >= 0) {
+      throw new PatchApplyError(
+        `PATCH_AMBIGUOUS_HUNK_MATCH: update hunk ${chunkIndex + 1} in ${filePath} matched multiple locations at lines ${found + 1} and ${match.secondIndex + 1} using ${match.mode} matching; add more context`,
+        {
+          code: "PATCH_AMBIGUOUS_HUNK_MATCH",
+          filePath,
+          hunkIndex: chunkIndex + 1,
+          matchMode: match.mode,
+          matchLines: [found + 1, match.secondIndex + 1],
+        },
+      );
     }
     replacements.push([found, pattern.length, [...newSlice]]);
     lineIndex = found + pattern.length;

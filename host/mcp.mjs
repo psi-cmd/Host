@@ -174,6 +174,7 @@ export async function handleHostEvalTool({ code, timeout, id }) {
             {
               id: sessionId,
               error: error instanceof Error ? error.message : String(error),
+              ...(error?.hostTraceback ? { traceback: String(error.hostTraceback) } : {}),
               ...(hint ? { hint } : {}),
               ...(mail.length ? { mail } : {}),
             },

@@ -111,6 +111,7 @@ export function buildHostApplyEntry({
     sourceSha256: sourceSha256(text),
     apis: listHostApis(text),
   };
+  if (!ok && error?.hostTraceback) entry.traceback = String(error.hostTraceback);
   if (readmeReceipt) entry.readmeReceipt = String(readmeReceipt);
   if (effectiveManualSha256) entry.effectiveManualSha256 = String(effectiveManualSha256);
   if (receiptManualSha256) entry.receiptManualSha256 = String(receiptManualSha256);

@@ -147,6 +147,7 @@ test("buildHostApplyEntry keeps full source and truncates value", () => {
 test("buildHostApplyEntry records failures without a value", () => {
   const error = new Error("host apply deadline exceeded after 200ms");
   error.sessionId = "hdeadbeef";
+  error.hostTraceback = "op[1] host.write(\"a.txt\", <string 999 chars>) -> ok [2ms]\nhost_apply -> ERROR Error: deadline";
   const entry = buildHostApplyEntry({
     source: "await host.run('sleep 5')",
     idAllocated: false,
@@ -158,6 +159,7 @@ test("buildHostApplyEntry records failures without a value", () => {
   assert.match(entry.error, /deadline exceeded/);
   assert.equal(entry.value, undefined);
   assert.deepEqual(entry.apis, ["run"]);
+  assert.equal(entry.traceback, error.hostTraceback);
 });
 
 test("README and apply log entries carry protocol receipt telemetry", () => {
@@ -294,6 +296,7 @@ test("handleHostEvalTool records errors and observe stubs without image bytes", 
   assert.equal(rows.length, 2);
   assert.equal(rows[0].ok, false);
   assert.match(rows[0].error, /boom/);
+  assert.match(rows[0].traceback, /host_apply -> ERROR Error: boom/);
   assert.equal(rows[1].ok, true);
   assert.deepEqual(rows[1].observe, [{ mimeType: "image/png", bytes: PNG_1X1.length }]);
   assert.equal(JSON.stringify(rows[1]).includes(PNG_1X1.toString("base64")), false);

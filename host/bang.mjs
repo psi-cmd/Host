@@ -45,10 +45,19 @@ const RESERVED_BARE_TARGETS = new Set([
 ]);
 
 export class BangSyntaxError extends SyntaxError {
-  constructor(message, headerLine) {
-    super(`bang syntax at line ${headerLine}: ${message}`);
+  constructor(message, headerLine, bangIndex = null) {
+    const referent = bangIndex == null ? "" : ` [bang[${Number(bangIndex)}]@L${headerLine}]`;
+    super(`bang syntax at line ${headerLine}: ${message}${referent}`);
     this.name = "BangSyntaxError";
     this.headerLine = headerLine;
+    this.bangIndex = bangIndex == null ? null : Number(bangIndex);
+    this.detail = String(message);
+  }
+
+  setBangIndex(bangIndex) {
+    this.bangIndex = Number(bangIndex);
+    this.message = `bang syntax at line ${this.headerLine}: ${this.detail} [bang[${this.bangIndex}]@L${this.headerLine}]`;
+    return this;
   }
 }
 
@@ -189,14 +198,22 @@ export function transformBangCells(input) {
   const dispatcherName = dispatcherNameFor(source);
   const cells = [];
   const apis = new Set();
+  let bangIndex = 0;
 
   for (let index = 0; index < lines.length; index += 1) {
     const headerLine = lines[index];
     if (!headerLine.text.startsWith("! ")) continue;
-    const header = parseHeader(headerLine);
+    const currentBangIndex = ++bangIndex;
+    let header;
+    try {
+      header = parseHeader(headerLine);
+    } catch (error) {
+      if (error instanceof BangSyntaxError && error.bangIndex == null) error.setBangIndex(currentBangIndex);
+      throw error;
+    }
     let eofIndex = index + 1;
     while (eofIndex < lines.length && lines[eofIndex].text !== "! <EOF>") eofIndex += 1;
-    if (eofIndex >= lines.length) invalid(headerLine, "missing ! <EOF>");
+    if (eofIndex >= lines.length) throw new BangSyntaxError("missing ! <EOF>", headerLine.number, currentBangIndex);
 
     const payloadStart = headerLine.end;
     const payloadEnd = lines[eofIndex].start;
@@ -204,6 +221,7 @@ export function transformBangCells(input) {
       ...header,
       payload: source.slice(payloadStart, payloadEnd),
       headerLine: headerLine.number,
+      bangIndex: currentBangIndex,
     });
     const cellIndex = cells.push(cell) - 1;
     transformedLines[index].text = statementFor(cell, cellIndex, dispatcherName);

@@ -141,6 +141,27 @@ test("bang syntax failures report the header line", () => {
   }
 });
 
+test("bang syntax failures and parsed cells keep stable bang ordinals", () => {
+  const parsed = transformBangCells(
+    "! windows-bash run a\necho one\n! <EOF>\n! windows-bash write a.txt\nbody\n! <EOF>",
+  );
+  assert.equal(parsed.cells[0].bangIndex, 1);
+  assert.equal(parsed.cells[1].bangIndex, 2);
+
+  assert.throws(
+    () => transformBangCells("! windows-bash run a\necho one\n! <EOF>\n! windows-bash write a.txt\nbody"),
+    (error) =>
+      error instanceof BangSyntaxError
+      && error.headerLine === 4
+      && error.bangIndex === 2
+      && /bang\[2\]@L4/.test(error.message),
+  );
+  assert.throws(
+    () => transformBangCells("! windows-bash run a\necho one\n! <EOF>\n! <EOF>"),
+    (error) => error instanceof BangSyntaxError && error.headerLine === 4 && error.bangIndex === 2,
+  );
+});
+
 test("dispatcher identifier avoids user source collisions", () => {
   const parsed = transformBangCells(
     "const __hostBangDispatcher0 = 1;\n! windows-bash run out\necho ok\n! <EOF>",

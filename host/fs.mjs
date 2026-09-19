@@ -638,12 +638,12 @@ export function createHostFsApi(slot, { resolveProfile = null } = {}) {
         const { text } = await loadFileText(resolved);
         const matches = countExact(text, oldText);
         if (matches === 0) {
-          throw fileError(`host.replace found 0 matches in ${resolved.native}`);
+          throw fileError(`HOST_REPLACE_NO_MATCH: host.replace found 0 matches in ${resolved.native}`);
         }
         const replaceAll = Boolean(opts.replaceAll);
         if (matches > 1 && !replaceAll) {
           throw fileError(
-            `host.replace found ${matches} matches in ${resolved.native}; pass { replaceAll: true } to replace every occurrence`,
+            `HOST_REPLACE_AMBIGUOUS_MATCH: host.replace found ${matches} matches in ${resolved.native}; pass { replaceAll: true } to replace every occurrence`,
           );
         }
         const next = replaceAll

@@ -34,7 +34,8 @@ import { createHostDesktopApi } from "./desktop.mjs";
 import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
-import { transformBangCells } from "./bang.mjs";
+import { BangSyntaxError, transformBangCells } from "./bang.mjs";
+import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi } from "./apply-trace.mjs";
 import { createHostLinkFileOps } from "./link-files.mjs";
 import { seekText } from "./seek.mjs";
 import { appendHostMail, readHostMailHistory } from "./mail-store.mjs";
@@ -2330,7 +2331,7 @@ function createDeadlineControl(deadlineMs, sessionId) {
   };
 }
 
-function createBangDispatcher(host, cells, sessionId) {
+function createBangDispatcher(host, cells, sessionId, trace) {
   const requireCell = (index, operation) => {
     const cell = cells[index];
     if (!cell || cell.operation !== operation) {
@@ -2350,32 +2351,40 @@ function createBangDispatcher(host, cells, sessionId) {
     }
     return handle;
   };
+  const traced = (cell, suffix, args, invoke) =>
+    trace.call(`${bangTraceLabel(cell)}${suffix ? ` ${suffix}` : ""}`, args, invoke);
   return Object.freeze({
     run(index) {
       const cell = requireCell(index, "run");
-      return host.run({ on: cell.profile }, cell.payload, RAW_BANG_RUN);
+      return traced(cell, "", bangTraceArgs(cell), () => host.run({ on: cell.profile }, cell.payload, RAW_BANG_RUN));
     },
     write(index) {
       const cell = requireCell(index, "write");
-      return host.write({ on: cell.profile }, cell.path, cell.payload);
+      return traced(cell, "", bangTraceArgs(cell), () => host.write({ on: cell.profile }, cell.path, cell.payload));
     },
     patch(index) {
       const cell = requireCell(index, "patch");
-      return host.patch({ on: cell.profile }, cell.payload);
+      return traced(cell, "", bangTraceArgs(cell), () => host.patch({ on: cell.profile }, cell.payload));
     },
     open(index) {
       const cell = requireCell(index, "console");
-      if (!cell.profile || cell.shorthand) {
-        throw new HostEditError(`bang console cell ${index} cannot create a console`, sessionId);
-      }
-      return host.open({ on: cell.profile }, RAW_BANG_RUN);
+      return traced(cell, "[open]", [cell.target], () => {
+        if (!cell.profile || cell.shorthand) {
+          throw new HostEditError(`bang console cell ${index} cannot create a console`, sessionId);
+        }
+        return host.open({ on: cell.profile }, RAW_BANG_RUN);
+      });
     },
     console(index, handle) {
       const cell = requireCell(index, "console");
-      if (handle == null) {
-        throw new HostEditError(`bang console target ${cell.target} does not exist`, sessionId);
-      }
-      return requireConsole(cell, handle).run(cell.payload, { [RAW_BANG_RUN]: true });
+      return traced(cell, "[run]", bangTraceArgs(cell), () =>
+        {
+          if (handle == null) {
+            throw new HostEditError(`bang console target ${cell.target} does not exist`, sessionId);
+          }
+          return requireConsole(cell, handle).run(cell.payload, { [RAW_BANG_RUN]: true });
+        },
+      );
     },
   });
 }
@@ -2527,12 +2536,15 @@ export function hostEditToMcpResult(result) {
   return mcpContentFromHostEdit(result, observedMedia.get(result) || []);
 }
 
-function failWithSession(sessionId, error) {
+function failWithSession(sessionId, error, traceback = "") {
   if (error instanceof HostEditError) {
     if (!error.sessionId) error.sessionId = sessionId;
+    if (traceback && !error.hostTraceback) error.hostTraceback = traceback;
     throw error;
   }
-  throw new HostEditError(error instanceof Error ? error.message : String(error), sessionId);
+  const wrapped = new HostEditError(error instanceof Error ? error.message : String(error), sessionId);
+  if (traceback) wrapped.hostTraceback = traceback;
+  throw wrapped;
 }
 
 /**
@@ -2552,18 +2564,23 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
 
   const sessionId = normalizeFlowId(id) || allocateFlowId();
   reservedFlowIds.delete(sessionId);
+  const trace = createApplyTrace();
   let bang;
   try {
     bang = transformBangCells(source);
   } catch (error) {
-    failWithSession(sessionId, error);
+    if (error instanceof BangSyntaxError) {
+      trace.syntax(`bang[${error.bangIndex ?? "?"}]@L${error.headerLine ?? "?"} syntax`, error);
+    }
+    failWithSession(sessionId, error, trace.renderFailure(error));
   }
   const deadlineMs = normalizeEditTimeoutMs(timeoutMs);
   const logs = [];
   const applyGate = { active: true, extraIds: new Set(), observations: [], deadlineMs, onMailAfterApplyCallback: undefined };
   activeFlowApplies.set(sessionId, (activeFlowApplies.get(sessionId) || 0) + 1);
-  const host = createHostApi(sessionId, applyGate);
-  const bangDispatcher = createBangDispatcher(host, bang.cells, sessionId);
+  const rawHost = createHostApi(sessionId, applyGate);
+  const host = createTracedHostApi(rawHost, trace);
+  const bangDispatcher = createBangDispatcher(rawHost, bang.cells, sessionId, trace);
   markFlowApplyStarted(sessionId);
   const consoleProxy = {
     log: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
@@ -2586,15 +2603,17 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
     );
   } catch (error) {
     if (/host apply deadline exceeded/i.test(String(error?.message || error)) && waitingForUacSession(sessionId)) {
+      const uacError = new HostEditError(
+        "waiting for UAC: windows-pwsh-admin is still pending approval. If the user approves the existing UAC prompt later, reuse this same pending admin console/session on the next apply; do not issue a second UAC request.",
+        sessionId,
+      );
       failWithSession(
         sessionId,
-        new HostEditError(
-          "waiting for UAC: windows-pwsh-admin is still pending approval. If the user approves the existing UAC prompt later, reuse this same pending admin console/session on the next apply; do not issue a second UAC request.",
-          sessionId,
-        ),
+        uacError,
+        trace.renderFailure(uacError),
       );
     }
-    failWithSession(sessionId, error);
+    failWithSession(sessionId, error, trace.renderFailure(error));
   } finally {
     cancelInboxWaiter(sessionId, "Host apply ended while inbox wait was still active");
     applyGate.active = false;

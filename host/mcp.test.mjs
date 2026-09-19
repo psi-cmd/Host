@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { bangHintForFailure, handleHostEvalTool, resolveReadmeFirst } from "./mcp.mjs";
@@ -131,6 +134,55 @@ test("host eval returns a dedicated hint when a raw bang cell is missing EOF", a
   assert.match(payload.error, /missing ! <EOF>/);
   assert.match(payload.hint, /reissue the same cell unchanged/i);
   assert.match(payload.hint, /append `! <EOF>`/);
+  assert.match(payload.traceback, /bang\[1\]@L1 syntax/);
+  assert.match(payload.traceback, /missing ! <EOF>/);
+});
+
+test("host eval failure traceback distinguishes a completed write from a later failing operation", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "host-traceback-"));
+  const file = path.join(directory, "written.txt").replace(/\\/g, "/");
+  try {
+    const result = await handleHostEvalTool({
+      code: `await host.write(${JSON.stringify(file)}, ${JSON.stringify("x".repeat(400))}); throw new Error("later boom");`,
+    });
+    assert.equal(result.isError, true);
+    const payload = JSON.parse(result.content[0].text);
+    assert.match(payload.traceback, /host\.write/);
+    assert.match(payload.traceback, /<string 400 chars>/);
+    assert.match(payload.traceback, /-> ok/);
+    assert.match(payload.traceback, /later boom/);
+    assert.equal(fs.readFileSync(file, "utf8").length, 400);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("raw bang patch failures return the exact hunk diagnosis and bang referent", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "host-bang-patch-trace-"));
+  const normalized = directory.replace(/\\/g, "/");
+  fs.writeFileSync(path.join(directory, "a.txt"), "actual\n", "utf8");
+  try {
+    const result = await handleHostEvalTool({
+      code: `host.workspace.set({on:"windows-bash", cwd:${JSON.stringify(normalized)}});
+! windows-bash patch
+*** Begin Patch
+*** Update File: a.txt
+@@
+-expected
++changed
+*** End Patch
+! <EOF>`,
+    });
+    assert.equal(result.isError, true);
+    const payload = JSON.parse(result.content[0].text);
+    assert.match(payload.error, /^PATCH_NO_HUNK_MATCH:/);
+    assert.match(payload.error, /found 0 matches/);
+    assert.match(payload.traceback, /bang\[1\]@L2 patch windows-bash/);
+    assert.match(payload.traceback, /PATCH_NO_HUNK_MATCH/);
+    assert.equal(fs.readFileSync(path.join(directory, "a.txt"), "utf8"), "actual\n");
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("bang write hint is suggested for escaping-like inline file bodies", () => {

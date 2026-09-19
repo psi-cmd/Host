@@ -178,6 +178,21 @@ test("applyChunksToText updates a function body", () => {
   assert.equal(next, "def f():\n return 123\n");
 });
 
+test("applyChunksToText rejects an ambiguous hunk with exact match locations", () => {
+  const parsed = parsePatch(`*** Begin Patch
+*** Update File: repeated.txt
+@@
+-same
++changed
+*** End Patch`);
+  assert.throws(
+    () => applyChunksToText("same\nmiddle\nsame\n", parsed.hunks[0].chunks, "repeated.txt"),
+    (error) =>
+      error?.code === "PATCH_AMBIGUOUS_HUNK_MATCH"
+      && /matched multiple locations at lines 1 and 3/.test(error.message),
+  );
+});
+
 test("host.read/write/replace and workspace persist on the flow id", async () => {
   await withTempDir(async (dir) => {
     const first = await runHostEdit(`
