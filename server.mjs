@@ -40,6 +40,7 @@ import {
 import { startPageBridgeServer } from "./gateway/page-bridge.mjs";
 import { startLoopbackMcpServer } from "./gateway/loopback-mcp.mjs";
 import { createHttpForwarder } from "./gateway/http-forward.mjs";
+import { resolvePublicOrigin } from "./public-origin.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
 import { closeAllWslSessions } from "./gateway/wsl-tools.mjs";
 import { loadLocalMcpConfigFile, describeUpstream } from "./gateway/local-mcp/config.mjs";
@@ -73,32 +74,6 @@ if (localMcpConfig.missing) {
   for (const row of health) {
     console.log(formatLocalMcpHealthLog(row));
   }
-}
-
-function publicMcpUrl() {
-  const configured = process.env.MCP_SERVER_URL ?? process.env.MCP_PUBLIC_URL;
-  if (!configured) return new URL(`http://localhost:${port}${MCP_PATH}`);
-
-  const url = new URL(configured);
-  if (process.env.MCP_SERVER_URL || url.pathname === MCP_PATH || url.pathname.endsWith(`${MCP_PATH}/`)) {
-    url.pathname = MCP_PATH;
-    url.search = "";
-    url.hash = "";
-    return url;
-  }
-
-  return new URL(MCP_PATH, url);
-}
-
-function issuerUrlFor(mcpUrl) {
-  const configured = process.env.MCP_OAUTH_ISSUER_URL;
-  if (configured) return new URL(configured);
-
-  const issuer = new URL(mcpUrl.href);
-  issuer.pathname = "/";
-  issuer.search = "";
-  issuer.hash = "";
-  return issuer;
 }
 
 function sendCors(req, res, next) {
@@ -351,8 +326,9 @@ async function handleMcpRequest(req, res) {
   }
 }
 
-const mcpUrl = publicMcpUrl();
-const issuerUrl = issuerUrlFor(mcpUrl);
+const publicOrigin = resolvePublicOrigin({ fallbackOrigin: `http://localhost:${port}/` });
+const mcpUrl = new URL(MCP_PATH, publicOrigin);
+const issuerUrl = new URL(publicOrigin);
 const oauthStore = new PersistentOAuthStore(OAUTH_STORE_FILE);
 const oauthProvider = new LocalOAuthProvider(mcpUrl, oauthStore, { issuerUrl, authPasscode: AUTH_PASSCODE });
 const ipBanGuard = createIpBanGuard();

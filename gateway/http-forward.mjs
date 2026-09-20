@@ -26,6 +26,31 @@ function upstreamOptions(route, req) {
   };
 }
 
+function encodeConsumedRequestBody(req) {
+  if (!req.readableEnded) return null;
+  const body = req.body;
+  if (body == null) return Buffer.alloc(0);
+  if (Buffer.isBuffer(body)) return body;
+  if (typeof body === "string") return Buffer.from(body);
+
+  const contentType = String(req.headers["content-type"] || "").split(";", 1)[0].trim().toLowerCase();
+  if (contentType === "application/x-www-form-urlencoded") {
+    const params = new URLSearchParams();
+    for (const [name, value] of Object.entries(body)) {
+      if (Array.isArray(value)) {
+        for (const item of value) params.append(name, String(item));
+      } else if (value != null) {
+        params.append(name, String(value));
+      }
+    }
+    return Buffer.from(params.toString());
+  }
+  if (contentType === "application/json" || contentType.endsWith("+json") || typeof body === "object") {
+    return Buffer.from(JSON.stringify(body));
+  }
+  return Buffer.from(String(body));
+}
+
 function writeRawResponseHead(socket, response) {
   const status = `HTTP/${response.httpVersion || "1.1"} ${response.statusCode || 502} ${response.statusMessage || ""}\r\n`;
   const raw = Array.isArray(response.rawHeaders) ? response.rawHeaders : [];
@@ -59,7 +84,13 @@ export function createHttpForwarder(initialRoutes = []) {
       next();
       return;
     }
-    const proxyReq = http.request(upstreamOptions(route, req), (proxyRes) => {
+    const options = upstreamOptions(route, req);
+    const replayBody = encodeConsumedRequestBody(req);
+    if (replayBody !== null) {
+      delete options.headers["transfer-encoding"];
+      options.headers["content-length"] = String(replayBody.length);
+    }
+    const proxyReq = http.request(options, (proxyRes) => {
       res.statusCode = proxyRes.statusCode || 502;
       for (const [name, value] of Object.entries(proxyRes.headers)) {
         if (value != null) res.setHeader(name, value);
@@ -70,7 +101,8 @@ export function createHttpForwarder(initialRoutes = []) {
       if (res.headersSent) res.destroy(error);
       else res.status(502).type("text/plain").send(`HTTP forward failed: ${error.message}\n`);
     });
-    req.pipe(proxyReq);
+    if (replayBody !== null) proxyReq.end(replayBody);
+    else req.pipe(proxyReq);
   };
 
   const onUpgrade = (req, socket, head) => {

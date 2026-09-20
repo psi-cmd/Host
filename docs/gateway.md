@@ -13,7 +13,7 @@
 
 ## HostLink reverse profiles
 
-The Host stdio child starts its own loopback HTTP sidecar. That sidecar serves the bootstrap files and owns a standard WebSocket endpoint at `/host-link/connect`; after the WebSocket handshake, Host interprets WebSocket payload bytes as the HostLink stream. A target machine declares its own profile name and, while the connection is alive, that name appears automatically in every Host flow's `host.profiles.list()`. `run`/`console` use the stream directly; raw-bang `write`/`patch` are encoded and lowered through that same remote shell rather than adding a separate file-transfer protocol.
+The Host stdio child starts its own loopback HTTP sidecar. That sidecar serves bootstrap files and owns a standard WebSocket endpoint at `/host-link/connect`. A reverse client can register either a shell stream (`HOSTLINK/1 CONNECT <profile> <shell>`) or an already-running interactive execution realm (`HOSTLINK/1 EXEC <profile> <language>`). While the connection is alive, the chosen profile name appears automatically in every Host flow's `host.profiles.list()`. Shell `run`/`console` use the stream directly and raw-bang `write`/`patch` are lowered through that same shell. Interactive profiles execute source inside the registered realm itself and do not create a child interpreter on the Host side.
 
 The ChatGPT Tools APP does not know the HostLink protocol. `local_mcp.json` contains a generic HTTP-forward mapping from the public `/host-link` prefix to the Host sidecar's loopback HTTP origin. The same config gives the stdio Host child the selected local port:
 
@@ -41,15 +41,25 @@ Bootstrap files are served without MCP/OAuth protocol involvement:
 /host-link/connect.sh
 /host-link/connect.ps1
 /host-link/connect.cmd
+/host-link/exec.js?profile=<name> # copy/paste JavaScript interactive bootstrap
+/host-link/exec.py?profile=<name> # copy/paste Python interactive bootstrap
+/host-link/exec.wl?profile=<name> # copy/paste Wolfram Language interactive bootstrap
+/host-link/exec-http     # HTTPS long-poll execution transport
 /host-link/connect      # WebSocket endpoint
 /host-link/bin/<target> # optional native bootstrap helper
 ```
+
+`exec.js` is intended to be copied into a JavaScript interactive environment such as a browser console. The generated bootstrap creates an evaluator closure at the paste site, opens an outbound WebSocket, and registers that live realm as a Host profile. Executions therefore see the objects and bindings visible to that evaluator instead of running in a new Node process. The bootstrap reconnects the network transport automatically while retaining the same evaluator closure; if the underlying realm is destroyed (for example by a page reload), the profile disappears. Host `run` results may include a JSON-safe `value` in addition to stdout/stderr/status. Environments whose network policy blocks the WebSocket need another implantation/relay mechanism, but the execution protocol itself does not depend on CDP.
+
+`exec.py` is a single pasteable `exec(...)` expression whose payload uses only the Python standard library. It captures the paste site's `globals()` and `locals()`, implements the outbound WebSocket client with `socket`/`ssl`, and registers the namespace as a `language: "python"` interactive profile. Module-level and ordinary IPython-style user namespaces preserve remote assignments naturally. By default network receive and remote execution occur on one daemon worker thread; embedded hosts whose APIs require their main/UI thread may define a callable `__hostlink_dispatch__` before pasting the bootstrap. The dispatcher receives a zero-argument callback and is responsible for scheduling it in the host's required execution context. The returned `__hostlink__` handle exposes `connected`, `last_error`, `execution_mode`, and `close()` for diagnostics. Function-local CPython fast-locals are not promised to behave like a module namespace across versions.
+
+`exec.wl` registers the current Wolfram kernel through the generic `/host-link/exec-http` HTTPS long-poll transport. It uses `URLSubmit`, so the network request waits asynchronously while the kernel remains available; `BodyReceived` re-enters the same kernel and evaluates source under the `$Context` and `$ContextPath` captured at bootstrap time. Ordinary JSON-compatible values are returned directly. Exact or held symbolic expressions are preserved as `{type:"wolfram-expression", inputForm:"..."}` rather than being numerically or structurally lowered for transport. The bootstrap stores its diagnostic handle in `$HostLink`; `$HostLink["state"][]` reports its session state and `$HostLink["close"][]` stops polling and closes the server-side profile. The HTTP execution transport is language-neutral and exists for runtimes with reliable HTTPS but no reliable WebSocket surface.
 
 Run a downloaded script with the desired profile name, for example `sh connect.sh lab-pc` or `./connect.ps1 lab-pc`. Unix bootstrap prefers `websocat` when it exists; otherwise `connect.sh` falls back to a WebSocket client implemented entirely with the Python 3 standard library and launches `/bin/sh` behind it. This keeps old Alpine/iSH usable with `apk add python3` and no pip packages. If neither dependency exists, clean macOS machines may use a Host-published native helper: the script detects `Darwin arm64` / `Darwin x86_64`, downloads the matching helper into `mktemp -d`, verifies the SHA-256 embedded in that generated script, executes it, and removes the temporary directory when the bootstrap exits. The helper dynamically links macOS Foundation for TLS/WebSocket and therefore does not require Python, Homebrew, Xcode, or another runtime on the target machine. Windows PowerShell uses the built-in .NET `ClientWebSocket`.
 
 Native helpers are deliberately a Host concern, not a Gateway concern. Build the Darwin artifacts on macOS with `host/native/build-darwin.sh all`; by default they are read from `host/native-bin/` at Host sidecar startup, or `HOST_LINK_NATIVE_DIR` can point at another artifact directory. Host computes each binary's SHA-256 at startup and only advertises architectures whose artifact actually exists. The generic Gateway forwards helper GETs and WebSocket Upgrade traffic under `/host-link` unchanged.
 
-The bootstrap scripts derive their `/host-link/connect` URL inside Host from the incoming request, including `X-Forwarded-Proto` / `X-Forwarded-Host` preserved by the generic gateway proxy.
+The bootstrap scripts derive their HostLink URLs inside Host from the incoming request. `X-Forwarded-Proto` / `X-Forwarded-Host` preserved by the generic gateway proxy take precedence so alternate proxy names keep working; without forwarded headers, Host falls back to the same canonical `MCP_PUBLIC_ORIGIN` used by MCP and OAuth before falling back to the direct request host.
 
 ## Scopes
 

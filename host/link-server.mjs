@@ -9,16 +9,25 @@ import {
   renderHostLinkPowerShellScript,
   renderHostLinkShellScript,
 } from "./link-bootstrap.mjs";
+import { renderHostLinkJavaScriptExecBootstrap } from "./link-exec-bootstrap.mjs";
+import { renderHostLinkPythonExecBootstrap } from "./link-exec-python-bootstrap.mjs";
+import { renderHostLinkWolframExecBootstrap } from "./link-exec-wolfram-bootstrap.mjs";
+import { resolvePublicOrigin } from "../public-origin.mjs";
 import { createHostLinkProfileAdapter, normalizeHostLinkShell } from "./link-profile.mjs";
 import { acceptWebSocketUpgrade, isWebSocketUpgrade } from "./websocket-stream.mjs";
 
 export const HOST_LINK_PROTOCOL_VERSION = 1;
 export const HOST_LINK_PUBLIC_PREFIX = "/host-link";
 export const HOST_LINK_CONNECT_PATH = `${HOST_LINK_PUBLIC_PREFIX}/connect`;
+export const HOST_LINK_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec.js`;
+export const HOST_LINK_PYTHON_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec.py`;
+export const HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec.wl`;
+export const HOST_LINK_HTTP_EXEC_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec-http`;
 export const HOST_LINK_INTERNAL_OPEN_PATH = "/__host-link/open";
 export const HOST_LINK_NATIVE_TARGETS = Object.freeze(["darwin-arm64", "darwin-x86_64"]);
 
 const PROFILE_RE = /^[a-z][a-z0-9-]*$/;
+const LANGUAGE_RE = /^[a-z][a-z0-9+_.-]*$/;
 
 function newConnectionId() {
   return `hl${crypto.randomBytes(8).toString("hex")}`;
@@ -75,21 +84,26 @@ function readHandshakeLine(socket, initial = Buffer.alloc(0), maxBytes = 4096) {
   });
 }
 
-function parseConnectHandshake(line) {
+function parseRemoteHandshake(line) {
   const parts = String(line).trim().split(/\s+/);
-  if (parts[0] !== "HOSTLINK/1" || parts[1] !== "CONNECT") {
-    throw new Error("expected HOSTLINK/1 CONNECT <profile> <shell>");
-  }
+  if (parts[0] !== "HOSTLINK/1") throw new Error("expected HOSTLINK/1 handshake");
   const name = String(parts[2] || "").toLowerCase();
   if (!PROFILE_RE.test(name)) throw new Error("HostLink profile name must be lowercase letters, digits, and hyphens");
-  return { name, shell: normalizeHostLinkShell(parts[3]) };
+  if (parts[1] === "CONNECT") return { kind: "shell", name, shell: normalizeHostLinkShell(parts[3]) };
+  if (parts[1] === "EXEC") {
+    const language = String(parts[3] || "").trim().toLowerCase();
+    if (!LANGUAGE_RE.test(language)) throw new Error("HostLink execution language is invalid");
+    return { kind: "execution", name, language };
+  }
+  throw new Error("expected HOSTLINK/1 CONNECT <profile> <shell> or HOSTLINK/1 EXEC <profile> <language>");
 }
 
 function publicRequestUrl(req, pathname, fallbackPort) {
   const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
   const forwardedHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
-  const protocol = forwardedProto || (req.socket?.encrypted ? "https" : "http");
-  const authority = forwardedHost || req.headers.host || `127.0.0.1:${fallbackPort}`;
+  const configuredOrigin = resolvePublicOrigin();
+  const protocol = forwardedProto || configuredOrigin?.protocol.replace(/:$/, "") || (req.socket?.encrypted ? "https" : "http");
+  const authority = forwardedHost || configuredOrigin?.host || req.headers.host || `127.0.0.1:${fallbackPort}`;
   return new URL(pathname, `${protocol}://${authority}`).href;
 }
 
@@ -99,6 +113,40 @@ function sendText(res, body, { filename = "", status = 200, headers = {} } = {})
   if (filename) res.setHeader("content-disposition", `attachment; filename=\"${filename}\"`);
   for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
   res.end(body);
+}
+
+function sendJson(res, value, { status = 200, headers = {} } = {}) {
+  const body = `${JSON.stringify(value)}\n`;
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("cache-control", "no-store");
+  for (const [name, headerValue] of Object.entries(headers)) res.setHeader(name, headerValue);
+  res.end(body);
+}
+
+function readJsonRequest(req, maxBytes = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    req.on("data", (chunk) => {
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
+        reject(Object.assign(new Error("HostLink HTTP execution request is too large"), { code: "ERR_HOST_LINK_BODY_TOO_LARGE" }));
+        req.destroy();
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+    });
+    req.once("end", () => {
+      try {
+        const text = Buffer.concat(chunks).toString("utf8");
+        resolve(text.trim() ? JSON.parse(text) : {});
+      } catch (error) {
+        reject(error);
+      }
+    });
+    req.once("error", reject);
+  });
 }
 
 async function loadNativeHelpers(nativeDir) {
@@ -128,15 +176,31 @@ export async function startHostLinkServer({
 } = {}) {
   const nativeHelpers = await loadNativeHelpers(nativeDir);
   const endpoints = new Map();
+  const httpSessions = new Map();
   let closed = false;
   let boundPort = 0;
 
   const removeEndpoint = (endpoint) => {
     if (endpoints.get(endpoint.name) !== endpoint) return;
     endpoints.delete(endpoint.name);
+    if (endpoint.sessionId) httpSessions.delete(endpoint.sessionId);
     detachConnectedProfile(endpoint.name, endpoint.connectionId);
+    endpoint.rejectPending?.(new Error(`HostLink profile ${endpoint.name} disconnected`));
     if (endpoint.proxy && !endpoint.proxy.destroyed) endpoint.proxy.destroy();
-    if (!endpoint.socket.destroyed) endpoint.socket.destroy();
+    endpoint.closeTransport?.();
+    if (endpoint.socket && !endpoint.socket.destroyed) endpoint.socket.destroy();
+  };
+
+  const replaceEndpoint = (name) => {
+    const previous = endpoints.get(name);
+    if (!previous) return;
+    endpoints.delete(name);
+    if (previous.sessionId) httpSessions.delete(previous.sessionId);
+    detachConnectedProfile(name, previous.connectionId);
+    previous.rejectPending?.(new Error(`HostLink profile ${name} was replaced by a newer connection`));
+    previous.proxy?.destroy();
+    previous.closeTransport?.();
+    previous.socket?.destroy?.();
   };
 
   const releaseProxy = (endpoint, proxy) => {
@@ -149,13 +213,7 @@ export async function startHostLinkServer({
   };
 
   const acceptRemote = ({ name, shell }, socket, rest) => {
-    const previous = endpoints.get(name);
-    if (previous) {
-      endpoints.delete(name);
-      detachConnectedProfile(name, previous.connectionId);
-      previous.proxy?.destroy();
-      previous.socket.destroy();
-    }
+    replaceEndpoint(name);
 
     const endpoint = {
       name,
@@ -175,6 +233,9 @@ export async function startHostLinkServer({
     attachConnectedProfile(name, adapter, {
       connectionId: endpoint.connectionId,
       shell,
+      files: true,
+      kind: "shell",
+      language: shell === "pwsh" ? "powershell" : "shell",
       description: `connected HostLink ${shell} profile`,
     });
     endpoints.set(name, endpoint);
@@ -183,6 +244,267 @@ export async function startHostLinkServer({
     socket.once("end", () => removeEndpoint(endpoint));
     socket.once("close", () => removeEndpoint(endpoint));
     socket.once("error", () => removeEndpoint(endpoint));
+  };
+
+  const acceptExecutionRemote = ({ name, language }, socket, rest) => {
+    replaceEndpoint(name);
+    const pending = new Map();
+    const endpoint = {
+      kind: "execution",
+      name,
+      language,
+      shell: "",
+      connectionId: newConnectionId(),
+      socket,
+      connectedAt: Date.now(),
+      busy: false,
+      nextRequestId: 1,
+      receiveBuffer: Buffer.from(rest || Buffer.alloc(0)),
+      rejectPending(error) {
+        for (const item of pending.values()) {
+          clearTimeout(item.timer);
+          item.reject(error);
+        }
+        pending.clear();
+      },
+    };
+
+    const consume = () => {
+      while (true) {
+        const newline = endpoint.receiveBuffer.indexOf(0x0a);
+        if (newline < 0) return;
+        const line = endpoint.receiveBuffer.subarray(0, newline).toString("utf8").replace(/\r$/, "");
+        endpoint.receiveBuffer = endpoint.receiveBuffer.subarray(newline + 1);
+        if (!line.trim()) continue;
+        let message;
+        try {
+          message = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (message?.type !== "result" || message.id == null) continue;
+        const key = String(message.id);
+        const item = pending.get(key);
+        if (!item) continue;
+        pending.delete(key);
+        clearTimeout(item.timer);
+        item.resolve({
+          status: Number(message.status ?? (message.error ? 1 : 0)),
+          stdout: String(message.stdout ?? ""),
+          stderr: String(message.stderr ?? ""),
+          ...(Object.prototype.hasOwnProperty.call(message, "value") ? { value: message.value } : {}),
+          ...(message.error ? { error: message.error } : {}),
+        });
+      }
+    };
+
+    const execute = (source, { timeoutMs = 60_000 } = {}) => {
+      if (socket.destroyed) return Promise.reject(new Error(`HostLink profile ${name} is disconnected`));
+      const id = String(endpoint.nextRequestId++);
+      return new Promise((resolve, reject) => {
+        const effectiveTimeout = Math.max(1, Number(timeoutMs) || 60_000);
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`HostLink execution ${id} timed out after ${effectiveTimeout}ms`));
+        }, effectiveTimeout);
+        pending.set(id, { resolve, reject, timer });
+        try {
+          socket.write(Buffer.from(`${JSON.stringify({ type: "execute", id, source: String(source) })}\n`, "utf8"));
+        } catch (error) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(error);
+        }
+      });
+    };
+
+    const adapter = {
+      description: `connected ${language} interactive execution profile`,
+      execute,
+    };
+    attachConnectedProfile(name, adapter, {
+      connectionId: endpoint.connectionId,
+      kind: "interactive",
+      language,
+      description: `connected ${language} interactive execution profile`,
+    });
+    endpoints.set(name, endpoint);
+
+    socket.on("data", (chunk) => {
+      endpoint.receiveBuffer = endpoint.receiveBuffer.length
+        ? Buffer.concat([endpoint.receiveBuffer, Buffer.from(chunk)])
+        : Buffer.from(chunk);
+      consume();
+    });
+    socket.resume();
+    consume();
+    socket.once("end", () => removeEndpoint(endpoint));
+    socket.once("close", () => removeEndpoint(endpoint));
+    socket.once("error", () => removeEndpoint(endpoint));
+  };
+
+  const createHttpExecutionEndpoint = ({ name, language }) => {
+    replaceEndpoint(name);
+    const pending = new Map();
+    const queue = [];
+    const endpoint = {
+      kind: "execution",
+      transport: "http-poll",
+      name,
+      language,
+      shell: "",
+      connectionId: newConnectionId(),
+      sessionId: `hs${crypto.randomBytes(12).toString("hex")}`,
+      connectedAt: Date.now(),
+      busy: false,
+      nextRequestId: 1,
+      waitingPoll: null,
+      livenessTimer: null,
+      rejectPending(error) {
+        for (const item of pending.values()) {
+          clearTimeout(item.timer);
+          item.reject(error);
+        }
+        pending.clear();
+      },
+      closeTransport() {
+        clearTimeout(endpoint.livenessTimer);
+        if (endpoint.waitingPoll) {
+          const waiting = endpoint.waitingPoll;
+          endpoint.waitingPoll = null;
+          clearTimeout(waiting.timer);
+          if (!waiting.res.writableEnded) sendJson(waiting.res, { sessionId: endpoint.sessionId, closed: true }, { status: 410 });
+        }
+      },
+    };
+
+    const touch = () => {
+      clearTimeout(endpoint.livenessTimer);
+      endpoint.livenessTimer = setTimeout(() => removeEndpoint(endpoint), 60_000);
+      endpoint.livenessTimer.unref?.();
+    };
+
+    const flushPoll = () => {
+      if (!endpoint.waitingPoll || queue.length === 0) return;
+      const waiting = endpoint.waitingPoll;
+      endpoint.waitingPoll = null;
+      clearTimeout(waiting.timer);
+      const command = queue.shift();
+      if (!waiting.res.writableEnded) sendJson(waiting.res, { sessionId: endpoint.sessionId, command });
+    };
+
+    endpoint.resolveResult = (message) => {
+      if (message?.type !== "result" || message.id == null) return false;
+      const key = String(message.id);
+      const item = pending.get(key);
+      if (!item) return false;
+      pending.delete(key);
+      clearTimeout(item.timer);
+      item.resolve({
+        status: Number(message.status ?? (message.error ? 1 : 0)),
+        stdout: String(message.stdout ?? ""),
+        stderr: String(message.stderr ?? ""),
+        ...(Object.prototype.hasOwnProperty.call(message, "value") ? { value: message.value } : {}),
+        ...(message.error ? { error: message.error } : {}),
+      });
+      return true;
+    };
+
+    endpoint.holdPoll = (res) => {
+      touch();
+      if (endpoint.waitingPoll) {
+        const previous = endpoint.waitingPoll;
+        endpoint.waitingPoll = null;
+        clearTimeout(previous.timer);
+        if (!previous.res.writableEnded) sendJson(previous.res, { sessionId: endpoint.sessionId, idle: true });
+      }
+      if (queue.length) {
+        sendJson(res, { sessionId: endpoint.sessionId, command: queue.shift() });
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (endpoint.waitingPoll?.res !== res) return;
+        endpoint.waitingPoll = null;
+        if (!res.writableEnded) sendJson(res, { sessionId: endpoint.sessionId, idle: true });
+      }, 15_000);
+      timer.unref?.();
+      endpoint.waitingPoll = { res, timer };
+      res.once("close", () => {
+        if (endpoint.waitingPoll?.res !== res) return;
+        clearTimeout(timer);
+        endpoint.waitingPoll = null;
+      });
+    };
+
+    const execute = (source, { timeoutMs = 60_000 } = {}) => {
+      const id = String(endpoint.nextRequestId++);
+      return new Promise((resolve, reject) => {
+        const effectiveTimeout = Math.max(1, Number(timeoutMs) || 60_000);
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          const queuedIndex = queue.findIndex((item) => String(item.id) === id);
+          if (queuedIndex >= 0) queue.splice(queuedIndex, 1);
+          reject(new Error(`HostLink execution ${id} timed out after ${effectiveTimeout}ms`));
+        }, effectiveTimeout);
+        pending.set(id, { resolve, reject, timer });
+        queue.push({ type: "execute", id, source: String(source) });
+        touch();
+        flushPoll();
+      });
+    };
+
+    attachConnectedProfile(name, {
+      description: `connected ${language} interactive execution profile`,
+      execute,
+    }, {
+      connectionId: endpoint.connectionId,
+      kind: "interactive",
+      language,
+      description: `connected ${language} interactive execution profile`,
+    });
+    endpoints.set(name, endpoint);
+    httpSessions.set(endpoint.sessionId, endpoint);
+    touch();
+    return endpoint;
+  };
+
+  const handleHttpExecutionRequest = async (req, res) => {
+    let message;
+    try {
+      message = await readJsonRequest(req);
+    } catch (error) {
+      sendJson(res, { error: String(error?.message || error) }, { status: error?.code === "ERR_HOST_LINK_BODY_TOO_LARGE" ? 413 : 400 });
+      return;
+    }
+    if (!message || typeof message !== "object" || Array.isArray(message)) {
+      sendJson(res, { error: "HostLink HTTP execution request must be a JSON object" }, { status: 400 });
+      return;
+    }
+
+    let endpoint = message.sessionId ? httpSessions.get(String(message.sessionId)) : null;
+    if (!endpoint) {
+      if (message.sessionId) {
+        sendJson(res, { error: "HostLink HTTP execution session not found" }, { status: 404 });
+        return;
+      }
+      const name = String(message.profile || "").trim().toLowerCase();
+      const language = String(message.language || "").trim().toLowerCase();
+      if (!PROFILE_RE.test(name) || !LANGUAGE_RE.test(language)) {
+        sendJson(res, { error: "HostLink HTTP execution requires valid profile and language" }, { status: 400 });
+        return;
+      }
+      endpoint = createHttpExecutionEndpoint({ name, language });
+      sendJson(res, { sessionId: endpoint.sessionId, registered: true });
+      return;
+    }
+
+    if (message.close === true) {
+      removeEndpoint(endpoint);
+      sendJson(res, { sessionId: endpoint.sessionId, closed: true });
+      return;
+    }
+    if (message.result && typeof message.result === "object") endpoint.resolveResult(message.result);
+    endpoint.holdPoll(res);
   };
 
   const acceptProxy = (endpoint, proxy, rest = Buffer.alloc(0)) => {
@@ -229,6 +551,14 @@ export async function startHostLinkServer({
       sendText(res, "Bad Request\n", { status: 400 });
       return;
     }
+    if (pathname === HOST_LINK_HTTP_EXEC_PATH) {
+      if (req.method !== "POST") {
+        sendText(res, "Method Not Allowed\n", { status: 405, headers: { allow: "POST" } });
+        return;
+      }
+      void handleHttpExecutionRequest(req, res);
+      return;
+    }
     if (req.method !== "GET") {
       sendText(res, "Method Not Allowed\n", { status: 405, headers: { allow: "GET" } });
       return;
@@ -251,6 +581,63 @@ export async function startHostLinkServer({
     }
     if (pathname === `${HOST_LINK_PUBLIC_PREFIX}/connect.cmd`) {
       sendText(res, renderHostLinkCmdScript({ powershellUrl: publicRequestUrl(req, `${HOST_LINK_PUBLIC_PREFIX}/connect.ps1`, boundPort) }), { filename: "connect.cmd" });
+      return;
+    }
+    if (pathname === HOST_LINK_EXEC_BOOTSTRAP_PATH) {
+      let requestUrl;
+      try {
+        requestUrl = new URL(req.url || "/", "http://localhost");
+      } catch {
+        sendText(res, "Bad Request\n", { status: 400 });
+        return;
+      }
+      const profile = String(requestUrl.searchParams.get("profile") || "").trim().toLowerCase();
+      if (!PROFILE_RE.test(profile)) {
+        sendText(res, "Missing or invalid ?profile=<lowercase-profile-name>\n", { status: 400 });
+        return;
+      }
+      sendText(res, renderHostLinkJavaScriptExecBootstrap({
+        url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort).replace(/^http:/, "ws:").replace(/^https:/, "wss:"),
+        profile,
+      }), { headers: { "cache-control": "no-store" } });
+      return;
+    }
+    if (pathname === HOST_LINK_PYTHON_EXEC_BOOTSTRAP_PATH) {
+      let requestUrl;
+      try {
+        requestUrl = new URL(req.url || "/", "http://localhost");
+      } catch {
+        sendText(res, "Bad Request\n", { status: 400 });
+        return;
+      }
+      const profile = String(requestUrl.searchParams.get("profile") || "").trim().toLowerCase();
+      if (!PROFILE_RE.test(profile)) {
+        sendText(res, "Missing or invalid ?profile=<lowercase-profile-name>\n", { status: 400 });
+        return;
+      }
+      sendText(res, renderHostLinkPythonExecBootstrap({
+        url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort).replace(/^http:/, "ws:").replace(/^https:/, "wss:"),
+        profile,
+      }), { headers: { "cache-control": "no-store" } });
+      return;
+    }
+    if (pathname === HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH) {
+      let requestUrl;
+      try {
+        requestUrl = new URL(req.url || "/", "http://localhost");
+      } catch {
+        sendText(res, "Bad Request\n", { status: 400 });
+        return;
+      }
+      const profile = String(requestUrl.searchParams.get("profile") || "").trim().toLowerCase();
+      if (!PROFILE_RE.test(profile)) {
+        sendText(res, "Missing or invalid ?profile=<lowercase-profile-name>\n", { status: 400 });
+        return;
+      }
+      sendText(res, renderHostLinkWolframExecBootstrap({
+        url: publicRequestUrl(req, HOST_LINK_HTTP_EXEC_PATH, boundPort),
+        profile,
+      }), { headers: { "cache-control": "no-store" } });
       return;
     }
     if (pathname === HOST_LINK_CONNECT_PATH) {
@@ -293,7 +680,9 @@ export async function startHostLinkServer({
       try {
         stream = acceptWebSocketUpgrade(req, socket, head);
         const { line, rest } = await readHandshakeLine(stream);
-        acceptRemote(parseConnectHandshake(line), stream, rest);
+        const handshake = parseRemoteHandshake(line);
+        if (handshake.kind === "execution") acceptExecutionRemote(handshake, stream, rest);
+        else acceptRemote(handshake, stream, rest);
       } catch {
         if (stream) stream.destroy();
         else socket.destroy();
@@ -314,8 +703,12 @@ export async function startHostLinkServer({
         return;
       }
       const endpoint = endpoints.get(name);
-      if (!endpoint || endpoint.socket.destroyed) {
+      if (!endpoint || endpoint.disconnected || endpoint.socket?.destroyed) {
         writeHttpError(socket, "404 Not Found", "HostLink profile not connected");
+        return;
+      }
+      if (endpoint.kind === "execution") {
+        writeHttpError(socket, "409 Conflict", "HostLink interactive profile does not expose a shell stream");
         return;
       }
       if (endpoint.busy) {
@@ -351,7 +744,14 @@ export async function startHostLinkServer({
     port: boundPort,
     protocol: "http-upgrade",
     list() {
-      return [...endpoints.values()].map(({ name, shell, connectedAt, busy }) => ({ name, shell, connectedAt, busy }));
+      return [...endpoints.values()].map(({ name, kind = "shell", shell, language = "", connectedAt, busy }) => ({
+        name,
+        kind,
+        shell,
+        language,
+        connectedAt,
+        busy,
+      }));
     },
     async close() {
       if (closed) return;
@@ -359,9 +759,11 @@ export async function startHostLinkServer({
       for (const endpoint of endpoints.values()) {
         detachConnectedProfile(endpoint.name, endpoint.connectionId);
         endpoint.proxy?.destroy();
-        endpoint.socket.destroy();
+        endpoint.closeTransport?.();
+        endpoint.socket?.destroy?.();
       }
       endpoints.clear();
+      httpSessions.clear();
       await new Promise((resolve) => server.close(() => resolve()));
     },
   });

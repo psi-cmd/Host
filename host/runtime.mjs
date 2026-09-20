@@ -807,6 +807,10 @@ function normalizeDynamicProfile(name, input) {
   if (oneShot != null && typeof oneShot !== "function") {
     throw new Error(`profile ${JSON.stringify(on)} oneShot must be a function`);
   }
+  const execute = input.execute;
+  if (execute != null && typeof execute !== "function") {
+    throw new Error(`profile ${JSON.stringify(on)} execute must be a function`);
+  }
   let consoleAdapter = null;
   if (input.console != null) {
     if (!input.console || typeof input.console !== "object" || Array.isArray(input.console)) {
@@ -819,13 +823,13 @@ function normalizeDynamicProfile(name, input) {
     if (end != null && typeof end !== "function") throw new Error(`profile ${JSON.stringify(on)} console.end must be a function`);
     consoleAdapter = Object.freeze({ spawn: spawnConsole, init: init || null, frame, end: end || defaultEndRegex });
   }
-  if (typeof oneShot !== "function" && !consoleAdapter) {
-    throw new Error(`profile ${JSON.stringify(on)} must provide oneShot and/or console`);
+  if (typeof oneShot !== "function" && typeof execute !== "function" && !consoleAdapter) {
+    throw new Error(`profile ${JSON.stringify(on)} must provide oneShot, execute, and/or console`);
   }
   const description = input.description == null ? "" : String(input.description);
   const capabilities = Object.freeze([
-    ...(typeof oneShot === "function" ? ["run"] : []),
-    ...(consoleAdapter ? ["console"] : []),
+    ...(typeof oneShot === "function" || typeof execute === "function" ? ["run"] : []),
+    ...(consoleAdapter || typeof execute === "function" ? ["console"] : []),
   ]);
   return Object.freeze({
     on,
@@ -833,7 +837,7 @@ function normalizeDynamicProfile(name, input) {
     runtime: "dynamic-profile",
     description,
     capabilities,
-    adapter: Object.freeze({ oneShot: oneShot || null, console: consoleAdapter }),
+    adapter: Object.freeze({ oneShot: oneShot || null, execute: execute || null, console: consoleAdapter }),
   });
 }
 
@@ -847,12 +851,18 @@ export function attachConnectedProfile(name, adapter, metadata = {}) {
       throw new Error(`profile ${JSON.stringify(profile.on)} is already registered by a Host flow`);
     }
   }
+  const providesFiles = metadata.files === true || (metadata.files == null && String(metadata.shell || "").trim() !== "");
   const connected = Object.freeze({
     ...profile,
-    capabilities: Object.freeze([...profile.capabilities, "write", "patch"]),
+    capabilities: Object.freeze([
+      ...profile.capabilities,
+      ...(providesFiles ? ["write", "patch"] : []),
+    ]),
     connected: true,
     connectionId: String(metadata.connectionId || ""),
     shell: String(metadata.shell || ""),
+    language: String(metadata.language || ""),
+    kind: String(metadata.kind || "execution"),
     description: metadata.description == null ? profile.description : String(metadata.description),
   });
   connectedProfiles.set(profile.on, connected);
@@ -862,6 +872,8 @@ export function attachConnectedProfile(name, adapter, metadata = {}) {
     description: connected.description,
     capabilities: [...connected.capabilities],
     shell: connected.shell,
+    language: connected.language,
+    kind: connected.kind,
   };
 }
 
@@ -883,6 +895,8 @@ export function listConnectedProfiles() {
     description: profile.description,
     capabilities: [...profile.capabilities],
     shell: profile.shell,
+    language: profile.language,
+    kind: profile.kind,
   }));
 }
 
@@ -1115,9 +1129,60 @@ function publicRunResult(result, env = {}, diagnostics = {}) {
     durationMs: result.durationMs,
     stdoutTruncated: Boolean(result.stdoutTruncated),
     stderrTruncated: Boolean(result.stderrTruncated),
+    ...(Object.prototype.hasOwnProperty.call(result, "value") ? { value: result.value } : {}),
     ...(env.on ? { on: env.on, profile: env.profile || env.on, via: env.via } : {}),
     ...(hint ? { hint } : {}),
   };
+}
+
+async function executeDirectProfile(profile, line, { timeoutMs, maxOutputChars } = {}, id = "run") {
+  const command = String(line ?? "");
+  if (!command) throw new Error("host.run requires a non-empty line.");
+  const startedAt = Date.now();
+  const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
+  const outputLimit = normalizeOutputChars(maxOutputChars);
+  let timer;
+  try {
+    const payload = await Promise.race([
+      Promise.resolve().then(() => profile.adapter.execute(command, {
+        on: profile.on,
+        profile: profile.profile || profile.on,
+        cwd: profile.cwd || "",
+        timeoutMs: effectiveTimeoutMs,
+      })),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(commandTimeoutError(effectiveTimeoutMs)), effectiveTimeoutMs);
+      }),
+    ]);
+    const body = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { value: payload };
+    const stdout = truncateText(String(body.stdout ?? ""), outputLimit);
+    const stderr = truncateText(String(body.stderr ?? ""), outputLimit);
+    const status = Number(body.status ?? body.exitCode ?? (body.error ? 1 : 0));
+    return {
+      id,
+      stdout: stdout.text,
+      stderr: stderr.text,
+      exitCode: Number.isFinite(status) ? status : null,
+      error: body.error ?? null,
+      durationMs: Date.now() - startedAt,
+      stdoutTruncated: Boolean(body.stdoutTruncated || stdout.truncated),
+      stderrTruncated: Boolean(body.stderrTruncated || stderr.truncated),
+      ...(Object.prototype.hasOwnProperty.call(body, "value") ? { value: body.value } : {}),
+    };
+  } catch (error) {
+    return {
+      id,
+      stdout: "",
+      stderr: "",
+      exitCode: null,
+      error,
+      durationMs: Date.now() - startedAt,
+      stdoutTruncated: false,
+      stderrTruncated: false,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 class HostShellSession {
@@ -1385,6 +1450,85 @@ class HostShellSession {
   }
 }
 
+class HostDirectSession {
+  constructor({ id, cwd = "", ...profile }) {
+    this.id = String(id);
+    this.on = profile.on;
+    this.profile = profile.profile;
+    this.via = profile.via;
+    this.shell = profile.shell;
+    this.distro = profile.distro;
+    this.user = profile.user;
+    this.runtimeProfile = { ...profile, cwd };
+    this.startedAt = new Date();
+    this.lastUsedAt = this.startedAt;
+    this.closed = false;
+    this.closeReason = "";
+    this.queue = Promise.resolve();
+    this.lastResult = null;
+    this.outputLog = "";
+    this.outputTruncated = false;
+    this.readyPending = false;
+    this.ready = Promise.resolve();
+  }
+
+  get waitingForUac() { return false; }
+
+  appendOutput(text) {
+    const chunk = String(text ?? "");
+    if (!chunk) return;
+    this.outputLog += chunk;
+    if (this.outputLog.length > WSL_MAX_OUTPUT_CHARS) {
+      this.outputLog = this.outputLog.slice(this.outputLog.length - WSL_MAX_OUTPUT_CHARS);
+      this.outputTruncated = true;
+    }
+  }
+
+  async run(line, opts = {}) {
+    const next = this.queue.then(async () => {
+      if (this.closed) throw new Error(`host session ${this.id} is closed${this.closeReason ? `: ${this.closeReason}` : ""}.`);
+      let activeProfile = this.runtimeProfile;
+      if (this.runtimeProfile.connected) {
+        const current = connectedProfiles.get(this.on);
+        if (!current) throw new Error(`connected profile ${JSON.stringify(this.on)} is currently offline.`);
+        if (!current.adapter?.execute) {
+          throw new Error(`connected profile ${JSON.stringify(this.on)} no longer exposes interactive execution.`);
+        }
+        activeProfile = { ...current, cwd: this.runtimeProfile.cwd || "" };
+      }
+      const result = await executeDirectProfile(activeProfile, line, opts, this.id);
+      this.lastUsedAt = new Date();
+      this.lastResult = result;
+      this.appendOutput(result.stdout);
+      this.appendOutput(result.stderr);
+      return result;
+    });
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  async close(reason = "closed by request") {
+    this.closed = true;
+    this.closeReason = reason;
+  }
+
+  info() {
+    return {
+      id: this.id,
+      on: this.on,
+      via: this.via,
+      profile: this.profile,
+      distro: this.distro,
+      shell: this.shell,
+      user: this.user,
+      running: !this.closed,
+      busy: false,
+      waitingForUac: false,
+      closeReason: this.closeReason,
+    };
+  }
+}
+
 function sessionHandle(session) {
   const handle = {
     id: session.id,
@@ -1509,7 +1653,9 @@ async function ensureSession(id, opts = {}, dynamicProfiles = null) {
   }
   if (existing?.closed) sessions.delete(key);
   const profile = normalizeSpawnProfile(opts, dynamicProfiles);
-  const session = new HostShellSession({ id: key, ...profile });
+  const session = profile.runtime === "dynamic-profile" && profile.adapter?.execute
+    ? new HostDirectSession({ id: key, ...profile })
+    : new HostShellSession({ id: key, ...profile });
   sessions.set(key, session);
   await session.ready;
   return session;
@@ -1711,6 +1857,9 @@ function runOneShot(line, opts = {}, dynamicProfiles = null, diagnostics = {}) {
   const command = String(line ?? "");
   if (!command) throw new Error("host.run requires a non-empty line.");
   const profile = normalizeSpawnProfile(opts, dynamicProfiles);
+  if (profile.runtime === "dynamic-profile" && profile.adapter?.execute) {
+    return executeDirectProfile(profile, command, opts).then((result) => publicRunResult(result, profile, diagnostics));
+  }
   const strategy = runtimeStrategyFor(profile);
   const startedAt = Date.now();
   const effectiveTimeoutMs = normalizeTimeoutMs(opts.timeoutMs);
@@ -1816,7 +1965,7 @@ export function createHostApi(
     if (!value || typeof value !== "object" || Array.isArray(value) || value.on == null) return null;
     const on = String(value.on).trim().toLowerCase();
     const connected = connectedProfiles.get(on);
-    if (!connected) return null;
+    if (!connected || !connected.capabilities.includes("write") || !connected.capabilities.includes("patch")) return null;
     return createHostLinkFileOps({
       shell: connected.shell,
       execute(command, options = {}) {
@@ -1887,6 +2036,8 @@ export function createHostApi(
             description: connected.description,
             capabilities: [...connected.capabilities],
             shell: connected.shell,
+            language: connected.language,
+            kind: connected.kind,
           };
         }
         const builtin = listFlowProfiles(flowId).find((item) => item.on === on && !item.dynamic);

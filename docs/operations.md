@@ -15,13 +15,13 @@ npm install
 ./run_server.sh
 ```
 
-The wrappers retain deployment defaults for port `10820`, public URL `https://home.example.com/`, WSL distro `Ubuntu`, and log redirection. Plain `npm start` uses the configuration defaults from `config.mjs`, including port `8787`.
+The wrappers retain deployment defaults for port `10820`, public origin `https://home.example.com/`, WSL distro `Ubuntu`, and log redirection. Set `MCP_PUBLIC_ORIGIN` to move the deployment to another public hostname; MCP, OAuth, and HostLink public URLs are derived from that one origin. Plain `npm start` uses the configuration defaults from `config.mjs`, including port `8787`.
 
 ## OAuth
 
 OAuth is enabled by default. Discovery, dynamic registration, authorization, token, and revocation routes are served by the gateway. `/authorize` displays a passcode form; the passcode belongs in `secrets.env`, not in the public issuer URL.
 
-OAuth clients and access tokens persist at `data/oauth-store.json` by default. Authorization codes remain short-lived and in memory. Relevant public URL settings are `MCP_SERVER_URL` and `MCP_OAUTH_ISSUER_URL`.
+OAuth clients and access tokens persist at `data/oauth-store.json` by default. Authorization codes remain short-lived and in memory. `MCP_PUBLIC_ORIGIN` is the canonical public URL setting. The older `MCP_SERVER_URL`, `MCP_PUBLIC_URL`, and `MCP_OAUTH_ISSUER_URL` variables are accepted only as compatibility fallbacks and are reduced to their origin before any public URL is derived.
 
 For local unauthenticated debugging only:
 
@@ -30,7 +30,7 @@ $env:MCP_REQUIRE_AUTH = "false"
 npm start
 ```
 
-ChatGPT connector testing requires a reachable HTTPS endpoint. Point the public URL variables at a tunnel or real domain before starting the server.
+ChatGPT connector testing requires a reachable HTTPS endpoint. Point `MCP_PUBLIC_ORIGIN` at a tunnel or real domain before starting the server.
 
 ## Runtime state
 

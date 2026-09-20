@@ -19,7 +19,9 @@ Profiles lock transport, shell syntax, quoting, cwd conversion, and spawn behavi
 
 There is no default profile and no `shell` alias.
 
-HostLink profiles currently expose `run`, `console`, `write`, and `patch`. `write` and `patch` are lowered through the connected shell, so the remote machine does not need Node, Python, or a second file-transfer service. `read`, `replace`, and remote workspace routing are not yet exposed.
+Shell HostLink profiles expose `run`, `console`, `write`, and `patch`. `write` and `patch` are lowered through the connected shell, so the remote machine does not need Node, Python, or a second file-transfer service. Interactive HostLink profiles instead expose `run` and `console` directly against an already-running script realm; profile metadata reports `kind: "interactive"` and its language. `read`, `replace`, and remote workspace routing are not yet exposed.
+
+Copy/paste interactive bootstraps are served at `/host-link/exec.js?profile=<name>`, `/host-link/exec.py?profile=<name>`, and `/host-link/exec.wl?profile=<name>`. The Python bootstrap is a single `exec(...)` expression using only the standard library; it captures the paste site's globals/locals and returns a `__hostlink__` diagnostic handle. Python execution defaults to the bootstrap's daemon network worker thread. Embedded applications that require main/UI-thread execution may define `__hostlink_dispatch__(callback)` before pasting so each remote command is lowered through that host-specific scheduler. The Wolfram bootstrap uses the generic HTTPS long-poll execution transport and `URLSubmit`, captures the current `$Context`/`$ContextPath`, keeps assignments in that kernel, and preserves non-JSON symbolic results as tagged InputForm expressions instead of lowering them.
 
 ## Files and workspace
 

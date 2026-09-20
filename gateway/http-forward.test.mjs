@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import express from "express";
 import http from "node:http";
 import net from "node:net";
 import test from "node:test";
@@ -78,4 +79,35 @@ test("generic HTTP forward proxies ordinary requests and Upgrade streams", async
   const second = await new Promise((resolve, reject) => { client.once("data", (chunk) => resolve(chunk.toString("utf8"))); client.once("error", reject); });
   assert.equal(second, "second");
   client.destroy();
+});
+
+test("generic HTTP forward replays a JSON body already consumed by Express", async (t) => {
+  const upstream = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ method: req.method, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+  });
+  const upstreamAddress = await listen(upstream);
+  t.after(() => upstream.close());
+
+  const forwarder = createHttpForwarder([{ path: "/bridge", upstream: `http://127.0.0.1:${upstreamAddress.port}` }]);
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => forwarder.handle(req, res, next));
+  const outer = http.createServer(app);
+  const outerAddress = await listen(outer);
+  t.after(() => { forwarder.close(); outer.close(); });
+
+  const response = await fetch(`http://127.0.0.1:${outerAddress.port}/bridge/json`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ profile: "wolfram", language: "wolfram" }),
+  });
+  assert.equal(response.status, 200);
+  const value = await response.json();
+  assert.equal(value.method, "POST");
+  assert.deepEqual(JSON.parse(value.body), { profile: "wolfram", language: "wolfram" });
 });

@@ -4,7 +4,7 @@ import http from "node:http";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 import { startHostLinkServer } from "./link-server.mjs";
 import { createHostApi, listConnectedProfiles } from "./runtime.mjs";
@@ -24,6 +24,44 @@ function waitWebSocketOpen(socket) {
     socket.addEventListener("open", resolve, { once: true });
     socket.addEventListener("error", () => reject(new Error("WebSocket connection failed")), { once: true });
   });
+}
+
+function postJson({ port, path: requestPath, body }) {
+  const bytes = Buffer.from(JSON.stringify(body), "utf8");
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: "127.0.0.1",
+      port,
+      path: requestPath,
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": String(bytes.length),
+      },
+    }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("end", () => {
+        try { resolve({ status: res.statusCode, body: text.trim() ? JSON.parse(text) : null }); }
+        catch (error) { reject(error); }
+      });
+    });
+    req.once("error", reject);
+    req.end(bytes);
+  });
+}
+
+function availablePython() {
+  const candidates = process.env.PYTHON
+    ? [process.env.PYTHON]
+    : process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
+  for (const executable of candidates) {
+    const args = executable === "py" ? ["-3", "--version"] : ["--version"];
+    const result = spawnSync(executable, args, { stdio: "ignore" });
+    if (!result.error && result.status === 0) return { executable, prefixArgs: executable === "py" ? ["-3"] : [] };
+  }
+  return null;
 }
 
 test("HostLink sidecar serves WebSocket bootstrap scripts through HTTP", async (t) => {
@@ -131,6 +169,214 @@ test("HostLink WebSocket connection becomes a runtime-wide profile and routes ho
 
   remote.close();
   await waitFor(() => !listConnectedProfiles().some((row) => row.on === "lab-box"));
+});
+
+test("HostLink HTTP long-poll execution transport routes an interactive profile", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  t.after(() => server.close());
+
+  const bootstrap = await new Promise((resolve, reject) => {
+    http.get({
+      host: "127.0.0.1",
+      port: server.port,
+      path: "/host-link/exec.wl?profile=wolfram-http-test",
+      headers: { "x-forwarded-proto": "https", "x-forwarded-host": "tools.example" },
+    }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text }));
+    }).once("error", reject);
+  });
+  assert.equal(bootstrap.status, 200);
+  assert.equal(bootstrap.headers["cache-control"], "no-store");
+  assert.match(bootstrap.text, /https:\/\/tools\.example\/host-link\/exec-http/);
+  assert.match(bootstrap.text, /URLSubmit/);
+
+  const registered = await postJson({
+    port: server.port,
+    path: "/host-link/exec-http",
+    body: { profile: "wolfram-http-test", language: "wolfram" },
+  });
+  assert.equal(registered.status, 200);
+  assert.equal(registered.body.registered, true);
+  const sessionId = registered.body.sessionId;
+  assert.match(sessionId, /^hs[0-9a-f]+$/);
+
+  await waitFor(() => listConnectedProfiles().find((row) => row.on === "wolfram-http-test"));
+  const host = createHostApi("host-link-http-exec-test-flow");
+  t.after(async () => { await host.close(); });
+  const listed = host.profiles.get("wolfram-http-test");
+  assert.equal(listed?.kind, "interactive");
+  assert.equal(listed?.language, "wolfram");
+  assert.deepEqual(listed?.capabilities, ["run", "console"]);
+
+  const runPromise = host.run({ on: "wolfram-http-test", timeoutMs: 3000 }, "40 + 2");
+  const poll = await postJson({
+    port: server.port,
+    path: "/host-link/exec-http",
+    body: { sessionId },
+  });
+  assert.equal(poll.status, 200);
+  assert.deepEqual(poll.body.command, { type: "execute", id: "1", source: "40 + 2" });
+
+  const nextPollPromise = postJson({
+    port: server.port,
+    path: "/host-link/exec-http",
+    body: {
+      sessionId,
+      result: { type: "result", id: "1", status: 0, stdout: "42\n", stderr: "", value: 42 },
+    },
+  });
+  const result = await runPromise;
+  assert.equal(result.status, 0);
+  assert.equal(result.value, 42);
+  assert.equal(result.stdout, "42\n");
+
+  const close = await postJson({
+    port: server.port,
+    path: "/host-link/exec-http",
+    body: { sessionId, close: true },
+  });
+  assert.equal(close.status, 200);
+  assert.equal(close.body.closed, true);
+  const trailingPoll = await nextPollPromise;
+  assert.equal(trailingPoll.status, 410);
+  await waitFor(() => !listConnectedProfiles().some((row) => row.on === "wolfram-http-test"));
+});
+
+test("interactive JavaScript bootstrap exposes its current closure as a Host profile", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  t.after(() => server.close());
+
+  const bootstrapResponse = await new Promise((resolve, reject) => {
+    http.get({
+      host: "127.0.0.1",
+      port: server.port,
+      path: "/host-link/exec.js?profile=page-js",
+    }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("end", () => resolve({ text, headers: res.headers }));
+    }).once("error", reject);
+  });
+  assert.equal(bootstrapResponse.headers["content-disposition"], undefined);
+  assert.equal(bootstrapResponse.headers["cache-control"], "no-store");
+  const bootstrap = bootstrapResponse.text;
+
+  function installIntoInteractiveClosure(source) {
+    let hiddenValue = 40;
+    return eval(source);
+  }
+  const remote = installIntoInteractiveClosure(bootstrap);
+  t.after(() => remote.close());
+
+  await waitFor(() => listConnectedProfiles().find((row) => row.on === "page-js"));
+  const host = createHostApi("host-link-interactive-test-flow");
+  t.after(async () => { await host.close(); });
+
+  const listed = host.profiles.get("page-js");
+  assert.equal(listed?.connected, true);
+  assert.equal(listed?.kind, "interactive");
+  assert.equal(listed?.language, "javascript");
+  assert.deepEqual(listed?.capabilities, ["run", "console"]);
+
+  const first = await host.run({ on: "page-js", timeoutMs: 3000 }, "hiddenValue");
+  assert.equal(first.status, 0);
+  assert.equal(first.value, 40);
+  assert.match(first.stdout, /40/);
+
+  const repl = await host.open({ on: "page-js" });
+  const changed = await repl.run("hiddenValue += 2");
+  assert.equal(changed.status, 0);
+  assert.equal(changed.value, 42);
+
+  remote.socket.close();
+  await waitFor(() => !listConnectedProfiles().some((row) => row.on === "page-js"));
+  await waitFor(() => listConnectedProfiles().some((row) => row.on === "page-js"), { timeoutMs: 4000 });
+  const afterReconnect = await repl.run("hiddenValue");
+  assert.equal(afterReconnect.status, 0);
+  assert.equal(afterReconnect.value, 42);
+  await repl.close();
+
+  const persisted = await host.run({ on: "page-js", timeoutMs: 3000 }, "hiddenValue");
+  assert.equal(persisted.status, 0);
+  assert.equal(persisted.value, 42);
+
+  remote.close();
+  await waitFor(() => !listConnectedProfiles().some((row) => row.on === "page-js"));
+});
+
+test("interactive Python bootstrap exposes its current namespace as a Host profile", async (t) => {
+  const python = availablePython();
+  if (!python) {
+    t.skip("Python interpreter not available");
+    return;
+  }
+  const server = await startHostLinkServer({ port: 0 });
+  t.after(() => server.close());
+
+  const bootstrapResponse = await new Promise((resolve, reject) => {
+    http.get({
+      host: "127.0.0.1",
+      port: server.port,
+      path: "/host-link/exec.py?profile=python-js-test",
+    }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("end", () => resolve({ text, headers: res.headers }));
+    }).once("error", reject);
+  });
+  assert.equal(bootstrapResponse.headers["content-disposition"], undefined);
+  assert.equal(bootstrapResponse.headers["cache-control"], "no-store");
+  assert.match(bootstrapResponse.text, /^exec\(/);
+
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "host-link-python-exec-"));
+  const scriptPath = path.join(dir, "interactive.py");
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  await fsp.writeFile(scriptPath, [
+    "hidden_value = 40",
+    bootstrapResponse.text,
+    "import time",
+    "while not __hostlink__._stopped.is_set():",
+    "    time.sleep(0.05)",
+    "",
+  ].join("\n"));
+  const child = spawn(python.executable, [...python.prefixArgs, scriptPath], { stdio: ["ignore", "pipe", "pipe"] });
+  let childStderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => { childStderr += chunk; });
+  t.after(() => { if (!child.killed) child.kill(); });
+
+  await waitFor(() => listConnectedProfiles().find((row) => row.on === "python-js-test"), { timeoutMs: 5000 });
+  const host = createHostApi("host-link-python-interactive-test-flow");
+  t.after(async () => { await host.close(); });
+
+  const listed = host.profiles.get("python-js-test");
+  assert.equal(listed?.connected, true);
+  assert.equal(listed?.kind, "interactive");
+  assert.equal(listed?.language, "python");
+  assert.deepEqual(listed?.capabilities, ["run", "console"]);
+
+  const first = await host.run({ on: "python-js-test", timeoutMs: 3000 }, "hidden_value");
+  assert.equal(first.status, 0, childStderr);
+  assert.equal(first.value, 40);
+  assert.match(first.stdout, /40/);
+
+  const repl = await host.open({ on: "python-js-test" });
+  const changed = await repl.run("hidden_value += 2\nhidden_value");
+  assert.equal(changed.status, 0, childStderr);
+  assert.equal(changed.value, 42);
+  const printed = await repl.run("print('hello-from-python')");
+  assert.equal(printed.status, 0, childStderr);
+  assert.match(printed.stdout, /hello-from-python/);
+  const created = await repl.run("new_remote_value = hidden_value + 1\nnew_remote_value");
+  assert.equal(created.value, 43);
+  const persisted = await repl.run("new_remote_value");
+  assert.equal(persisted.value, 43);
+  await repl.close();
 });
 
 
