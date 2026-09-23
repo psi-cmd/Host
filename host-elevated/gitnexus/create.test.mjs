@@ -2,10 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import createGitNexus from './create.mjs';
 
-function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, statusError = null, metadataPresent = true, metadata = { pdg: true, stats: { embeddings: 1 } }, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true, repoRoot = null } = {}) {
+function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, codingStatus = status, statusError = null, codingStatusError = null, metadataPresent = true, metadata = { pdg: true, stats: { embeddings: 1 } }, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true, repoRoot = null } = {}) {
   const calls = [];
+  const backendCalls = [];
   const files = new Map();
+  const backendFactory = async ({ on, cwd, packageRoot }) => ({
+    async call(method, params) {
+      backendCalls.push({ on, cwd, packageRoot, method, params });
+      if (method === 'query') return { definitions: [] };
+      if (method === 'context') return { symbol: { name: params.name }, incoming: {}, outgoing: {}, processes: [] };
+      if (method === 'impact') return { target: { name: params.target }, impactedCount: 0, direction: params.direction };
+      if (method === 'trace') return { status: 'no_path', hops: [] };
+      if (method === 'cypher') return { markdown: '| n |\n| --- |\n| 1 |', row_count: 1 };
+      if (method === 'detect_changes') return { changed_symbols: [], affected_processes: [] };
+      if (method === 'check') return { status: 'ok', cycleCount: 0, cycles: [] };
+      throw new Error('unexpected backend method: ' + method);
+    },
+  });
   const host = {
+    ns: {},
     async read(_profile, filePath) {
       if (files.has(filePath)) return { text: files.get(filePath) };
       if (metadataPresent && filePath.endsWith('/.gitnexus/gitnexus.json')) return { text: JSON.stringify(metadata) };
@@ -18,6 +33,11 @@ function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, statusE
     async run(profile, line) {
       calls.push({ profile, line });
       if (line.includes('process.kill(Number(process.argv[1])')) return { status: 0, stdout: workerAlive ? 'alive' : 'dead', stderr: '' };
+      if (line.includes("'npm' 'root' '-g'")) return { status: 0, stdout: 'C:/mock/npm/node_modules', stderr: '' };
+      if (line.includes('gitnexus-host-coding-status')) {
+        if (codingStatusError) return { status: null, stdout: '', stderr: '', error: { message: codingStatusError } };
+        return { status: 0, stdout: JSON.stringify(codingStatus), stderr: '' };
+      }
       if (line.includes("'gitnexus' 'status' '--json'")) {
         if (statusError) return { status: null, stdout: '', stderr: '', error: { message: statusError } };
         return { status: 0, stdout: JSON.stringify(status), stderr: '' };
@@ -50,21 +70,26 @@ function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, statusE
       throw new Error(`unexpected command: ${line.slice(0, 200)}`);
     },
   };
-  return { host, calls, files };
+  Object.defineProperty(host, '__gitnexusBackendFactory', { value: backendFactory });
+  return { host, calls, files, backendFactory, backendCalls };
 }
 
-test('Windows repository paths route query directly to windows-bash', async () => {
-  const { host, calls } = mockHost();
-  const g = await createGitNexus({ host });
+test('Windows repository paths route query directly to a persistent windows backend', async () => {
+  const { host, calls, backendCalls } = mockHost();
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   await g.query('runD2', { repo: 'C:/repo/atlas' });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].profile.on, 'windows-bash');
-  assert.equal(calls[0].profile.cwd, 'C:/repo/atlas');
+  assert.match(calls[0].line, /'npm' 'root' '-g'/);
+  assert.equal(backendCalls.length, 1);
+  assert.equal(backendCalls[0].on, 'windows-bash');
+  assert.equal(backendCalls[0].cwd, 'C:/repo/atlas');
+  assert.equal(backendCalls[0].method, 'query');
+  assert.equal(backendCalls[0].params.repo, 'C:/repo/atlas');
 });
 
 test('repo(path) returns a repository-bound object whose graph calls stay on that repo', async () => {
-  const { host, calls, files } = mockHost({ repoRoot: 'C:/repo/atlas' });
-  const g = await createGitNexus({ host });
+  const { host, calls, files, backendCalls } = mockHost({ repoRoot: 'C:/repo/atlas' });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const repo = await g.repo('C:/repo/atlas/src/components');
   assert.equal(repo.repository, 'C:/repo/atlas');
   assert.equal(repo.profile, 'windows-bash');
@@ -72,15 +97,15 @@ test('repo(path) returns a repository-bound object whose graph calls stay on tha
   assert.match(files.get('C:/repo/atlas/.git/info/exclude'), /gitnexus-host-local-state/);
   assert.match(files.get('C:/repo/atlas/.git/info/exclude'), /\/\.gitnexus\//);
   await repo.query('runD2');
-  const queryCall = calls.find(call => call.line.includes("'gitnexus' 'query'"));
+  const queryCall = backendCalls.find(call => call.method === 'query');
   assert.ok(queryCall);
-  assert.equal(queryCall.profile.cwd, 'C:/repo/atlas');
-  assert.match(queryCall.line, /'--repo' 'C:\/repo\/atlas'/);
+  assert.equal(queryCall.cwd, 'C:/repo/atlas');
+  assert.equal(queryCall.params.repo, 'C:/repo/atlas');
 });
 
 test('repo-bound graph calls reject repo/cwd overrides', async () => {
   const { host } = mockHost();
-  const g = await createGitNexus({ host });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const repo = await g.repo('C:/repo/atlas');
   assert.throws(() => repo.query('runD2', { repo: 'other' }), /does not allow repo\/cwd overrides/);
   assert.throws(() => repo.context('runD2', { cwd: 'C:/repo/other' }), /does not allow repo\/cwd overrides/);
@@ -88,21 +113,51 @@ test('repo-bound graph calls reject repo/cwd overrides', async () => {
 
 test('unbound graph calls require an explicit target instead of falling back to a default cwd', async () => {
   const { host } = mockHost();
-  const g = await createGitNexus({ host });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   await assert.rejects(() => g.query('runD2'), /repository is not bound/);
-  assert.throws(() => g.status(), /requires an explicit repository path/);
+  await assert.rejects(() => g.status(), /requires an explicit repository path/);
+});
+
+test('repo status skips exact analyzer provenance while verifyStatus preserves the upstream proof', async () => {
+  const codingStatus = {
+    schemaVersion: 1,
+    repository: 'C:/repo/atlas',
+    status: 'up-to-date',
+    index: { provenanceStatus: 'not-checked', incompleteReasons: [] },
+    contentDrift: { status: 'current', coveredFiles: 12 },
+  };
+  const verified = { schemaVersion: 1, repository: 'C:/repo/atlas', status: 'up-to-date', index: { runnerIdentityStatus: 'current' } };
+  const { host, calls } = mockHost({ repoRoot: 'C:/repo/atlas', codingStatus, status: verified });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
+  const repo = await g.repo('C:/repo/atlas');
+  assert.deepEqual(await repo.status(), codingStatus);
+  assert.equal(calls.some(call => call.line.includes("'gitnexus' 'status' '--json'")), false);
+  assert.deepEqual(await repo.verifyStatus(), verified);
+  assert.equal(calls.some(call => call.line.includes("'gitnexus' 'status' '--json'")), true);
+});
+
+test('skill is a Host tool-selection guide rather than an upstream GitNexus workflow trigger', async () => {
+  const { host } = mockHost();
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
+  const skill = await g.skill();
+  assert.match(skill.purpose, /persistent GitNexus analysis environment/);
+  assert.ok(skill.admission.some(x => /sustained work/.test(x)));
+  assert.ok(skill.doNotAdmit.some(x => /one ordinary debugging question/.test(x)));
+  assert.match(skill.maintenance, /full analysis environment/);
+  await assert.rejects(() => g.skill('gitnexus-debugging'), /examples, not Host skills/);
 });
 
 test('analyze returns ready and ensures hook without starting refresh when index is current', async () => {
   const { host, calls, files } = mockHost();
-  const g = await createGitNexus({ host });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const result = await g.analyze('C:/repo/atlas');
   assert.equal(result.status, 'ready');
   assert.equal(result.index.state, 'up-to-date');
   assert.equal(result.hook.status, 'installed');
   assert.equal(result.refresh, null);
-  const statusCall = calls.find(call => call.line.includes("'gitnexus' 'status' '--json'"));
-  assert.equal(statusCall.profile.timeoutMs, 6000);
+  const statusCall = calls.find(call => call.line.includes('gitnexus-host-coding-status'));
+  assert.equal(statusCall.profile.timeoutMs, 8000);
+  assert.equal(calls.some(call => call.line.includes("'gitnexus' 'status' '--json'")), false);
   assert.equal(calls.find(call => call.line.includes("'git' 'rev-parse' 'HEAD'")).profile.timeoutMs, 2500);
   assert.equal(calls.some(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs')), false);
   assert.match(files.get('C:/repo/atlas/.git/hooks/post-commit'), /gitnexus-host-auto-index/);
@@ -117,7 +172,7 @@ test('analyze uses metadata fast-path for a clean current index', async () => {
     stats: { embeddings: 1 },
   };
   const { host, calls } = mockHost({ metadata, gitHead: 'abc123', gitDirty: '', cliVersion: '1.6.11' });
-  const g = await createGitNexus({ host });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const result = await g.analyze('C:/repo/atlas');
   assert.equal(result.status, 'ready');
   assert.equal(result.index.detail.source, 'metadata-fast-path');
@@ -126,7 +181,7 @@ test('analyze uses metadata fast-path for a clean current index', async () => {
 
 test('analyze starts detached refresh when index is missing', async () => {
   const { host, calls } = mockHost({ status: { schemaVersion: 1, repository: 'C:/repo/atlas', error: 'not-indexed' }, metadataPresent: false });
-  const g = await createGitNexus({ host });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const result = await g.analyze('C:/repo/atlas');
   assert.equal(result.status, 'rebuilding');
   assert.equal(result.index.state, 'missing');
@@ -141,7 +196,7 @@ test('analyze starts detached refresh when index is missing', async () => {
 test('analyze skips status probing while its detached refresh worker is present', async () => {
   const { host, calls, files } = mockHost();
   files.set('C:/repo/atlas/.gitnexus/auto-index.worker.json', '{\"pid\":12345}');
-  const g = await createGitNexus({ host });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const result = await g.analyze('C:/repo/atlas');
   assert.equal(result.status, 'rebuilding');
   assert.equal(result.index.state, 'rebuilding');
@@ -154,7 +209,7 @@ test('analyze skips status probing while its detached refresh worker is present'
 test('default analyze does not queue a redundant follow-up during initial bootstrap', async () => {
   const { host, calls, files } = mockHost({ metadataPresent: false });
   files.set('C:/repo/atlas/.gitnexus/auto-index.worker.json', '{\"pid\":12345}');
-  const g = await createGitNexus({ host });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const result = await g.analyze('C:/repo/atlas');
   assert.equal(result.status, 'rebuilding');
   assert.equal(result.refresh.status, 'running');
@@ -162,20 +217,22 @@ test('default analyze does not queue a redundant follow-up during initial bootst
   assert.equal(calls.some(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs')), false);
 });
 
-test('analyze treats a bounded status failure as rebuild-needed instead of consuming the Host apply budget', async () => {
-  const { host } = mockHost({ statusError: 'Command timed out after 6000ms' });
-  const g = await createGitNexus({ host });
+test('analyze treats a bounded coding-status failure as unknown without starting an expensive rebuild', async () => {
+  const { host, calls } = mockHost({ codingStatusError: 'Command timed out after 8000ms' });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const result = await g.analyze('/home/me/repo');
-  assert.equal(result.status, 'rebuilding');
+  assert.equal(result.status, 'unknown');
   assert.equal(result.index.state, 'unknown');
-  assert.match(result.index.statusError, /6000ms/);
-  assert.equal(result.refresh.status, 'spawned');
+  assert.match(result.index.statusError, /8000ms/);
+  assert.equal(result.refresh, null);
+  assert.equal(calls.some(call => call.line.includes("'gitnexus' 'status' '--json'")), false);
+  assert.equal(calls.some(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs')), false);
 });
 
 test('installHook inserts before a trailing shell exit 0', async () => {
   const { host, files } = mockHost();
   files.set('C:/repo/atlas/.git/hooks/post-commit', '#!/bin/sh\necho existing\nexit 0\n');
-  const g = await createGitNexus({ host });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const result = await g.installHook('C:/repo/atlas');
   assert.equal(result.status, 'installed');
   const hook = files.get('C:/repo/atlas/.git/hooks/post-commit');
@@ -184,11 +241,15 @@ test('installHook inserts before a trailing shell exit 0', async () => {
   assert.ok(marker > 0);
   assert.ok(marker < exit);
   assert.match(hook, /echo existing/);
+  const helper = files.get('C:/repo/atlas/.git/hooks/gitnexus-auto-index.cjs');
+  assert.match(helper, /GITNEXUS_ANALYZER_IDENTITY_CACHE_DIR/);
+  assert.match(helper, /GITNEXUS_ANALYZER_IDENTITY_IN_PROCESS_GUARDS/);
+  assert.match(helper, /--embedding-device', 'dml/);
 });
 
 test('analyze defaults detached builds to index-only with PDG and uncapped embeddings', async () => {
   const { host, calls } = mockHost({ metadataPresent: false });
-  const g = await createGitNexus({ host });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const result = await g.analyze('C:/repo/atlas');
   assert.equal(result.status, 'rebuilding');
   const refreshCall = calls.find(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs'));
@@ -197,6 +258,45 @@ test('analyze defaults detached builds to index-only with PDG and uncapped embed
   assert.match(refreshCall.line, /--pdg/);
   assert.match(refreshCall.line, /--embeddings/);
   assert.ok(refreshCall.line.includes('"0"'));
+  assert.match(refreshCall.line, /--embedding-device/);
+  assert.match(refreshCall.line, /dml/);
+});
+
+test('WSL analyze keeps upstream embedding device selection unless explicitly overridden', async () => {
+  const { host, calls } = mockHost({ metadataPresent: false });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
+  const result = await g.analyze('/home/me/repo');
+  assert.equal(result.status, 'rebuilding');
+  const refreshCall = calls.find(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs'));
+  assert.ok(refreshCall);
+  assert.equal(refreshCall.line.includes('--embedding-device'), false);
+});
+
+test('Windows analyze honors an explicit embedding device override', async () => {
+  const { host, calls } = mockHost({ metadataPresent: false });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
+  await g.analyze('C:/repo/atlas', { embeddingDevice: 'cpu' });
+  const refreshCall = calls.find(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs'));
+  assert.ok(refreshCall);
+  assert.match(refreshCall.line, /--embedding-device/);
+  assert.match(refreshCall.line, /cpu/);
+  assert.equal(refreshCall.line.includes('dml'), false);
+});
+
+test('analyze recognizes object-shaped PDG metadata as a completed PDG layer', async () => {
+  const metadata = {
+    lastCommit: 'abc123',
+    runnerIdentity: { cliVersion: '1.6.11' },
+    scopeExtractionReceipt: 1,
+    pdg: { hasCallSummary: true, reachingDefSolver: 'ssa-sparse-v1' },
+    stats: { embeddings: 20844 },
+  };
+  const { host, calls } = mockHost({ metadata, gitHead: 'abc123', gitDirty: '', cliVersion: '1.6.11' });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
+  const result = await g.analyze('C:/repo/atlas');
+  assert.equal(result.status, 'ready');
+  assert.equal(result.refresh, null);
+  assert.equal(calls.some(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs')), false);
 });
 
 test('analyze accepts explicit PDG and embeddings opt-out', async () => {
@@ -206,7 +306,7 @@ test('analyze accepts explicit PDG and embeddings opt-out', async () => {
     scopeExtractionReceipt: 1,
   };
   const { host, calls } = mockHost({ metadata, gitHead: 'abc123', gitDirty: '' });
-  const g = await createGitNexus({ host });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const result = await g.analyze('C:/repo/atlas', { pdg: false, embeddings: false });
   assert.equal(result.status, 'ready');
   assert.equal(result.refresh, null);
@@ -224,7 +324,7 @@ test('analyze ignores a stale detached-worker marker', async () => {
   };
   const { host, files } = mockHost({ metadata, gitHead: 'abc123', gitDirty: '', workerAlive: false });
   files.set('C:/repo/atlas/.gitnexus/auto-index.worker.json', '{"pid":99999}');
-  const g = await createGitNexus({ host });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const result = await g.analyze('C:/repo/atlas');
   assert.equal(result.status, 'ready');
   assert.equal(result.index.detail.source, 'metadata-fast-path');

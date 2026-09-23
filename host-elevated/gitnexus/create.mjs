@@ -1,11 +1,156 @@
 import { readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const BACKEND_PREFIX = "@@GITNEXUS_HOST@@";
+const BACKEND_WORKER_PATH = fileURLToPath(new URL("./gitnexus-backend-worker.mjs", import.meta.url));
+const toWslPath = (value) => String(value).replace(/^([A-Za-z]):[\\/]/, (_, drive) => "/mnt/" + drive.toLowerCase() + "/").replace(/\\/g, "/");
+
+class GitNexusHttpBackendClient {
+  constructor({ key, port, token, drop }) { this.key = key; this.port = port; this.token = token; this.drop = drop; this.closed = false; }
+  async call(method, params, timeoutMs = 20000) {
+    if (this.closed) throw new Error("GitNexus WSL backend is closed");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch("http://127.0.0.1:" + this.port + "/call", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + this.token },
+        body: JSON.stringify({ method, params }),
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let payload;
+      try { payload = JSON.parse(text); } catch { throw new Error("GitNexus WSL backend returned invalid JSON: " + text.slice(0, 500)); }
+      if (!response.ok || payload.ok !== true) throw new Error(payload.error || ("GitNexus WSL backend HTTP " + response.status));
+      return payload.result;
+    } catch (error) {
+      if (error?.name !== "AbortError") { this.closed = true; this.drop(this.key, this); }
+      throw error?.name === "AbortError" ? new Error("GitNexus backend call timed out after " + timeoutMs + "ms: " + method) : error;
+    } finally { clearTimeout(timer); }
+  }
+}
+
+class GitNexusBackendClient {
+  constructor(child, key, drop) {
+    this.child = child;
+    this.key = key;
+    this.drop = drop;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.stdout = "";
+    this.stderr = "";
+    this.closed = false;
+    this.ready = new Promise((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject; });
+    this.readyTimer = setTimeout(() => this.fail(new Error("GitNexus backend worker startup timed out")), 15000);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", chunk => this.onStdout(chunk));
+    child.stderr.on("data", chunk => { this.stderr = (this.stderr + chunk).slice(-16000); });
+    child.on("error", error => this.fail(error));
+    child.on("exit", (code, signal) => this.fail(new Error("GitNexus backend worker exited" + (code !== null ? " code=" + code : "") + (signal ? " signal=" + signal : ""))));
+  }
+  onStdout(chunk) {
+    this.stdout += chunk;
+    while (true) {
+      const nl = this.stdout.indexOf("\n");
+      if (nl < 0) break;
+      const line = this.stdout.slice(0, nl);
+      this.stdout = this.stdout.slice(nl + 1);
+      const at = line.indexOf(BACKEND_PREFIX);
+      if (at < 0) continue;
+      let msg;
+      try { msg = JSON.parse(line.slice(at + BACKEND_PREFIX.length)); } catch { continue; }
+      if (msg.type === "ready") {
+        clearTimeout(this.readyTimer);
+        this.resolveReady(msg);
+        continue;
+      }
+      if (msg.type !== "result") continue;
+      const pending = this.pending.get(msg.id);
+      if (!pending) continue;
+      this.pending.delete(msg.id);
+      clearTimeout(pending.timer);
+      if (msg.ok) pending.resolve(msg.result);
+      else pending.reject(new Error(msg.error || "GitNexus backend call failed"));
+    }
+  }
+  fail(error) {
+    if (this.closed) return;
+    this.closed = true;
+    clearTimeout(this.readyTimer);
+    const detail = this.stderr.trim();
+    const failure = detail ? new Error(error.message + "\n" + detail) : error;
+    this.rejectReady(failure);
+    for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(failure); }
+    this.pending.clear();
+    this.drop(this.key, this);
+  }
+  async call(method, params, timeoutMs = 20000) {
+    await this.ready;
+    if (this.closed || !this.child.stdin.writable) throw new Error("GitNexus backend worker is not writable");
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error("GitNexus backend call timed out after " + timeoutMs + "ms: " + method)); }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.child.stdin.write(JSON.stringify({ id, method, params }) + "\n", error => {
+        if (!error) return;
+        const pending = this.pending.get(id);
+        if (!pending) return;
+        this.pending.delete(id); clearTimeout(timer); reject(error);
+      });
+    });
+  }
+}
+
+const defaultBackendFactory = async ({ on, cwd, packageRoot, clientCache }) => {
+  const key = on + "\u0000" + packageRoot;
+  const prior = clientCache.get(key);
+  if (prior && !prior.closed) return prior;
+  if (on.startsWith("wsl-")) throw new Error("WSL backends must be launched through the Host WSL profile");
+  const child = spawn(process.execPath, [BACKEND_WORKER_PATH, packageRoot], { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  const client = new GitNexusBackendClient(child, key, (k, value) => { if (clientCache.get(k) === value) clientCache.delete(k); });
+  clientCache.set(key, client);
+  await client.ready;
+  return client;
+};
 
 const AUTO_INDEX_SOURCE = readFileSync(new URL("./gitnexus-auto-index.cjs", import.meta.url), "utf8");
 const HOOK_MARKER = "# gitnexus-host-auto-index";
 const LOCAL_STATE_MARKER = "# gitnexus-host-local-state";
 const LOCAL_STATE_PATTERN = "/.gitnexus/";
+const USAGE_SKILL = Object.freeze({
+  purpose: "Decide whether this repository should enter a persistent GitNexus analysis environment; do not enable GitNexus merely because one local query could use a graph.",
+  admission: [
+    "Admit GitNexus when this is repository coding or code understanding and the repository is expected to receive sustained work where architecture, cross-file relations, impact, execution flow, or multi-hop structure will be queried repeatedly.",
+    "Admit it when the repository is large or unfamiliar enough that repeated manual structure recovery is likely to dominate future work, not just one search.",
+    "Once admitted, use the full GitNexus environment by default (persistent index, PDG, embeddings, hook-maintained freshness) instead of making the agent repeatedly choose individual readiness features.",
+  ],
+  doNotAdmit: [
+    "Do not provision GitNexus just to solve one ordinary debugging question, locate one symbol, or make one tightly local edit; use rg/read/tests/runtime tools directly unless the repository is already admitted.",
+    "Do not use it for system maintenance, service/process diagnosis, environment or package setup, filesystem/network work, or other non-repository tasks.",
+    "Do not treat one relational question as sufficient reason to pay repository-wide indexing cost when the remaining work is expected to be small.",
+  ],
+  admittedRepoUse: [
+    "For a repository already admitted to GitNexus, use query/context/impact/trace/cypher whenever they are the shortest way to answer the structural question; source reads remain authoritative for implementation detail.",
+    "impact/detectChanges/check are available tools, not mandatory edit or commit gates unless the user or task explicitly adopts such a workflow.",
+  ],
+  maintenance: "Indexing, embeddings, PDG, hooks, workers, and generated context are environment lifecycle concerns. The default analyze() intentionally provisions the full analysis environment; agents should not micro-manage those feature flags during ordinary work.",
+  toolChoice: Object.freeze({
+    query: "Semantic/concept search or unknown-location execution-flow discovery in an admitted repository.",
+    context: "Structural neighborhood of a known symbol.",
+    impact: "Explicit dependency or blast-radius question.",
+    trace: "Multi-hop path between two symbols.",
+    cypher: "A structural relation naturally stated as a graph query.",
+    detectChanges: "Explicit change-impact analysis; not a default pre-commit gate.",
+    check: "Explicit graph invariant analysis; not a default validation step.",
+  }),
+});
 
-export default async ({ host }) => {
+export default async ({ host, backendFactory } = {}) => {
+  if (!host) throw new Error("GitNexus elevated factory requires host");
+  const backendClients = host.ns.gitnexusBackendClients instanceof Map ? host.ns.gitnexusBackendClients : new Map();
+  host.ns.gitnexusBackendClients = backendClients;
   const WSL = "wsl-ubuntu";
   const WIN = "windows-bash";
   const DEFAULT_WSL_CWD = "/home/psi-cmd/projects";
@@ -23,6 +168,45 @@ export default async ({ host }) => {
     return { on: WSL, cwd: s || DEFAULT_WSL_CWD };
   };
   const q = (v) => "'" + String(v).replace(/'/g, "'\"'\"'") + "'";
+  const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+  const wslBackendFactory = async ({ on, cwd, packageRoot }) => {
+    const key = on + "\u0000" + packageRoot;
+    const prior = backendClients.get(key);
+    if (prior && !prior.closed) return prior;
+    const token = [host.id || "flow", Date.now(), Math.random().toString(16).slice(2)].join("-");
+    const safe = token.replace(/[^A-Za-z0-9_.-]/g, "_");
+    const readyFile = "/tmp/gitnexus-host-" + safe + ".json";
+    const logFile = "/tmp/gitnexus-host-" + safe + ".log";
+    const workerPath = toWslPath(BACKEND_WORKER_PATH);
+    const launch = [
+      "rm -f " + q(readyFile),
+      "(nohup node " + q(workerPath) + " " + q(packageRoot) + " --http " + q(readyFile) + " " + q(token) +
+        " >" + q(logFile) + " 2>&1 </dev/null &)",
+    ].join("; ");
+    const started = await host.run({ on, cwd, timeoutMs: 3000, maxOutputChars: 4000 }, launch);
+    if (started.status !== 0) throw new Error(started.error?.message || started.stderr || "failed to launch GitNexus WSL backend");
+    let ready = null;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      try { ready = JSON.parse((await host.read({ on }, readyFile)).text); } catch {}
+      if (Number.isInteger(ready?.port) && ready.port > 0) break;
+      await delay(100);
+    }
+    if (!Number.isInteger(ready?.port) || ready.port <= 0) {
+      let log = "";
+      try { log = (await host.read({ on }, logFile)).text.slice(-4000); } catch {}
+      throw new Error("GitNexus WSL backend startup timed out" + (log ? "\n" + log : ""));
+    }
+    host.run({ on, cwd, timeoutMs: 1500, maxOutputChars: 1000 }, "rm -f " + q(readyFile)).catch(() => {});
+    const client = new GitNexusHttpBackendClient({
+      key, port: ready.port, token,
+      drop: (k, value) => { if (backendClients.get(k) === value) backendClients.delete(k); },
+    });
+    backendClients.set(key, client);
+    return client;
+  };
+  const graphBackendFactory = backendFactory || ((args) => args.on.startsWith("wsl-")
+    ? wslBackendFactory(args)
+    : defaultBackendFactory({ ...args, clientCache: backendClients }));
   const flag = (args, name, value) => {
     if (value === undefined || value === null || value === false) return;
     args.push(name);
@@ -41,6 +225,49 @@ export default async ({ host }) => {
       throw e;
     }
     return data;
+  };
+  const readMetadata = async (rt, metadataPath) => {
+    try {
+      return JSON.parse((await host.read({ on: rt.on }, metadataPath)).text);
+    } catch {
+      return null;
+    }
+  };
+  const packageRootPromises = host.ns.gitnexusPackageRootPromises instanceof Map ? host.ns.gitnexusPackageRootPromises : new Map();
+  host.ns.gitnexusPackageRootPromises = packageRootPromises;
+  const gitnexusPackageRoot = async (rt) => {
+    if (!packageRootPromises.has(rt.on)) {
+      packageRootPromises.set(rt.on, (async () => {
+        const npmRoot = String(await exec(rt.on, rt.cwd, ["npm", "root", "-g"], { timeoutMs: 2500 })).trim();
+        if (!npmRoot) throw new Error("could not resolve global npm root for GitNexus");
+        return npmRoot.replace(/[\\/]+$/, "") + "/gitnexus";
+      })());
+    }
+    return packageRootPromises.get(rt.on);
+  };
+  const CODING_STATUS_SCRIPT = `(async()=>{/* gitnexus-host-coding-status */
+const fs=require('node:fs'),path=require('node:path');const {pathToFileURL}=require('node:url');
+const pkg=process.argv[1],cwd=process.argv[2],limit=10;const imp=(p)=>import(pathToFileURL(path.join(pkg,p)).href);
+const rm=await imp('dist/storage/repo-manager.js'),git=await imp('dist/storage/git.js'),fresh=await imp('dist/core/index-freshness.js'),driftMod=await imp('dist/core/index-content-drift.js');
+const describe=(d)=>{if(!d)return{status:'not-checked'};if(d.kind==='current')return{status:'current',coveredFiles:d.coveredFileCount};if(d.kind==='unmeasurable')return{status:'unmeasurable',reason:d.reason};return{status:'drifted',counts:{changed:d.changed.length,added:d.added.length,deleted:d.deleted.length},changed:d.changed.slice(0,limit),added:d.added.slice(0,limit),deleted:d.deleted.slice(0,limit),truncated:{changed:d.changed.length>limit,added:d.added.length>limit,deleted:d.deleted.length>limit}}};
+const repo=await rm.findRepo(cwd);if(!repo){console.log(JSON.stringify({schemaVersion:1,repository:cwd,error:'not-indexed'}));return}
+const currentCommit=git.getCurrentCommit(repo.repoPath),currentBranch=git.getCurrentBranch(repo.repoPath);let activeMeta=repo.meta,workspaceIndexBranch=null;
+if(currentBranch&&repo.meta.branch&&currentBranch!==repo.meta.branch){const {metaPath}=rm.getStoragePaths(repo.repoPath,currentBranch),branchMeta=await rm.loadMeta(path.dirname(metaPath));if(branchMeta)activeMeta=branchMeta;else workspaceIndexBranch=repo.meta.branch??null}
+const incompleteReasons=fresh.getIndexIncompleteReasons(activeMeta),commitCurrent=currentCommit===activeMeta.lastCommit;
+const drift=commitCurrent&&incompleteReasons.length===0&&currentCommit!==''?await driftMod.detectIndexContentDrift(repo.repoPath,activeMeta.fileHashes,activeMeta.indexCoverage):undefined;
+const contentCurrent=drift===undefined||drift.kind==='current'||(drift.kind==='unmeasurable'&&drift.reason==='no-file-hashes'&&!git.isWorkingTreeDirty(repo.repoPath));
+let currentCliVersion=null;try{currentCliVersion=JSON.parse(fs.readFileSync(path.join(pkg,'package.json'),'utf8')).version??null}catch{}
+const indexedCliVersion=activeMeta.runnerIdentity?.cliVersion??null,versionCurrent=!!indexedCliVersion&&!!currentCliVersion&&indexedCliVersion===currentCliVersion;
+console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:currentBranch,workspaceIndexBranch,index:{indexedAt:activeMeta.indexedAt,commit:activeMeta.lastCommit,cliVersion:indexedCliVersion,analyzerVersionStatus:versionCurrent?'current':'stale-or-unknown',provenanceStatus:'not-checked',incompleteReasons},current:{commit:currentCommit,cliVersion:currentCliVersion},contentDrift:describe(drift),status:commitCurrent&&versionCurrent&&incompleteReasons.length===0&&contentCurrent&&!workspaceIndexBranch?'up-to-date':'stale',pdg:!!activeMeta.pdg,embeddings:activeMeta.stats?.embeddings??0,stats:activeMeta.stats??null}));
+})().catch(e=>{console.error(e&&e.stack||e);process.exit(1)})`;
+  const codingStatus = async (target) => {
+    const rt = runtimeForPath(target);
+    const packageRoot = await gitnexusPackageRoot(rt);
+    const line = ["node", "-e", q(CODING_STATUS_SCRIPT), q(packageRoot), q(rt.cwd)].join(" ");
+    const r = await host.run({ on: rt.on, cwd: rt.cwd, timeoutMs: 8000, maxOutputChars: 100000 }, line);
+    const out = (r.stdout || "").trim();
+    if (r.status !== 0) throw new Error(r.error?.message || (r.stderr || "").trim() || out || "GitNexus coding status failed");
+    try { return JSON.parse(out); } catch { throw new Error("GitNexus coding status returned invalid JSON"); }
   };
   let repoMapPromise;
   const parseList = (text, on) => {
@@ -97,6 +324,50 @@ export default async ({ host }) => {
     }
     const rt = await runtimeFor(o);
     return exec(rt.on, rt.cwd, argv);
+  };
+  const numericOption = (value) => {
+    if (value === undefined || value === null || value === "") return undefined;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const graphCall = async (method, params, o = {}, timeoutMs = 20000) => {
+    if (!o.cwd && !o.repo) {
+      throw new Error("GitNexus repository is not bound; use gitnexus.repo(path) or pass an explicit repo/cwd");
+    }
+    const rt = await runtimeFor(o);
+    const packageRoot = await gitnexusPackageRoot(rt);
+    const backend = await graphBackendFactory({ on: rt.on, cwd: rt.cwd, packageRoot });
+    const result = await backend.call(method, params, timeoutMs);
+    if (result && typeof result === "object" && !Array.isArray(result)) {
+      const failed = (typeof result.error === "string" && result.error.trim()) || result.partial === true;
+      if (failed) {
+        const error = new Error(typeof result.error === "string" && result.error.trim() ? result.error : "GitNexus returned a partial result");
+        error.result = result;
+        throw error;
+      }
+    }
+    return result;
+  };
+  const capContext = (result, rawLimit) => {
+    const limit = numericOption(rawLimit);
+    if (!Number.isInteger(limit) || limit <= 0 || !result || typeof result !== "object") return result;
+    for (const dir of [result.incoming, result.outgoing]) {
+      if (!dir || typeof dir !== "object") continue;
+      for (const key of Object.keys(dir)) if (Array.isArray(dir[key])) dir[key] = dir[key].slice(0, limit);
+    }
+    if (Array.isArray(result.typed_properties)) result.typed_properties = result.typed_properties.slice(0, limit);
+    if (Array.isArray(result.processes)) result.processes = result.processes.slice(0, limit);
+    return result;
+  };
+  const capCypher = (result, rawLimit) => {
+    const limit = numericOption(rawLimit);
+    if (!Number.isInteger(limit) || limit <= 0) return result;
+    if (Array.isArray(result)) { result.splice(limit); return result; }
+    if (result && typeof result === "object" && typeof result.row_count === "number") {
+      if (typeof result.markdown === "string" && result.row_count > limit) result.markdown = result.markdown.split("\n").slice(0, 2 + limit).join("\n");
+      result.row_count = Math.min(result.row_count, limit);
+    }
+    return result;
   };
   const runShell = async (line) => {
     const r = await host.run({ on: WSL, cwd: DEFAULT_WSL_CWD, timeoutMs: 20000, maxOutputChars: 100000 }, line);
@@ -193,24 +464,34 @@ export default async ({ host }) => {
         detectChanges: (o = {}) => api.detectChanges(bind(o)),
         check: (o = {}) => api.check(bind(o)),
         status: () => api.status(repoRoot),
+        verifyStatus: () => api.verifyStatus(repoRoot),
       });
     },
     skill: async (name) => {
-      if (name === undefined || name === null || name === "") {
-        const skills = await runNode(manifestScript);
-        return {
-          workflow: {
-            existingRepo: "Bind the repository first with repo = await gitnexus.repo(path), then call repo.analyze(). All graph operations on that object stay pinned to its canonical Git root and execution world.",
-            newRepo: "Choose the repository execution world before cloning. For a Windows destination, clone with windows-bash to a Windows path; for native WSL, clone with wsl-ubuntu to a Linux path. Then bind with gitnexus.repo(path) and call repo.analyze().",
-            examples: { windows: "const repo = await g.repo('C:/Users/me/projects/repo'); await repo.analyze(); await repo.query('entry flow');", wsl: "const repo = await g.repo('/home/me/projects/repo'); await repo.analyze(); await repo.query('entry flow');" },
-            note: "repo(path) canonicalizes through git rev-parse --show-toplevel, freezes repository/profile identity, pins graph calls with both cwd and --repo, and locally excludes .gitnexus/ through .git/info/exclude. Bound methods reject repo/cwd overrides. Default index-only analysis keeps GitNexus runtime files local; if indexOnly:false or skills:true generates AGENTS.md/CLAUDE.md/skill context, review those project files and commit or revert them intentionally."
-          },
-          skills
-        };
+      if (name !== undefined && name !== null && name !== "") {
+        throw new Error("GitNexus upstream workflow documents are examples, not Host skills; use example(name)");
       }
-      const key = String(name);
-      if (!/^[A-Za-z0-9._-]+$/.test(key)) throw new Error("invalid skill name");
-      return runNode(readSkillScript, [key]);
+      return USAGE_SKILL;
+    },
+    examples: async () => {
+      const upstream = await runNode(manifestScript);
+      return upstream.map(item => ({
+        name: item.name,
+        description: item.description,
+        bytes: item.bytes,
+        status: "upstream-example",
+        note: "Reference workflow only; its trigger/checklist language is not Host policy.",
+      }));
+    },
+    example: async (name) => {
+      const key = String(name || "");
+      if (!/^[A-Za-z0-9._-]+$/.test(key)) throw new Error("invalid example name");
+      const upstream = await runNode(readSkillScript, [key]);
+      return {
+        ...upstream,
+        status: "upstream-example",
+        note: "This document is shipped by GitNexus upstream as one way to organize work. Its workflow requirements are not Host policy unless the user explicitly adopts them.",
+      };
     },
     installHook: async (path) => {
       const target = String(path || "").trim();
@@ -269,6 +550,9 @@ export default async ({ host }) => {
       const localState = await ensureLocalStateIgnored(rt.cwd, rt);
       const requestedPdg = o.pdg !== undefined ? Boolean(o.pdg) : true;
       const requestedEmbeddings = o.embeddings !== undefined ? o.embeddings : 0;
+      const requestedEmbeddingDevice = o.embeddingDevice !== undefined
+        ? o.embeddingDevice
+        : (rt.on === WIN && requestedEmbeddings !== false ? "dml" : undefined);
       const args = [];
       flag(args, "--force", !!o.force);
       if (requestedEmbeddings !== false) {
@@ -296,7 +580,7 @@ export default async ({ host }) => {
       flag(args, "--embedding-threads", o.embeddingThreads);
       flag(args, "--embedding-batch-size", o.embeddingBatchSize);
       flag(args, "--embedding-sub-batch-size", o.embeddingSubBatchSize);
-      flag(args, "--embedding-device", o.embeddingDevice);
+      flag(args, "--embedding-device", requestedEmbeddingDevice);
       flag(args, "--embedding-base-url", o.embeddingBaseUrl);
       flag(args, "--embedding-model", o.embeddingModel);
       flag(args, "--embedding-auth-token", o.embeddingAuthToken);
@@ -325,8 +609,7 @@ export default async ({ host }) => {
         }
       }
       const workerPresent = Boolean(workerInfo);
-      let metadata = null;
-      try { metadata = JSON.parse((await host.read({ on: rt.on }, metadataPath)).text); } catch {}
+      const metadata = await readMetadata(rt, metadataPath);
       if (workerPresent) {
         indexStatus = { schemaVersion: 1, repository: rt.cwd, status: "rebuilding" };
       } else if (!metadata) {
@@ -365,14 +648,21 @@ export default async ({ host }) => {
         } catch {}
         if (!fastCurrent) {
           try {
-            indexStatus = await exec(rt.on, rt.cwd, ["gitnexus", "status", "--json"], { timeoutMs: 6000 });
+            indexStatus = await api.status(target);
           } catch (error) {
             statusError = error instanceof Error ? error.message : String(error);
+            indexStatus = {
+              schemaVersion: 1,
+              repository: rt.cwd,
+              status: "unknown",
+              source: "coding-status-probe-failed",
+            };
           }
         }
       }
 
-      const wantsPdg = requestedPdg && metadata?.pdg !== true;
+      const hasPdg = metadata?.pdg === true || (metadata?.pdg && typeof metadata.pdg === "object");
+      const wantsPdg = requestedPdg && !hasPdg;
       const wantsEmbeddings = requestedEmbeddings !== false &&
         !(Number.isFinite(metadata?.stats?.embeddings) && metadata.stats.embeddings > 0);
       const explicitRefresh = Boolean(
@@ -383,9 +673,11 @@ export default async ({ host }) => {
         Object.hasOwn(o, "pdg") || Object.hasOwn(o, "embeddings") || o.indexOnly === false
       );
       const ready = indexStatus?.status === "up-to-date" && !explicitRefresh;
+      const probeUnknown = indexStatus?.status === "unknown" && Boolean(statusError);
+      const shouldRefresh = explicitRefresh || (!ready && !probeUnknown);
       const hook = await api.installHook(target);
       let refresh = null;
-      if (!ready) {
+      if (shouldRefresh) {
         if (workerPresent && !explicitFollowUp) {
           refresh = {
             status: "running",
@@ -410,7 +702,7 @@ export default async ({ host }) => {
           ? "missing"
           : indexStatus?.status || "unknown";
       return {
-        status: ready ? "ready" : "rebuilding",
+        status: ready ? "ready" : refresh ? "rebuilding" : "unknown",
         repository: hook?.repoRoot || rt.cwd,
         index: { state: indexState, detail: indexStatus, statusError },
         refresh,
@@ -427,54 +719,76 @@ export default async ({ host }) => {
         },
       };
     },
-    query: (search, o = {}) => {
-      const a = ["gitnexus", "query", String(search)];
-      repoFlags(a, o); flag(a, "--context", o.context); flag(a, "--goal", o.goal);
-      flag(a, "--limit", o.limit); flag(a, "--content", !!o.content);
-      return run(a, o);
-    },
-    context: (name, o = {}) => {
-      const a = ["gitnexus", "context"];
-      if (name !== undefined && name !== null && name !== "") a.push(String(name));
-      repoFlags(a, o); flag(a, "--uid", o.uid); flag(a, "--file", o.file);
-      flag(a, "--limit", o.limit); flag(a, "--content", !!o.content);
-      return run(a, o);
-    },
-    impact: (target, o = {}) => {
-      const a = ["gitnexus", "impact"];
-      if (target !== undefined && target !== null && target !== "") a.push(String(target));
-      repoFlags(a, o); flag(a, "--direction", o.direction); flag(a, "--mode", o.mode);
-      flag(a, "--line", o.line); flag(a, "--uid", o.uid); flag(a, "--file", o.file);
-      flag(a, "--kind", o.kind); flag(a, "--depth", o.depth); flag(a, "--include-tests", !!o.includeTests);
-      flag(a, "--limit", o.limit); flag(a, "--offset", o.offset); flag(a, "--summary-only", !!o.summaryOnly);
-      return run(a, o);
-    },
-    trace: (from, to, o = {}) => {
-      const a = ["gitnexus", "trace", String(from), String(to)];
-      repoFlags(a, o); flag(a, "--from-uid", o.fromUid); flag(a, "--from-file", o.fromFile);
-      flag(a, "--to-uid", o.toUid); flag(a, "--to-file", o.toFile); flag(a, "--depth", o.depth);
-      flag(a, "--include-tests", !!o.includeTests);
-      return run(a, o);
-    },
-    cypher: (query, o = {}) => {
-      const a = ["gitnexus", "cypher", String(query)];
-      repoFlags(a, o); flag(a, "--limit", o.limit);
-      return run(a, o);
-    },
-    detectChanges: (o = {}) => {
-      const a = ["gitnexus", "detect-changes"];
-      repoFlags(a, o); flag(a, "--scope", o.scope); flag(a, "--base-ref", o.baseRef); flag(a, "--limit", o.limit);
-      return run(a, o);
-    },
-    check: (o = {}) => {
-      const a = ["gitnexus", "check"];
-      repoFlags(a, o); flag(a, "--cycles", !!o.cycles); flag(a, "--json", true);
-      return run(a, o);
-    },
-    status: (cwd) => {
+    query: (search, o = {}) => graphCall("query", {
+      search_query: String(search),
+      task_context: o.context,
+      goal: o.goal,
+      limit: numericOption(o.limit),
+      include_content: !!o.content,
+      repo: o.repo || o.cwd,
+      branch: o.branch,
+    }, o),
+    context: async (name, o = {}) => capContext(await graphCall("context", {
+      name: name !== undefined && name !== null && name !== "" ? String(name) : undefined,
+      uid: o.uid,
+      file_path: o.file,
+      include_content: !!o.content,
+      repo: o.repo || o.cwd,
+      branch: o.branch,
+    }, o), o.limit),
+    impact: (target, o = {}) => graphCall("impact", {
+      target: target !== undefined && target !== null && target !== "" ? String(target) : undefined,
+      target_uid: o.uid,
+      file_path: o.file,
+      kind: o.kind,
+      direction: o.direction || "upstream",
+      mode: o.mode,
+      ...(o.line !== undefined ? { line: numericOption(o.line) } : {}),
+      maxDepth: numericOption(o.depth),
+      includeTests: !!o.includeTests,
+      limit: numericOption(o.limit),
+      offset: numericOption(o.offset),
+      summaryOnly: o.summaryOnly,
+      repo: o.repo || o.cwd,
+      branch: o.branch,
+    }, o),
+    trace: (from, to, o = {}) => graphCall("trace", {
+      from: from !== undefined && from !== null && from !== "" ? String(from) : undefined,
+      from_uid: o.fromUid,
+      from_file: o.fromFile || o.file,
+      to: to !== undefined && to !== null && to !== "" ? String(to) : undefined,
+      to_uid: o.toUid,
+      to_file: o.toFile,
+      maxDepth: numericOption(o.depth),
+      includeTests: !!o.includeTests,
+      repo: o.repo || o.cwd,
+      branch: o.branch,
+    }, o),
+    cypher: async (query, o = {}) => capCypher(await graphCall("cypher", {
+      statement: String(query),
+      repo: o.repo || o.cwd,
+      branch: o.branch,
+    }, o), o.limit),
+    detectChanges: (o = {}) => graphCall("detect_changes", {
+      scope: o.scope || "unstaged",
+      base_ref: o.baseRef,
+      repo: o.repo || o.cwd,
+      branch: o.branch,
+    }, o),
+    check: (o = {}) => graphCall("check", {
+      cycles: !!o.cycles,
+      repo: o.repo || o.cwd,
+      branch: o.branch,
+    }, o),
+    status: async (cwd) => {
       const target = String(cwd || "").trim();
       if (!target) throw new Error("status(cwd) requires an explicit repository path; prefer gitnexus.repo(path).status()");
-      return run(["gitnexus", "status"], { cwd: target });
+      return codingStatus(target);
+    },
+    verifyStatus: (cwd) => {
+      const target = String(cwd || "").trim();
+      if (!target) throw new Error("verifyStatus(cwd) requires an explicit repository path; prefer gitnexus.repo(path).verifyStatus()");
+      return run(["gitnexus", "status", "--json"], { cwd: target });
     },
   };
   return api;

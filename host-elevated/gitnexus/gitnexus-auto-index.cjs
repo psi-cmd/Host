@@ -3,6 +3,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { spawn, spawnSync } = require('node:child_process');
 
 function pidAlive(pid) {
@@ -41,6 +42,17 @@ function writePending(pendingPath, request) {
   fs.renameSync(tmp, pendingPath);
 }
 
+function installAnalyzerIdentityCache(childEnv) {
+  const base = process.platform === 'win32'
+    ? (process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'))
+    : (process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'));
+  const cacheDir = path.join(base, 'gitnexus-host', 'analyzer-identity');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  childEnv.GITNEXUS_ANALYZER_IDENTITY_CACHE_DIR = cacheDir;
+  if (process.platform === 'win32') childEnv.GITNEXUS_ANALYZER_IDENTITY_IN_PROCESS_GUARDS = '1';
+  return cacheDir;
+}
+
 function installGitRuntime(childEnv) {
   if (process.platform !== 'win32') return null;
   const candidates = [
@@ -72,7 +84,10 @@ function resolveAnalyzeArgs(repoRoot, request, p) {
   }
   const args = ['analyze', '--index-only'];
   if (metadata.pdg) args.push('--pdg');
-  if (Number.isFinite(metadata.stats?.embeddings) && metadata.stats.embeddings > 0) args.push('--embeddings', '0');
+  if (Number.isFinite(metadata.stats?.embeddings) && metadata.stats.embeddings > 0) {
+    args.push('--embeddings', '0');
+    if (process.platform === 'win32') args.push('--embedding-device', 'dml');
+  }
   return args;
 }
 
@@ -83,6 +98,7 @@ function runOne(repoRoot, request, p) {
     return;
   }
   const childEnv = { ...process.env, GITNEXUS_AUTO_INDEX_EVENT: request.eventName };
+  const identityCacheDir = installAnalyzerIdentityCache(childEnv);
   const gitRuntimeDir = installGitRuntime(childEnv);
   const useLocalRunner = fs.existsSync(p.runnerPath);
   const command = useLocalRunner ? process.execPath : (process.platform === 'win32' ? 'gitnexus.cmd' : 'gitnexus');
@@ -90,7 +106,8 @@ function runOne(repoRoot, request, p) {
   appendLog(
     p.logPath,
     `${request.eventName}: run ${childArgs.slice(useLocalRunner ? 1 : 0).join(' ')}` +
-      `${gitRuntimeDir ? ` git-runtime=${gitRuntimeDir}` : ''}`,
+      `${gitRuntimeDir ? ` git-runtime=${gitRuntimeDir}` : ''}` +
+      ` identity-cache=${identityCacheDir}`,
   );
   const logFd = fs.openSync(p.logPath, 'a');
   try {

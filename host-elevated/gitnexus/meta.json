@@ -1,6 +1,6 @@
 {
   "name": "gitnexus",
-  "summary": "Repository-bound GitNexus code knowledge graphs with fixed execution routing, readiness, detached auto-index maintenance, and graph queries.",
-  "usageLine": "load; repo = await gitnexus.repo(path); binding pins cwd + --repo and locally excludes .gitnexus/; await repo.analyze(); then use repo.query()/context()/impact()/trace()/cypher()/detectChanges()/check().",
+  "summary": "Optional persistent GitNexus repository analysis environment for semantic search, structural context, impact, and multi-hop traces.",
+  "usageLine": "load; use skill() to decide repository-level admission. Do not provision GitNexus for one local debug/search or for system maintenance; once a repo is admitted, bind repo(path), provision the full analysis environment, and use structural queries as useful.",
   "requires": []
 }
