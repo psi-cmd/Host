@@ -31,6 +31,9 @@ function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, statusE
       if (line.includes("'git' 'rev-parse' '--path-format=absolute' '--git-path' 'hooks'")) {
         return { status: 0, stdout: `${profile.cwd}/.git/hooks`, stderr: '' };
       }
+      if (line.includes("'git' 'rev-parse' '--path-format=absolute' '--git-path' 'info/exclude'")) {
+        return { status: 0, stdout: `${profile.cwd}/.git/info/exclude`, stderr: '' };
+      }
       if (line.includes("'chmod' '+x'")) {
         return { status: 0, stdout: '', stderr: '' };
       }
@@ -60,16 +63,19 @@ test('Windows repository paths route query directly to windows-bash', async () =
 });
 
 test('repo(path) returns a repository-bound object whose graph calls stay on that repo', async () => {
-  const { host, calls } = mockHost({ repoRoot: 'C:/repo/atlas' });
+  const { host, calls, files } = mockHost({ repoRoot: 'C:/repo/atlas' });
   const g = await createGitNexus({ host });
   const repo = await g.repo('C:/repo/atlas/src/components');
   assert.equal(repo.repository, 'C:/repo/atlas');
   assert.equal(repo.profile, 'windows-bash');
+  assert.equal(repo.localState.status, 'installed');
+  assert.match(files.get('C:/repo/atlas/.git/info/exclude'), /gitnexus-host-local-state/);
+  assert.match(files.get('C:/repo/atlas/.git/info/exclude'), /\/\.gitnexus\//);
   await repo.query('runD2');
   const queryCall = calls.find(call => call.line.includes("'gitnexus' 'query'"));
   assert.ok(queryCall);
   assert.equal(queryCall.profile.cwd, 'C:/repo/atlas');
-  assert.equal(queryCall.line.includes("'--repo'"), false);
+  assert.match(queryCall.line, /'--repo' 'C:\/repo\/atlas'/);
 });
 
 test('repo-bound graph calls reject repo/cwd overrides', async () => {
@@ -125,6 +131,8 @@ test('analyze starts detached refresh when index is missing', async () => {
   assert.equal(result.status, 'rebuilding');
   assert.equal(result.index.state, 'missing');
   assert.equal(result.refresh.status, 'spawned');
+  assert.equal(result.files.localState.path, '.gitnexus/');
+  assert.equal(result.files.contextFiles.mode, 'not-generated');
   const refreshCall = calls.find(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs'));
   assert.ok(refreshCall);
   assert.equal(refreshCall.profile.timeoutMs, 8000);

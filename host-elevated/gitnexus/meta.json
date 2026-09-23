@@ -1,6 +1,6 @@
 {
   "name": "gitnexus",
   "summary": "Repository-bound GitNexus code knowledge graphs with fixed execution routing, readiness, detached auto-index maintenance, and graph queries.",
-  "usageLine": "load; repo = await gitnexus.repo(path); await repo.analyze(); then use repo.query()/context()/impact()/trace()/cypher()/detectChanges()/check(). The bound object never retargets to another repo.",
+  "usageLine": "load; repo = await gitnexus.repo(path); binding pins cwd + --repo and locally excludes .gitnexus/; await repo.analyze(); then use repo.query()/context()/impact()/trace()/cypher()/detectChanges()/check().",
   "requires": []
 }

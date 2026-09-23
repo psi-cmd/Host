@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 
 const AUTO_INDEX_SOURCE = readFileSync(new URL("./gitnexus-auto-index.cjs", import.meta.url), "utf8");
 const HOOK_MARKER = "# gitnexus-host-auto-index";
+const LOCAL_STATE_MARKER = "# gitnexus-host-local-state";
+const LOCAL_STATE_PATTERN = "/.gitnexus/";
 
 export default async ({ host }) => {
   const WSL = "wsl-ubuntu";
@@ -110,7 +112,32 @@ export default async ({ host }) => {
     if (Object.hasOwn(o, "repo") || Object.hasOwn(o, "cwd")) {
       throw new Error("repo-bound GitNexus does not allow repo/cwd overrides; bind a different repository object instead");
     }
-    return { ...o, cwd: repoRoot };
+    return { ...o, cwd: repoRoot, repo: repoRoot };
+  };
+  const ensureLocalStateIgnored = async (repoRoot, rt = runtimeForPath(repoRoot)) => {
+    let excludePath;
+    try {
+      excludePath = String(await exec(
+        rt.on,
+        repoRoot,
+        ["git", "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
+        { timeoutMs: 2500 },
+      )).trim();
+    } catch (error) {
+      return { status: "unmanaged", reason: "exclude-path-unavailable", error: error instanceof Error ? error.message : String(error) };
+    }
+    let current = "";
+    try { current = (await host.read({ on: rt.on }, excludePath)).text; } catch {}
+    if (current.includes(LOCAL_STATE_MARKER) || current.split(/\r?\n/).includes(LOCAL_STATE_PATTERN)) {
+      return { status: "present", path: ".gitnexus/", ignoredVia: excludePath };
+    }
+    const prefix = current && !current.endsWith("\n") ? "\n" : "";
+    await host.write(
+      { on: rt.on },
+      excludePath,
+      current + prefix + LOCAL_STATE_MARKER + "\n" + LOCAL_STATE_PATTERN + "\n",
+    );
+    return { status: "installed", path: ".gitnexus/", ignoredVia: excludePath };
   };
 
   let skillsRootPromise;
@@ -150,10 +177,12 @@ export default async ({ host }) => {
       )).trim();
       if (!repoRoot) throw new Error("GitNexus repository binding could not resolve a repository root");
       const rt = runtimeForPath(repoRoot);
+      const localState = await ensureLocalStateIgnored(repoRoot, rt);
       const bind = (o = {}) => boundOptions(repoRoot, o);
       return Object.freeze({
         repository: repoRoot,
         profile: rt.on,
+        localState: Object.freeze(localState),
         analyze: (o = {}) => api.analyze(repoRoot, o),
         installHook: () => api.installHook(repoRoot),
         query: (search, o = {}) => api.query(search, bind(o)),
@@ -174,7 +203,7 @@ export default async ({ host }) => {
             existingRepo: "Bind the repository first with repo = await gitnexus.repo(path), then call repo.analyze(). All graph operations on that object stay pinned to its canonical Git root and execution world.",
             newRepo: "Choose the repository execution world before cloning. For a Windows destination, clone with windows-bash to a Windows path; for native WSL, clone with wsl-ubuntu to a Linux path. Then bind with gitnexus.repo(path) and call repo.analyze().",
             examples: { windows: "const repo = await g.repo('C:/Users/me/projects/repo'); await repo.analyze(); await repo.query('entry flow');", wsl: "const repo = await g.repo('/home/me/projects/repo'); await repo.analyze(); await repo.query('entry flow');" },
-            note: "repo(path) canonicalizes through git rev-parse --show-toplevel and freezes the repository/profile identity. Bound methods reject repo/cwd overrides. Top-level graph calls require an explicit target and never fall back to a default repository."
+            note: "repo(path) canonicalizes through git rev-parse --show-toplevel, freezes repository/profile identity, pins graph calls with both cwd and --repo, and locally excludes .gitnexus/ through .git/info/exclude. Bound methods reject repo/cwd overrides. Default index-only analysis keeps GitNexus runtime files local; if indexOnly:false or skills:true generates AGENTS.md/CLAUDE.md/skill context, review those project files and commit or revert them intentionally."
           },
           skills
         };
@@ -237,6 +266,7 @@ export default async ({ host }) => {
       const target = String(path || "").trim();
       if (!target) throw new Error("analyze(path) requires a non-empty repository path");
       const rt = runtimeForPath(target);
+      const localState = await ensureLocalStateIgnored(rt.cwd, rt);
       const requestedPdg = o.pdg !== undefined ? Boolean(o.pdg) : true;
       const requestedEmbeddings = o.embeddings !== undefined ? o.embeddings : 0;
       const args = [];
@@ -381,6 +411,16 @@ export default async ({ host }) => {
         index: { state: indexState, detail: indexStatus, statusError },
         refresh,
         hook,
+        files: {
+          localState,
+          contextFiles: indexOnly
+            ? { mode: "not-generated", action: "none" }
+            : {
+                mode: "project-files",
+                action: "review-and-commit-or-revert",
+                note: "Non-index-only GitNexus analysis may update AGENTS.md, CLAUDE.md, and skill context. These are project artifacts and are intentionally not auto-ignored.",
+              },
+        },
       };
     },
     query: (search, o = {}) => {
