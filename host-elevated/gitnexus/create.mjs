@@ -378,11 +378,15 @@ export default async ({ host }) => {
       const explicitRefresh = Boolean(
         o.force || wantsPdg || o.dropEmbeddings || o.skills || o.branch || o.name || wantsEmbeddings
       );
+      const explicitFollowUp = Boolean(
+        o.force || o.dropEmbeddings || o.skills || o.branch || o.name ||
+        Object.hasOwn(o, "pdg") || Object.hasOwn(o, "embeddings") || o.indexOnly === false
+      );
       const ready = indexStatus?.status === "up-to-date" && !explicitRefresh;
       const hook = await api.installHook(target);
       let refresh = null;
       if (!ready) {
-        if (workerPresent && !explicitRefresh) {
+        if (workerPresent && !explicitFollowUp) {
           refresh = {
             status: "running",
             pid: workerInfo?.pid ?? null,

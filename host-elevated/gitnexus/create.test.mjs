@@ -151,6 +151,17 @@ test('analyze skips status probing while its detached refresh worker is present'
   assert.equal(calls.some(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs')), false);
 });
 
+test('default analyze does not queue a redundant follow-up during initial bootstrap', async () => {
+  const { host, calls, files } = mockHost({ metadataPresent: false });
+  files.set('C:/repo/atlas/.gitnexus/auto-index.worker.json', '{\"pid\":12345}');
+  const g = await createGitNexus({ host });
+  const result = await g.analyze('C:/repo/atlas');
+  assert.equal(result.status, 'rebuilding');
+  assert.equal(result.refresh.status, 'running');
+  assert.equal(result.refresh.pid, 12345);
+  assert.equal(calls.some(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs')), false);
+});
+
 test('analyze treats a bounded status failure as rebuild-needed instead of consuming the Host apply budget', async () => {
   const { host } = mockHost({ statusError: 'Command timed out after 6000ms' });
   const g = await createGitNexus({ host });
