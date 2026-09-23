@@ -194,7 +194,7 @@ export function createJsShellMcpServer() {
     {
       title: "README_FIRST",
       description:
-        "Orient one Host flow. Omit id to allocate a flow id and receive the full Host manual. On later turns pass that id: if the effective manual is unchanged, only pinned invariants are returned; after a manual/catalog update, that id receives the full manual once again.",
+        "Bootstrap/orient one Host flow. Omit id to allocate a flow id and receive the full Host manual. Call once before the first normal Host use of that flow, then reuse the same id directly for later Host calls; do not call README_FIRST merely between tool-result continuations or host_apply calls. Call it again only when Host or an explicit handoff/subtask contract requires re-orientation.",
       inputSchema: {
         id: z
           .string()
@@ -217,13 +217,13 @@ export function createJsShellMcpServer() {
     {
       title: "Host eval",
       description:
-        "JavaScript host-console edit with access to the 'host' global and bounded String.prototype.seek(patterns, { maxChars? }) context projection. First-column bang raw cells can embed unescaped run, console, write, and complete V4A patch payloads; call README_FIRST for the syntax. Example: 'const r = await host.run({ on: \"windows-bash\" }, \"pwd\"); return r;'",
+        "JavaScript host-console edit with access to the 'host' global and bounded String.prototype.seek(patterns, { maxChars? }) context projection. Before the first normal use of a Host flow, call README_FIRST once for the syntax; do not repeat it between host_apply calls. First-column bang raw cells can embed unescaped run, console, write, and complete V4A patch payloads. Example: 'const r = await host.run({ on: \"windows-bash\" }, \"pwd\"); return r;'",
       inputSchema: {
         code: z
           .string()
           .min(1)
           .describe(
-            "JavaScript host-console edit. host is in scope and every string has seek(patterns, { maxChars? }) for bounded relevant context. First-column '! <profile> run|console|write|patch ...' raw cells end at '! <EOF>' and keep their payload outside JavaScript string escaping. Profiles are windows-bash, windows-pwsh, or wsl-<distro>. Call README_FIRST for the complete grammar.",
+            "JavaScript host-console edit. host is in scope and every string has seek(patterns, { maxChars? }) for bounded relevant context. Before the first normal use of a Host flow, call README_FIRST once for the complete grammar; do not repeat it between host_apply calls. First-column '! <profile> run|console|write|patch ...' raw cells end at '! <EOF>' and keep their payload outside JavaScript string escaping. Profiles are windows-bash, windows-pwsh, or wsl-<distro>.",
           ),
         timeout: z
           .number()

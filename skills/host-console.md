@@ -1,6 +1,6 @@
 # Host console
 
-`README_FIRST()` allocates the flow id shown above and returns this manual. Reuse that exact id with later `README_FIRST({ id })` and `host_apply` calls. If the effective manual is unchanged, later README calls return only the pinned invariants; after this manual or the injected elevated catalog changes, each flow receives the full manual once again.
+`README_FIRST()` bootstraps one Host flow and returns its flow id plus this manual. Call it once before the first normal Host use of that flow, then reuse that exact id directly with later `host_apply` calls. A tool-result continuation or another `host_apply` is not a reason to call `README_FIRST` again. Call it again only when a handoff/subtask contract or Host explicitly requires re-orientation; if the effective manual is unchanged, an explicit repeat returns only the pinned invariants, while a changed manual/catalog returns the full manual.
 
 `host_apply({ edit, id?, timeout? })` evaluates fresh JavaScript with `host` and `console` in scope. Omitting `id` is a low-level/test allocation path that creates a separate flow and no README receipt. Do not call `GET_FUNCTION_SCHEMA` for this mount.
 
