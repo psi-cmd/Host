@@ -244,6 +244,8 @@ test('installHook inserts before a trailing shell exit 0', async () => {
   const helper = files.get('C:/repo/atlas/.git/hooks/gitnexus-auto-index.cjs');
   assert.match(helper, /GITNEXUS_ANALYZER_IDENTITY_CACHE_DIR/);
   assert.match(helper, /GITNEXUS_ANALYZER_IDENTITY_IN_PROCESS_GUARDS/);
+  assert.match(helper, /GITNEXUS_LBUG_BUFFER_POOL_SIZE/);
+  assert.ok(helper.includes('4 * 1024 * 1024 * 1024'));
   assert.match(helper, /--embedding-device', 'dml/);
 });
 

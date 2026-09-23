@@ -53,6 +53,16 @@ function installAnalyzerIdentityCache(childEnv) {
   return cacheDir;
 }
 
+const DEFAULT_ANALYZE_BUFFER_POOL_BYTES = 4 * 1024 * 1024 * 1024;
+
+function installAnalyzeResourceDefaults(childEnv) {
+  const key = 'GITNEXUS_LBUG_BUFFER_POOL_SIZE';
+  if (childEnv[key] === undefined || childEnv[key] === '') {
+    childEnv[key] = String(DEFAULT_ANALYZE_BUFFER_POOL_BYTES);
+  }
+  return childEnv[key];
+}
+
 function installGitRuntime(childEnv) {
   if (process.platform !== 'win32') return null;
   const candidates = [
@@ -99,6 +109,7 @@ function runOne(repoRoot, request, p) {
   }
   const childEnv = { ...process.env, GITNEXUS_AUTO_INDEX_EVENT: request.eventName };
   const identityCacheDir = installAnalyzerIdentityCache(childEnv);
+  const bufferPoolSize = installAnalyzeResourceDefaults(childEnv);
   const gitRuntimeDir = installGitRuntime(childEnv);
   const useLocalRunner = fs.existsSync(p.runnerPath);
   const command = useLocalRunner ? process.execPath : (process.platform === 'win32' ? 'gitnexus.cmd' : 'gitnexus');
@@ -107,7 +118,8 @@ function runOne(repoRoot, request, p) {
     p.logPath,
     `${request.eventName}: run ${childArgs.slice(useLocalRunner ? 1 : 0).join(' ')}` +
       `${gitRuntimeDir ? ` git-runtime=${gitRuntimeDir}` : ''}` +
-      ` identity-cache=${identityCacheDir}`,
+      ` identity-cache=${identityCacheDir}` +
+      ` buffer-pool=${bufferPoolSize}`,
   );
   const logFd = fs.openSync(p.logPath, 'a');
   try {
