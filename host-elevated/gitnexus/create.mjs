@@ -122,8 +122,7 @@ const LOCAL_STATE_PATTERN = "/.gitnexus/";
 const USAGE_SKILL = Object.freeze({
   purpose: "Decide whether this repository should enter a persistent GitNexus analysis environment; do not enable GitNexus merely because one local query could use a graph.",
   quickStart: Object.freeze([
-    "const gitnexus = await host.elevated.load('gitnexus');",
-    "const repo = gitnexus.repo(path); // synchronous repository facade; no await",
+    "const repo = host.ns.repo ??= (await host.elevated.load('gitnexus')).repo(path); // repo(path) is synchronous: no await; keep one stable host.ns key per repository binding",
     "const result = await repo.query('structural question'); // await actual I/O/computation",
   ]),
   admission: [
@@ -137,6 +136,7 @@ const USAGE_SKILL = Object.freeze({
     "Do not treat one relational question as sufficient reason to pay repository-wide indexing cost when the remaining work is expected to be small.",
   ],
   admittedRepoUse: [
+    "Keep the bound repo facade on host.ns across applies instead of reloading GitNexus just to reacquire the same repository; use a distinct host.ns key for each simultaneously used repository.",
     "For a repository already admitted to GitNexus, use query/context/impact/trace/cypher whenever they are the shortest way to answer the structural question; source reads remain authoritative for implementation detail.",
     "impact/detectChanges/check are available tools, not mandatory edit or commit gates unless the user or task explicitly adopts such a workflow.",
   ],

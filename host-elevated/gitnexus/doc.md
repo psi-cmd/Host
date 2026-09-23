@@ -5,12 +5,15 @@ Use `skill()` for repository-level admission, not per-query optimization. GitNex
 Canonical start:
 
 ```js
-const gitnexus = await host.elevated.load('gitnexus')
-const repo = gitnexus.repo(path) // synchronous repository facade; do not await
+const repo = host.ns.repo ??= (await host.elevated.load('gitnexus')).repo(path)
 const result = await repo.query('structural question')
 ```
 
+Keep the bound repository facade on a stable top-level `host.ns` key across applies. The `??=` form above only loads GitNexus on first use of that flow; later applies reuse the same facade directly. If one flow works with multiple repositories, give each binding a distinct `host.ns` key rather than overwriting one binding with another.
+
 `repo(path)` binds repository identity synchronously and returns an immediately usable facade. Do **not** await it in normal code; an old `await gitnexus.repo(path)` remains harmless because awaiting a plain object returns that object immediately. Canonicalization through `git rev-parse --show-toplevel` and `.gitnexus/` local-state governance are resolved lazily once by the first real repository operation, then cached by that facade. Windows-hosted paths use windows-bash; native WSL paths use wsl-ubuntu. Bound graph calls reject repo/cwd overrides; bind another object for another repository.
+
+`host.elevated.load('gitnexus')` intentionally creates a fresh capability factory instance, but GitNexus backend clients are separately cached on the flow in `host.ns.gitnexusBackendClients`. Re-loading the capability while that worker is alive therefore does not normally restart or re-warm LadybugDB, but it is still unnecessary churn and loses the repo facade's already-resolved binding cache. Retaining the repo facade on `host.ns` is the preferred steady-state path. The backend worker itself may exit after its idle lifetime and is recreated transparently by the next real operation.
 
 Await operations that actually perform I/O or computation (`repo.query/context/impact/trace/cypher/status/analyze/...`). Independent operations may be started together and collected with `Promise.all`; the synchronous `repo(path)` construction does not introduce a serialization point.
 
