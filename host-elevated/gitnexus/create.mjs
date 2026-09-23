@@ -122,8 +122,8 @@ const LOCAL_STATE_PATTERN = "/.gitnexus/";
 const USAGE_SKILL = Object.freeze({
   purpose: "Decide whether this repository should enter a persistent GitNexus analysis environment; do not enable GitNexus merely because one local query could use a graph.",
   quickStart: Object.freeze([
-    "const repo = host.ns.repo ??= (await host.elevated.load('gitnexus')).repo(path); // repo(path) is synchronous: no await; keep one stable host.ns key per repository binding",
-    "const result = await repo.query('structural question'); // await actual I/O/computation",
+    "host.ns.repo ??= (await host.elevated.load('gitnexus')).repo(path); // repo(path) is synchronous: no await; keep one stable host.ns key per repository binding",
+    "const result = await host.ns.repo.query('structural question'); // await actual I/O/computation",
   ]),
   admission: [
     "Admit GitNexus when this is repository coding or code understanding and the repository is expected to receive sustained work where architecture, cross-file relations, impact, execution flow, or multi-hop structure will be queried repeatedly.",

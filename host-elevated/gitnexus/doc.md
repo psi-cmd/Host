@@ -5,8 +5,8 @@ Use `skill()` for repository-level admission, not per-query optimization. GitNex
 Canonical start:
 
 ```js
-const repo = host.ns.repo ??= (await host.elevated.load('gitnexus')).repo(path)
-const result = await repo.query('structural question')
+host.ns.repo ??= (await host.elevated.load('gitnexus')).repo(path)
+const result = await host.ns.repo.query('structural question')
 ```
 
 Keep the bound repository facade on a stable top-level `host.ns` key across applies. The `??=` form above only loads GitNexus on first use of that flow; later applies reuse the same facade directly. If one flow works with multiple repositories, give each binding a distinct `host.ns` key rather than overwriting one binding with another.

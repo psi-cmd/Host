@@ -1,6 +1,6 @@
 {
   "name": "gitnexus",
   "summary": "Optional persistent GitNexus repository analysis environment for semantic search, structural context, impact, and multi-hop traces.",
-  "usageLine": "once admitted, cache the bound facade on host.ns: const repo = host.ns.repo ??= (await host.elevated.load('gitnexus')).repo(path); then await repo.query/context/impact/trace/... as needed.",
+  "usageLine": "once admitted, cache the bound facade directly on host.ns: host.ns.repo ??= (await host.elevated.load('gitnexus')).repo(path); then call host.ns.repo.query/context/impact/trace/... as needed.",
   "requires": []
 }
