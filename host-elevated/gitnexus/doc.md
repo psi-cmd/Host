@@ -6,11 +6,12 @@ When an agent decides to use GitNexus for a repository, call analyze(path, opts?
 - If a Host-managed refresh worker is already active, it reports `rebuilding` without probing the busy DB. A repeated readiness check does not queue redundant work; an explicit configuration-changing request may queue a follow-up refresh.
 - For an existing index it first uses a cheap conservative fast path: current HEAD, clean worktree, matching GitNexus CLI version, and complete metadata. Only uncertain cases fall back to bounded `gitnexus status --json`.
 - A stale/unknown index starts or queues a detached refresh and returns `rebuilding`; the long-running analyzer never occupies the normal Host apply window.
-- Repeating `pdg:true` or `embeddings:true` does not force a refresh when metadata already records that capability. `force`, unsatisfied PDG/embeddings, dropEmbeddings, skills, branch, and name changes do request one.
+- PDG and embeddings are readiness defaults. Omitted options mean `pdg:true` and uncapped embeddings (`--embeddings 0`), because the bare GitNexus embeddings flag has a 50,000-node safety cap that would otherwise leave large repositories permanently below the requested readiness level. Pass `pdg:false` and/or `embeddings:false` to opt out; explicit `embeddings:true` preserves GitNexus's ordinary capped flag semantics.
+- Repeating the default requirements does not force a refresh when metadata already records PDG and embeddings. `force`, unsatisfied PDG/embeddings, dropEmbeddings, skills, branch, and name changes do request one.
 
 By default readiness builds use `--index-only`, so merely deciding to use GitNexus does not rewrite AGENTS.md, CLAUDE.md, or skills. Pass `skills:true` (or explicitly `indexOnly:false`) when normal GitNexus context-file generation is wanted.
 
-The detached helper is single-worker per repository. Repeated commits or explicit refresh requests collapse into a pending request; after the current analyze finishes, the worker consumes the newest pending request. Post-commit refreshes use `--index-only` and preserve the index's PDG/embedding mode when metadata records those features.
+The detached helper is single-worker per repository. Repeated commits or explicit refresh requests collapse into a pending request; after the current analyze finishes, the worker consumes the newest pending request. Post-commit refreshes use `--index-only` and preserve the index's PDG/embedding mode when metadata records those features; an embedding-enabled index is refreshed with `--embeddings 0` so large repositories do not fall back under the 50,000-node cap.
 
 installHook(path) is also exposed directly. It updates the detached helper in place and preserves an existing shell post-commit hook; if that hook ends in `exit 0`, the GitNexus block is inserted before the exit. A non-shell post-commit hook is reported as `conflict` rather than overwritten.
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import createGitNexus from './create.mjs';
 
-function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, statusError = null, metadataPresent = true, metadata = {}, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true } = {}) {
+function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, statusError = null, metadataPresent = true, metadata = { pdg: true, stats: { embeddings: 1 } }, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true } = {}) {
   const calls = [];
   const files = new Map();
   const host = {
@@ -79,6 +79,8 @@ test('analyze uses metadata fast-path for a clean current index', async () => {
     lastCommit: 'abc123',
     runnerIdentity: { cliVersion: '1.6.11' },
     scopeExtractionReceipt: 1,
+    pdg: true,
+    stats: { embeddings: 1 },
   };
   const { host, calls } = mockHost({ metadata, gitHead: 'abc123', gitDirty: '', cliVersion: '1.6.11' });
   const g = await createGitNexus({ host });
@@ -137,7 +139,7 @@ test('installHook inserts before a trailing shell exit 0', async () => {
   assert.match(hook, /echo existing/);
 });
 
-test('analyze defaults detached builds to index-only', async () => {
+test('analyze defaults detached builds to index-only with PDG and uncapped embeddings', async () => {
   const { host, calls } = mockHost({ metadataPresent: false });
   const g = await createGitNexus({ host });
   const result = await g.analyze('C:/repo/atlas');
@@ -145,6 +147,23 @@ test('analyze defaults detached builds to index-only', async () => {
   const refreshCall = calls.find(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs'));
   assert.ok(refreshCall);
   assert.match(refreshCall.line, /--index-only/);
+  assert.match(refreshCall.line, /--pdg/);
+  assert.match(refreshCall.line, /--embeddings/);
+  assert.ok(refreshCall.line.includes('"0"'));
+});
+
+test('analyze accepts explicit PDG and embeddings opt-out', async () => {
+  const metadata = {
+    lastCommit: 'abc123',
+    runnerIdentity: { cliVersion: '1.6.11' },
+    scopeExtractionReceipt: 1,
+  };
+  const { host, calls } = mockHost({ metadata, gitHead: 'abc123', gitDirty: '' });
+  const g = await createGitNexus({ host });
+  const result = await g.analyze('C:/repo/atlas', { pdg: false, embeddings: false });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.refresh, null);
+  assert.equal(calls.some(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs')), false);
 });
 
 
@@ -153,6 +172,8 @@ test('analyze ignores a stale detached-worker marker', async () => {
     lastCommit: 'abc123',
     runnerIdentity: { cliVersion: '1.6.11' },
     scopeExtractionReceipt: 1,
+    pdg: true,
+    stats: { embeddings: 1 },
   };
   const { host, files } = mockHost({ metadata, gitHead: 'abc123', gitDirty: '', workerAlive: false });
   files.set('C:/repo/atlas/.gitnexus/auto-index.worker.json', '{"pid":99999}');

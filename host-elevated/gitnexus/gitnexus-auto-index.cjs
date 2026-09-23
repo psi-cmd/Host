@@ -72,7 +72,7 @@ function resolveAnalyzeArgs(repoRoot, request, p) {
   }
   const args = ['analyze', '--index-only'];
   if (metadata.pdg) args.push('--pdg');
-  if (Number.isFinite(metadata.stats?.embeddings) && metadata.stats.embeddings > 0) args.push('--embeddings');
+  if (Number.isFinite(metadata.stats?.embeddings) && metadata.stats.embeddings > 0) args.push('--embeddings', '0');
   return args;
 }
 

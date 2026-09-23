@@ -197,16 +197,18 @@ export default async ({ host }) => {
       const target = String(path || "").trim();
       if (!target) throw new Error("analyze(path) requires a non-empty repository path");
       const rt = runtimeForPath(target);
+      const requestedPdg = o.pdg !== undefined ? Boolean(o.pdg) : true;
+      const requestedEmbeddings = o.embeddings !== undefined ? o.embeddings : 0;
       const args = [];
       flag(args, "--force", !!o.force);
-      if (o.embeddings !== undefined && o.embeddings !== false) {
+      if (requestedEmbeddings !== false) {
         args.push("--embeddings");
-        if (o.embeddings !== true) args.push(String(o.embeddings));
+        if (requestedEmbeddings !== true) args.push(String(requestedEmbeddings));
       }
       flag(args, "--drop-embeddings", !!o.dropEmbeddings);
       flag(args, "--skills", !!o.skills);
       flag(args, "--skip-agents-md", !!o.skipAgentsMd);
-      flag(args, "--pdg", !!o.pdg);
+      flag(args, "--pdg", requestedPdg);
       flag(args, "--default-branch", o.defaultBranch);
       flag(args, "--branch", o.branch);
       flag(args, "--no-stats", !!o.noStats);
@@ -300,8 +302,8 @@ export default async ({ host }) => {
         }
       }
 
-      const wantsPdg = Boolean(o.pdg) && metadata?.pdg !== true;
-      const wantsEmbeddings = o.embeddings !== undefined && o.embeddings !== false &&
+      const wantsPdg = requestedPdg && metadata?.pdg !== true;
+      const wantsEmbeddings = requestedEmbeddings !== false &&
         !(Number.isFinite(metadata?.stats?.embeddings) && metadata.stats.embeddings > 0);
       const explicitRefresh = Boolean(
         o.force || wantsPdg || o.dropEmbeddings || o.skills || o.branch || o.name || wantsEmbeddings
