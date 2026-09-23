@@ -1,6 +1,6 @@
 {
   "name": "gitnexus",
   "summary": "Optional persistent GitNexus repository analysis environment for semantic search, structural context, impact, and multi-hop traces.",
-  "usageLine": "load; use skill() to decide repository-level admission. Do not provision GitNexus for one local debug/search or for system maintenance; once a repo is admitted, bind repo(path), provision the full analysis environment, and use structural queries as useful.",
+  "usageLine": "load; use skill() to decide repository-level admission. Once admitted: const repo = gitnexus.repo(path) (synchronous; no await), then await repo.query/context/impact/trace/... as needed. Do not provision GitNexus for one local debug/search or for system maintenance.",
   "requires": []
 }

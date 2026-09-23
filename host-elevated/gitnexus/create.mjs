@@ -121,6 +121,11 @@ const LOCAL_STATE_MARKER = "# gitnexus-host-local-state";
 const LOCAL_STATE_PATTERN = "/.gitnexus/";
 const USAGE_SKILL = Object.freeze({
   purpose: "Decide whether this repository should enter a persistent GitNexus analysis environment; do not enable GitNexus merely because one local query could use a graph.",
+  quickStart: Object.freeze([
+    "const gitnexus = await host.elevated.load('gitnexus');",
+    "const repo = gitnexus.repo(path); // synchronous repository facade; no await",
+    "const result = await repo.query('structural question'); // await actual I/O/computation",
+  ]),
   admission: [
     "Admit GitNexus when this is repository coding or code understanding and the repository is expected to receive sustained work where architecture, cross-file relations, impact, execution flow, or multi-hop structure will be queried repeatedly.",
     "Admit it when the repository is large or unfamiliar enough that repeated manual structure recovery is likely to dominate future work, not just one search.",
@@ -436,36 +441,60 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
 
   const api = {
     list: async () => { const [windows, wsl] = await Promise.all([exec(WIN, DEFAULT_WIN_CWD, ["gitnexus", "list"]), exec(WSL, DEFAULT_WSL_CWD, ["gitnexus", "list"])]); return { windows, wsl }; },
-    repo: async (path) => {
+    repo: (path) => {
       const target = String(path || "").trim();
       if (!target) throw new Error("repo(path) requires a non-empty repository path");
       const initialRt = runtimeForPath(target);
-      const repoRoot = String(await exec(
-        initialRt.on,
-        initialRt.cwd,
-        ["git", "rev-parse", "--show-toplevel"],
-        { timeoutMs: 2500 },
-      )).trim();
-      if (!repoRoot) throw new Error("GitNexus repository binding could not resolve a repository root");
-      const rt = runtimeForPath(repoRoot);
-      const localState = await ensureLocalStateIgnored(repoRoot, rt);
-      const bind = (o = {}) => boundOptions(repoRoot, o);
-      return Object.freeze({
-        repository: repoRoot,
-        profile: rt.on,
-        localState: Object.freeze(localState),
-        analyze: (o = {}) => api.analyze(repoRoot, o),
-        installHook: () => api.installHook(repoRoot),
-        query: (search, o = {}) => api.query(search, bind(o)),
-        context: (name, o = {}) => api.context(name, bind(o)),
-        impact: (target, o = {}) => api.impact(target, bind(o)),
-        trace: (from, to, o = {}) => api.trace(from, to, bind(o)),
-        cypher: (query, o = {}) => api.cypher(query, bind(o)),
-        detectChanges: (o = {}) => api.detectChanges(bind(o)),
-        check: (o = {}) => api.check(bind(o)),
-        status: () => api.status(repoRoot),
-        verifyStatus: () => api.verifyStatus(repoRoot),
-      });
+      let resolved = null;
+      let resolving = null;
+      const resolveBinding = () => {
+        if (resolved) return Promise.resolve(resolved);
+        if (resolving) return resolving;
+        resolving = (async () => {
+          const repoRoot = String(await exec(
+            initialRt.on,
+            initialRt.cwd,
+            ["git", "rev-parse", "--show-toplevel"],
+            { timeoutMs: 2500 },
+          )).trim();
+          if (!repoRoot) throw new Error("GitNexus repository binding could not resolve a repository root");
+          const rt = runtimeForPath(repoRoot);
+          const localState = await ensureLocalStateIgnored(repoRoot, rt);
+          resolved = Object.freeze({ repoRoot, rt, localState: Object.freeze(localState) });
+          return resolved;
+        })().catch((error) => {
+          resolving = null;
+          throw error;
+        });
+        return resolving;
+      };
+      const assertBoundOptions = (o = {}) => {
+        if (Object.hasOwn(o, "repo") || Object.hasOwn(o, "cwd")) {
+          throw new Error("repo-bound GitNexus does not allow repo/cwd overrides; bind a different repository object instead");
+        }
+      };
+      const withBinding = (o, fn) => {
+        assertBoundOptions(o);
+        return resolveBinding().then(({ repoRoot }) => fn(repoRoot));
+      };
+      const facade = {
+        requestedPath: target,
+        get repository() { return resolved?.repoRoot || target; },
+        get profile() { return resolved?.rt.on || initialRt.on; },
+        get localState() { return resolved?.localState || null; },
+        analyze: (o = {}) => withBinding(o, (repoRoot) => api.analyze(repoRoot, o)),
+        installHook: () => resolveBinding().then(({ repoRoot }) => api.installHook(repoRoot)),
+        query: (search, o = {}) => withBinding(o, (repoRoot) => api.query(search, boundOptions(repoRoot, o))),
+        context: (name, o = {}) => withBinding(o, (repoRoot) => api.context(name, boundOptions(repoRoot, o))),
+        impact: (target, o = {}) => withBinding(o, (repoRoot) => api.impact(target, boundOptions(repoRoot, o))),
+        trace: (from, to, o = {}) => withBinding(o, (repoRoot) => api.trace(from, to, boundOptions(repoRoot, o))),
+        cypher: (query, o = {}) => withBinding(o, (repoRoot) => api.cypher(query, boundOptions(repoRoot, o))),
+        detectChanges: (o = {}) => withBinding(o, (repoRoot) => api.detectChanges(boundOptions(repoRoot, o))),
+        check: (o = {}) => withBinding(o, (repoRoot) => api.check(boundOptions(repoRoot, o))),
+        status: () => resolveBinding().then(({ repoRoot }) => api.status(repoRoot)),
+        verifyStatus: () => resolveBinding().then(({ repoRoot }) => api.verifyStatus(repoRoot)),
+      };
+      return Object.freeze(facade);
     },
     skill: async (name) => {
       if (name !== undefined && name !== null && name !== "") {

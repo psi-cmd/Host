@@ -87,16 +87,22 @@ test('Windows repository paths route query directly to a persistent windows back
   assert.equal(backendCalls[0].params.repo, 'C:/repo/atlas');
 });
 
-test('repo(path) returns a repository-bound object whose graph calls stay on that repo', async () => {
+test('repo(path) synchronously returns a lazy repository-bound facade whose graph calls stay on that repo', async () => {
   const { host, calls, files, backendCalls } = mockHost({ repoRoot: 'C:/repo/atlas' });
   const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
-  const repo = await g.repo('C:/repo/atlas/src/components');
+  const repo = g.repo('C:/repo/atlas/src/components');
+  assert.equal(calls.length, 0, 'repo(path) itself must not perform I/O');
+  assert.equal(typeof repo.then, 'undefined');
+  assert.equal(typeof repo.query, 'function');
+  assert.equal(repo.requestedPath, 'C:/repo/atlas/src/components');
+  assert.equal(repo.repository, 'C:/repo/atlas/src/components');
+  assert.equal(repo.localState, null);
+  await repo.query('runD2');
   assert.equal(repo.repository, 'C:/repo/atlas');
   assert.equal(repo.profile, 'windows-bash');
   assert.equal(repo.localState.status, 'installed');
   assert.match(files.get('C:/repo/atlas/.git/info/exclude'), /gitnexus-host-local-state/);
   assert.match(files.get('C:/repo/atlas/.git/info/exclude'), /\/\.gitnexus\//);
-  await repo.query('runD2');
   const queryCall = backendCalls.find(call => call.method === 'query');
   assert.ok(queryCall);
   assert.equal(queryCall.cwd, 'C:/repo/atlas');
@@ -106,9 +112,20 @@ test('repo(path) returns a repository-bound object whose graph calls stay on tha
 test('repo-bound graph calls reject repo/cwd overrides', async () => {
   const { host } = mockHost();
   const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
-  const repo = await g.repo('C:/repo/atlas');
+  const repo = g.repo('C:/repo/atlas');
   assert.throws(() => repo.query('runD2', { repo: 'other' }), /does not allow repo\/cwd overrides/);
   assert.throws(() => repo.context('runD2', { cwd: 'C:/repo/other' }), /does not allow repo\/cwd overrides/);
+});
+
+test('legacy await on repo(path) is harmless and does not make repository construction asynchronous', async () => {
+  const { host, calls } = mockHost();
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
+  const direct = g.repo('C:/repo/atlas');
+  const awaited = await direct;
+  assert.equal(awaited, direct);
+  assert.equal(typeof awaited.then, 'undefined');
+  assert.equal(typeof awaited.query, 'function');
+  assert.equal(calls.length, 0, 'awaiting the plain facade must not trigger repository I/O');
 });
 
 test('unbound graph calls require an explicit target instead of falling back to a default cwd', async () => {
@@ -129,7 +146,7 @@ test('repo status skips exact analyzer provenance while verifyStatus preserves t
   const verified = { schemaVersion: 1, repository: 'C:/repo/atlas', status: 'up-to-date', index: { runnerIdentityStatus: 'current' } };
   const { host, calls } = mockHost({ repoRoot: 'C:/repo/atlas', codingStatus, status: verified });
   const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
-  const repo = await g.repo('C:/repo/atlas');
+  const repo = g.repo('C:/repo/atlas');
   assert.deepEqual(await repo.status(), codingStatus);
   assert.equal(calls.some(call => call.line.includes("'gitnexus' 'status' '--json'")), false);
   assert.deepEqual(await repo.verifyStatus(), verified);
@@ -141,6 +158,7 @@ test('skill is a Host tool-selection guide rather than an upstream GitNexus work
   const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const skill = await g.skill();
   assert.match(skill.purpose, /persistent GitNexus analysis environment/);
+  assert.ok(skill.quickStart.some(x => /gitnexus\.repo\(path\)/.test(x) && /no await/.test(x)));
   assert.ok(skill.admission.some(x => /sustained work/.test(x)));
   assert.ok(skill.doNotAdmit.some(x => /one ordinary debugging question/.test(x)));
   assert.match(skill.maintenance, /full analysis environment/);

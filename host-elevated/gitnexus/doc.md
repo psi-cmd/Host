@@ -2,7 +2,17 @@ GitNexus is a Host-native adapter for repository structural queries. It is one r
 
 Use `skill()` for repository-level admission, not per-query optimization. GitNexus is a persistent analysis environment: provision it when a repository is expected to receive sustained structural work where the full graph/PDG/embedding substrate will be reused. Do not provision it merely to answer one local debugging question, locate one symbol, or make one tightly local edit. System maintenance, service/process diagnosis, environment configuration, package installation, machine/network work, and other non-repository tasks normally use the relevant system tools directly.
 
-Bind repository identity with `repo = await gitnexus.repo(path)`. The binding canonicalizes through `git rev-parse --show-toplevel`, fixes the execution profile and Git root, and keeps graph calls pinned to that repository. Windows-hosted paths use windows-bash; native WSL paths use wsl-ubuntu. Bound graph calls reject repo/cwd overrides; bind another object for another repository.
+Canonical start:
+
+```js
+const gitnexus = await host.elevated.load('gitnexus')
+const repo = gitnexus.repo(path) // synchronous repository facade; do not await
+const result = await repo.query('structural question')
+```
+
+`repo(path)` binds repository identity synchronously and returns an immediately usable facade. Do **not** await it in normal code; an old `await gitnexus.repo(path)` remains harmless because awaiting a plain object returns that object immediately. Canonicalization through `git rev-parse --show-toplevel` and `.gitnexus/` local-state governance are resolved lazily once by the first real repository operation, then cached by that facade. Windows-hosted paths use windows-bash; native WSL paths use wsl-ubuntu. Bound graph calls reject repo/cwd overrides; bind another object for another repository.
+
+Await operations that actually perform I/O or computation (`repo.query/context/impact/trace/cypher/status/analyze/...`). Independent operations may be started together and collected with `Promise.all`; the synchronous `repo(path)` construction does not introduce a serialization point.
 
 The main query surface is:
 
@@ -23,4 +33,4 @@ Graph-query calls use one flow-persistent GitNexus LocalBackend worker per execu
 
 `examples()` lists the workflow documents shipped by GitNexus upstream and `example(name)` reads one. These are references showing how GitNexus can be organized into a GitNexus-centric engineering workflow; their "always", "must", impact-before-every-edit, plan/work/lfg, and similar rules are examples, not Host policy. Read them only when the user asks for that workflow, when working on GitNexus itself, or when a particular example is useful.
 
-Preferred surface: `repo(path) -> {repository, profile, localState, analyze, installHook, query, context, impact, trace, cypher, detectChanges, check, status, verifyStatus}`, plus `skill()`, `examples()`, and `example(name)`. Global graph helpers remain explicit-target compatibility APIs.
+Preferred surface: synchronous `repo(path) -> {requestedPath, repository, profile, localState, analyze, installHook, query, context, impact, trace, cypher, detectChanges, check, status, verifyStatus}`, plus `skill()`, `examples()`, and `example(name)`. `repository`/`localState` reflect the canonical resolved binding after the first repository operation; ordinary work does not need to inspect them before then. Global graph helpers remain explicit-target compatibility APIs and should not be used instead of the bound facade in normal agent code.
