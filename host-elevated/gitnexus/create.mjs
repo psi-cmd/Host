@@ -89,7 +89,13 @@ export default async ({ host }) => {
     }
     return { on: WSL, cwd: DEFAULT_WSL_CWD };
   };
-  const run = async (argv, o = {}) => { const rt = await runtimeFor(o); return exec(rt.on, rt.cwd, argv); };
+  const run = async (argv, o = {}) => {
+    if (!o.cwd && !o.repo) {
+      throw new Error("GitNexus repository is not bound; use gitnexus.repo(path) or pass an explicit repo/cwd");
+    }
+    const rt = await runtimeFor(o);
+    return exec(rt.on, rt.cwd, argv);
+  };
   const runShell = async (line) => {
     const r = await host.run({ on: WSL, cwd: DEFAULT_WSL_CWD, timeoutMs: 20000, maxOutputChars: 100000 }, line);
     const out = (r.stdout || "").trim(); const err = (r.stderr || "").trim();
@@ -99,6 +105,12 @@ export default async ({ host }) => {
   const repoFlags = (args, o = {}) => {
     flag(args, "--repo", o.repo);
     flag(args, "--branch", o.branch);
+  };
+  const boundOptions = (repoRoot, o = {}) => {
+    if (Object.hasOwn(o, "repo") || Object.hasOwn(o, "cwd")) {
+      throw new Error("repo-bound GitNexus does not allow repo/cwd overrides; bind a different repository object instead");
+    }
+    return { ...o, cwd: repoRoot };
   };
 
   let skillsRootPromise;
@@ -126,15 +138,43 @@ export default async ({ host }) => {
 
   const api = {
     list: async () => { const [windows, wsl] = await Promise.all([exec(WIN, DEFAULT_WIN_CWD, ["gitnexus", "list"]), exec(WSL, DEFAULT_WSL_CWD, ["gitnexus", "list"])]); return { windows, wsl }; },
+    repo: async (path) => {
+      const target = String(path || "").trim();
+      if (!target) throw new Error("repo(path) requires a non-empty repository path");
+      const initialRt = runtimeForPath(target);
+      const repoRoot = String(await exec(
+        initialRt.on,
+        initialRt.cwd,
+        ["git", "rev-parse", "--show-toplevel"],
+        { timeoutMs: 2500 },
+      )).trim();
+      if (!repoRoot) throw new Error("GitNexus repository binding could not resolve a repository root");
+      const rt = runtimeForPath(repoRoot);
+      const bind = (o = {}) => boundOptions(repoRoot, o);
+      return Object.freeze({
+        repository: repoRoot,
+        profile: rt.on,
+        analyze: (o = {}) => api.analyze(repoRoot, o),
+        installHook: () => api.installHook(repoRoot),
+        query: (search, o = {}) => api.query(search, bind(o)),
+        context: (name, o = {}) => api.context(name, bind(o)),
+        impact: (target, o = {}) => api.impact(target, bind(o)),
+        trace: (from, to, o = {}) => api.trace(from, to, bind(o)),
+        cypher: (query, o = {}) => api.cypher(query, bind(o)),
+        detectChanges: (o = {}) => api.detectChanges(bind(o)),
+        check: (o = {}) => api.check(bind(o)),
+        status: () => api.status(repoRoot),
+      });
+    },
     skill: async (name) => {
       if (name === undefined || name === null || name === "") {
         const skills = await runNode(manifestScript);
         return {
           workflow: {
-            existingRepo: "Call analyze(path) first. If it returns ready, use query/context/impact/trace immediately; if it returns rebuilding, the detached index worker is running or queued and the post-commit maintenance hook has been ensured.",
-            newRepo: "Choose the repository execution world before cloning. For a Windows destination, run git clone with windows-bash and use a Windows path such as C:/Users/me/projects/repo. For a native WSL destination, run git clone with wsl-ubuntu and use a Linux path such as /home/me/projects/repo. Do not substitute a Windows path into the WSL clone command or vice versa. Existing /mnt/<drive>/... paths are accepted as WSL spellings of Windows-hosted repositories and are routed to the Windows GitNexus by analyze(). Then call analyze(path) to ensure the index and maintenance hook before exploring the graph.",
-            examples: { windows: "await host.run({on: 'windows-bash'}, 'git clone <url> C:/Users/me/projects/repo'); await g.analyze('C:/Users/me/projects/repo');", wsl: "await host.run({on: 'wsl-ubuntu'}, 'git clone <url> /home/me/projects/repo'); await g.analyze('/home/me/projects/repo');" },
-            note: "clone is a Host/shell concern, not a GitNexus method. analyze is readiness-oriented: it checks freshness, starts/queues detached indexing when needed, and ensures the post-commit auto-index hook."
+            existingRepo: "Bind the repository first with repo = await gitnexus.repo(path), then call repo.analyze(). All graph operations on that object stay pinned to its canonical Git root and execution world.",
+            newRepo: "Choose the repository execution world before cloning. For a Windows destination, clone with windows-bash to a Windows path; for native WSL, clone with wsl-ubuntu to a Linux path. Then bind with gitnexus.repo(path) and call repo.analyze().",
+            examples: { windows: "const repo = await g.repo('C:/Users/me/projects/repo'); await repo.analyze(); await repo.query('entry flow');", wsl: "const repo = await g.repo('/home/me/projects/repo'); await repo.analyze(); await repo.query('entry flow');" },
+            note: "repo(path) canonicalizes through git rev-parse --show-toplevel and freezes the repository/profile identity. Bound methods reject repo/cwd overrides. Top-level graph calls require an explicit target and never fall back to a default repository."
           },
           skills
         };
@@ -387,7 +427,11 @@ export default async ({ host }) => {
       repoFlags(a, o); flag(a, "--cycles", !!o.cycles); flag(a, "--json", true);
       return run(a, o);
     },
-    status: (cwd) => run(["gitnexus", "status"], { cwd: cwd || DEFAULT_WSL_CWD }),
+    status: (cwd) => {
+      const target = String(cwd || "").trim();
+      if (!target) throw new Error("status(cwd) requires an explicit repository path; prefer gitnexus.repo(path).status()");
+      return run(["gitnexus", "status"], { cwd: target });
+    },
   };
   return api;
 }

@@ -1,6 +1,6 @@
 {
   "name": "gitnexus",
-  "summary": "GitNexus code knowledge-graph access with path-routed readiness, detached auto-index maintenance, graph queries, and lazily attached workflow skills.",
-  "usageLine": "load; call analyze(path, opts?) first to ensure/refresh the index (PDG + embeddings default on) and install its post-commit hook; then query()/context()/impact()/trace()/cypher()/detectChanges()/check(). installHook(path) is also available directly.",
+  "summary": "Repository-bound GitNexus code knowledge graphs with fixed execution routing, readiness, detached auto-index maintenance, and graph queries.",
+  "usageLine": "load; repo = await gitnexus.repo(path); await repo.analyze(); then use repo.query()/context()/impact()/trace()/cypher()/detectChanges()/check(). The bound object never retargets to another repo.",
   "requires": []
 }

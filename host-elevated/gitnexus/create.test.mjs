@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import createGitNexus from './create.mjs';
 
-function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, statusError = null, metadataPresent = true, metadata = { pdg: true, stats: { embeddings: 1 } }, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true } = {}) {
+function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, statusError = null, metadataPresent = true, metadata = { pdg: true, stats: { embeddings: 1 } }, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true, repoRoot = null } = {}) {
   const calls = [];
   const files = new Map();
   const host = {
@@ -26,7 +26,7 @@ function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, statusE
       if (line.includes("'git' 'status' '--porcelain=v1' '--untracked-files=normal'")) return { status: 0, stdout: gitDirty, stderr: '' };
       if (line.includes("'gitnexus' '--version'")) return { status: 0, stdout: cliVersion, stderr: '' };
       if (line.includes("'git' 'rev-parse' '--show-toplevel'")) {
-        return { status: 0, stdout: profile.cwd, stderr: '' };
+        return { status: 0, stdout: repoRoot || profile.cwd, stderr: '' };
       }
       if (line.includes("'git' 'rev-parse' '--path-format=absolute' '--git-path' 'hooks'")) {
         return { status: 0, stdout: `${profile.cwd}/.git/hooks`, stderr: '' };
@@ -57,6 +57,34 @@ test('Windows repository paths route query directly to windows-bash', async () =
   assert.equal(calls.length, 1);
   assert.equal(calls[0].profile.on, 'windows-bash');
   assert.equal(calls[0].profile.cwd, 'C:/repo/atlas');
+});
+
+test('repo(path) returns a repository-bound object whose graph calls stay on that repo', async () => {
+  const { host, calls } = mockHost({ repoRoot: 'C:/repo/atlas' });
+  const g = await createGitNexus({ host });
+  const repo = await g.repo('C:/repo/atlas/src/components');
+  assert.equal(repo.repository, 'C:/repo/atlas');
+  assert.equal(repo.profile, 'windows-bash');
+  await repo.query('runD2');
+  const queryCall = calls.find(call => call.line.includes("'gitnexus' 'query'"));
+  assert.ok(queryCall);
+  assert.equal(queryCall.profile.cwd, 'C:/repo/atlas');
+  assert.equal(queryCall.line.includes("'--repo'"), false);
+});
+
+test('repo-bound graph calls reject repo/cwd overrides', async () => {
+  const { host } = mockHost();
+  const g = await createGitNexus({ host });
+  const repo = await g.repo('C:/repo/atlas');
+  assert.throws(() => repo.query('runD2', { repo: 'other' }), /does not allow repo\/cwd overrides/);
+  assert.throws(() => repo.context('runD2', { cwd: 'C:/repo/other' }), /does not allow repo\/cwd overrides/);
+});
+
+test('unbound graph calls require an explicit target instead of falling back to a default cwd', async () => {
+  const { host } = mockHost();
+  const g = await createGitNexus({ host });
+  await assert.rejects(() => g.query('runD2'), /repository is not bound/);
+  assert.throws(() => g.status(), /requires an explicit repository path/);
 });
 
 test('analyze returns ready and ensures hook without starting refresh when index is current', async () => {
