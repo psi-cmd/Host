@@ -72,7 +72,11 @@ export default async ({ host }) => {
   const runtimeFor = async (o = {}) => {
     if (o.cwd) return runtimeForPath(o.cwd);
     if (o.repo) {
-      const rec = (await repoMap()).get(String(o.repo));
+      const repo = String(o.repo);
+      if (isWindowsPath(repo) || isMntWindowsPath(repo) || repo.startsWith('/')) {
+        return runtimeForPath(repo);
+      }
+      const rec = (await repoMap()).get(repo);
       if (rec) {
         const rt = runtimeForPath(rec.path);
         return { on: rt.on, cwd: rt.on === WIN ? (isMntWindowsPath(rec.path) ? mntToWindows(rec.path) : rec.path) : rec.path };
