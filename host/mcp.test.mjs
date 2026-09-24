@@ -5,7 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { bangHintForFailure, handleHostEvalTool, resolveReadmeFirst } from "./mcp.mjs";
+import {
+  bangHintForFailure,
+  createJsShellMcpServer,
+  handleHostEvalTool,
+  handleHostMediaTool,
+  resolveHostMediaMode,
+  resolveReadmeFirst,
+} from "./mcp.mjs";
+import { clearHostMedia } from "./media-store.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
 
 function runInlineModule(source) {
@@ -38,6 +46,51 @@ const README_FIXTURE = `# Host fixture
 
 detail-a
 `;
+
+const PNG_1X1_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+test("media handle mode is opt-in and registers media only when enabled", async () => {
+  assert.equal(resolveHostMediaMode({ env: {}, argv: [] }), "inline");
+  assert.equal(resolveHostMediaMode({ env: { HOST_MEDIA_MODE: "handle" }, argv: [] }), "handle");
+  assert.equal(resolveHostMediaMode({ env: {}, argv: ["--media-handles"] }), "handle");
+
+  const inline = createJsShellMcpServer({ mediaMode: "inline" });
+  const handle = createJsShellMcpServer({ mediaMode: "handle" });
+  try {
+    assert.deepEqual(Object.keys(inline._registeredTools), ["README_FIRST", "host_eval"]);
+    assert.deepEqual(Object.keys(handle._registeredTools), ["README_FIRST", "host_eval", "media"]);
+  } finally {
+    await inline.close().catch(() => {});
+    await handle.close().catch(() => {});
+  }
+});
+
+test("media handle mode returns an id and media(id) restores the image block", async () => {
+  clearHostMedia();
+  try {
+    const bytes = [...Buffer.from(PNG_1X1_B64, "base64")];
+    const apply = await handleHostEvalTool(
+      { code: `return await host.observe.image(Uint8Array.from(${JSON.stringify(bytes)}));` },
+      { mediaMode: "handle" },
+    );
+    assert.equal(apply.content.length, 1);
+    const payload = JSON.parse(apply.content[0].text);
+    assert.equal(payload.value.observe, "image");
+    assert.equal(payload.value.mimeType, "image/png");
+    assert.match(payload.value.id, /^m_[0-9a-f]+$/);
+    assert.equal(payload.observe[0].id, payload.value.id);
+
+    const media = await handleHostMediaTool({ id: payload.value.id });
+    assert.equal(media.content.length, 1);
+    assert.equal(media.content[0].type, "image");
+    assert.equal(media.content[0].mimeType, "image/png");
+    assert.equal(media.content[0].data, PNG_1X1_B64);
+  } finally {
+    clearHostMedia();
+    await closeAllHostSessions("test done");
+  }
+});
 
 test("README_FIRST returns full text once per flow per effective manual hash", () => {
   const first = resolveReadmeFirst({ manualText: README_FIXTURE });

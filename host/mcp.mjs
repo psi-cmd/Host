@@ -10,6 +10,7 @@ import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevate
 import { startHostLinkServer } from "./link-server.mjs";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
 import { logHostApply, logHostReadme } from "./apply-log.mjs";
+import { getHostMedia } from "./media-store.mjs";
 import {
   allocateFlowId,
   closeAllHostSessions,
@@ -23,6 +24,7 @@ import { getReadmeReceipt, setReadmeReceipt } from "./readme-receipts.mjs";
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
+export const HOST_MEDIA_TOOL_NAME = "media";
 const HOST_SKILL_PATH = fileURLToPath(new URL("../skills/host-console.md", import.meta.url));
 const README_PINNED_HEADING = "## Pinned invariants";
 
@@ -134,11 +136,49 @@ export async function handleReadmeFirstTool({ id } = {}) {
   return { content: [{ type: "text", text: result.text }] };
 }
 
-export async function handleHostEvalTool({ code, timeout, id }) {
+export function normalizeHostMediaMode(value = "inline") {
+  const mode = String(value ?? "inline").trim().toLowerCase() || "inline";
+  if (mode !== "inline" && mode !== "handle") {
+    throw new Error(`HOST_MEDIA_MODE must be \"inline\" or \"handle\", got ${JSON.stringify(value)}.`);
+  }
+  return mode;
+}
+
+export function resolveHostMediaMode({ env = process.env, argv = process.argv.slice(2) } = {}) {
+  if (argv.includes("--media-handles")) return "handle";
+  return normalizeHostMediaMode(env.HOST_MEDIA_MODE || "inline");
+}
+
+export async function handleHostMediaTool({ id } = {}) {
+  try {
+    const media = getHostMedia(id);
+    return {
+      content: [
+        {
+          type: media.observe,
+          mimeType: media.mimeType,
+          data: media.bytes.toString("base64"),
+        },
+      ],
+    };
+  } catch (error) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ id: id ?? null, error: error instanceof Error ? error.message : String(error) }, null, 2),
+        },
+      ],
+    };
+  }
+}
+
+export async function handleHostEvalTool({ code, timeout, id }, { mediaMode = "inline" } = {}) {
   const started = Date.now();
   const idAllocated = id == null || String(id).trim() === "";
   try {
-    const result = await runHostEdit(code, { timeoutMs: timeout, id });
+    const result = await runHostEdit(code, { timeoutMs: timeout, id, mediaMode });
     const readme = readmeTelemetry(result.id);
     void logHostApply({
       source: code,
@@ -187,7 +227,8 @@ export async function handleHostEvalTool({ code, timeout, id }) {
   }
 }
 
-export function createJsShellMcpServer() {
+export function createJsShellMcpServer({ mediaMode = "inline" } = {}) {
+  const normalizedMediaMode = normalizeHostMediaMode(mediaMode);
   const server = new McpServer({ name: "js-shell", version: "0.1.0" });
   server.registerTool(
     README_FIRST_TOOL_NAME,
@@ -241,8 +282,28 @@ export function createJsShellMcpServer() {
           ),
       },
     },
-    handleHostEvalTool,
+    (args) => handleHostEvalTool(args, { mediaMode: normalizedMediaMode }),
   );
+  if (normalizedMediaMode === "handle") {
+    server.registerTool(
+      HOST_MEDIA_TOOL_NAME,
+      {
+        title: "Host media",
+        description:
+          "Resolve one opaque media id returned by host_apply in handle mode. Returns the original image or audio as an MCP media content block.",
+        inputSchema: {
+          id: z.string().min(1).max(128).describe("Opaque Host media id returned by host_apply."),
+        },
+        annotations: {
+          readOnlyHint: true,
+          openWorldHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+        },
+      },
+      handleHostMediaTool,
+    );
+  }
   return server;
 }
 
@@ -263,7 +324,8 @@ export function installHostMcpProcessGuards() {
 
 async function startStdio() {
   installHostMcpProcessGuards();
-  const server = createJsShellMcpServer();
+  const mediaMode = resolveHostMediaMode();
+  const server = createJsShellMcpServer({ mediaMode });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   let linkServer = null;

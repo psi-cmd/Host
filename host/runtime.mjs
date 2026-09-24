@@ -35,6 +35,7 @@ import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
 import { BangSyntaxError, transformBangCells } from "./bang.mjs";
+import { storeHostMedia } from "./media-store.mjs";
 import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi } from "./apply-trace.mjs";
 import { createHostLinkFileOps } from "./link-files.mjs";
 import { seekText } from "./seek.mjs";
@@ -1956,7 +1957,13 @@ function runOneShot(line, opts = {}, dynamicProfiles = null, diagnostics = {}) {
 
 export function createHostApi(
   flowId,
-  applyGate = { active: true, extraIds: new Set(), observations: [], deadlineMs: DEFAULT_EDIT_TIMEOUT_MS },
+  applyGate = {
+    active: true,
+    extraIds: new Set(),
+    observations: [],
+    deadlineMs: DEFAULT_EDIT_TIMEOUT_MS,
+    mediaMode: "inline",
+  },
 ) {
   if (!flowId) throw new HostEditError("flow id is required");
   if (!applyGate.observations) applyGate.observations = [];
@@ -2095,7 +2102,14 @@ export function createHostApi(
             throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
           }
         }
-        applyGate.observations.push({ observe: "image", mimeType: decoded.mimeType, bytes: decoded.bytes });
+        const observation = { observe: "image", mimeType: decoded.mimeType, bytes: decoded.bytes };
+        if (applyGate.mediaMode === "handle") {
+          const media = storeHostMedia(observation);
+          observation.id = media.id;
+          applyGate.observations.push(observation);
+          return { ...decoded.stub, id: media.id };
+        }
+        applyGate.observations.push(observation);
         return decoded.stub;
       },
       async audio(input, opts = {}) {
@@ -2121,7 +2135,14 @@ export function createHostApi(
             throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
           }
         }
-        applyGate.observations.push({ observe: "audio", mimeType: decoded.mimeType, bytes: decoded.bytes });
+        const observation = { observe: "audio", mimeType: decoded.mimeType, bytes: decoded.bytes };
+        if (applyGate.mediaMode === "handle") {
+          const media = storeHostMedia(observation);
+          observation.id = media.id;
+          applyGate.observations.push(observation);
+          return { ...decoded.stub, id: media.id };
+        }
+        applyGate.observations.push(observation);
         return decoded.stub;
       },
     },
@@ -2674,11 +2695,15 @@ function wrapEditResult(sessionId, value, logs, observations = [], mail = [], in
       observe: item.observe,
       mimeType: item.mimeType,
       bytes: item.bytes.length,
+      ...(item.id ? { id: item.id } : {}),
     }));
-    observedMedia.set(
-      payload,
-      observations.map((item) => ({ observe: item.observe, mimeType: item.mimeType, bytes: item.bytes })),
-    );
+    const inline = observations.filter((item) => !item.id);
+    if (inline.length) {
+      observedMedia.set(
+        payload,
+        inline.map((item) => ({ observe: item.observe, mimeType: item.mimeType, bytes: item.bytes })),
+      );
+    }
   }
   return payload;
 }
@@ -2706,11 +2731,15 @@ function failWithSession(sessionId, error, traceback = "") {
  * `host.open({ on })` handles assigned to own keys of `host.ns`). Each apply
  * is a new JS evaluation.
  */
-export async function runHostEdit(edit, { timeoutMs, id } = {}) {
+export async function runHostEdit(edit, { timeoutMs, id, mediaMode = "inline" } = {}) {
   const source = String(edit ?? "");
   if (!source.trim()) throw new HostEditError("edit must be a non-empty string.", normalizeFlowId(id));
   if (source.length > MAX_EDIT_CHARS) {
     throw new HostEditError(`edit exceeds ${MAX_EDIT_CHARS} characters.`, normalizeFlowId(id));
+  }
+  const normalizedMediaMode = String(mediaMode ?? "inline").trim().toLowerCase();
+  if (normalizedMediaMode !== "inline" && normalizedMediaMode !== "handle") {
+    throw new HostEditError(`mediaMode must be \"inline\" or \"handle\", got ${JSON.stringify(mediaMode)}.`, normalizeFlowId(id));
   }
 
   const sessionId = normalizeFlowId(id) || allocateFlowId();
@@ -2727,7 +2756,14 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
   }
   const deadlineMs = normalizeEditTimeoutMs(timeoutMs);
   const logs = [];
-  const applyGate = { active: true, extraIds: new Set(), observations: [], deadlineMs, onMailAfterApplyCallback: undefined };
+  const applyGate = {
+    active: true,
+    extraIds: new Set(),
+    observations: [],
+    deadlineMs,
+    mediaMode: normalizedMediaMode,
+    onMailAfterApplyCallback: undefined,
+  };
   activeFlowApplies.set(sessionId, (activeFlowApplies.get(sessionId) || 0) + 1);
   const rawHost = createHostApi(sessionId, applyGate);
   const host = createTracedHostApi(rawHost, trace);
