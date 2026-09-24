@@ -399,7 +399,13 @@ export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
     throw new Error(`host.browser.launch engine ${JSON.stringify(engine)} is not supported.`);
   }
   const restartIfNoPages = bag.restartIfNoPages === true;
-  const { engine: _engine, restartIfNoPages: _restartIfNoPages, ...launchOpts } = bag;
+  const reuseExistingMode = bag.reuseExistingMode === true;
+  const {
+    engine: _engine,
+    restartIfNoPages: _restartIfNoPages,
+    reuseExistingMode: _reuseExistingMode,
+    ...launchOpts
+  } = bag;
   const pwTimeout = playwrightLaunchTimeoutForDeadline(timeoutMs);
   const profileDir = resolveCamoufoxProfileDir(launchOpts);
   const headless = camoufoxHeadless(launchOpts);
@@ -409,7 +415,7 @@ export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
     live = null;
   }
   if (live) {
-    if (live.headless !== headless) {
+    if (live.headless !== headless && !reuseExistingMode) {
       throw new Error(
         `host.browser.launch headless ${headless} conflicts with live session headless ${live.headless} for ${JSON.stringify(profileDir)}. Close that browser or use a different userDataDir.`,
       );

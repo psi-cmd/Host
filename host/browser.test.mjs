@@ -400,6 +400,28 @@ return { headless: host.ns.web.headless, mode: host.ns.web.mode };
   assert.equal(headed.value.mode, "persistent");
 });
 
+test("shared launch can explicitly reuse a live Camoufox profile across headless mode preferences", async () => {
+  let launches = 0;
+  setHostBrowserLaunchForTest((opts, pwTimeout) => {
+    launches += 1;
+    return mockLaunch(opts, pwTimeout);
+  });
+  const first = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+return { headless: host.ns.web.headless, mode: host.ns.web.mode };
+`);
+  assert.equal(first.value.headless, true);
+  assert.equal(first.value.mode, "persistent");
+
+  const second = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox", headless: false, reuseExistingMode: true });
+return { headless: host.ns.web.headless, mode: host.ns.web.mode };
+`);
+  assert.equal(second.value.headless, true, "the shared authority keeps the already-running display mode");
+  assert.equal(second.value.mode, "shared");
+  assert.equal(launches, 1, "mode-tolerant reuse must not launch a competing persistent browser");
+});
+
 test("distinct user_data_dir values get separate sessions", async () => {
   let launches = 0;
   setHostBrowserLaunchForTest((opts, pwTimeout) => {
