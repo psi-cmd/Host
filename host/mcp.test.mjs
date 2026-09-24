@@ -66,26 +66,46 @@ test("media handle mode is opt-in and registers media only when enabled", async 
   }
 });
 
-test("media handle mode returns an id and media(id) restores the image block", async () => {
+test("media handle mode returns ids and media(ids) restores media blocks in order", async () => {
   clearHostMedia();
   try {
     const bytes = [...Buffer.from(PNG_1X1_B64, "base64")];
     const apply = await handleHostEvalTool(
-      { code: `return await host.observe.image(Uint8Array.from(${JSON.stringify(bytes)}));` },
+      {
+        code: `
+const bytes = Uint8Array.from(${JSON.stringify(bytes)});
+return {
+  first: await host.observe.image(bytes),
+  second: await host.observe.image(bytes),
+};
+`,
+      },
       { mediaMode: "handle" },
     );
     assert.equal(apply.content.length, 1);
     const payload = JSON.parse(apply.content[0].text);
-    assert.equal(payload.value.observe, "image");
-    assert.equal(payload.value.mimeType, "image/png");
-    assert.match(payload.value.id, /^m_[0-9a-f]+$/);
-    assert.equal(payload.observe[0].id, payload.value.id);
+    assert.match(payload.value.first.id, /^m_[A-Za-z0-9_-]{11}$/);
+    assert.match(payload.value.second.id, /^m_[A-Za-z0-9_-]{11}$/);
+    assert.notEqual(payload.value.first.id, payload.value.second.id);
+    assert.deepEqual(
+      payload.observe.map((item) => item.id),
+      [payload.value.first.id, payload.value.second.id],
+    );
 
-    const media = await handleHostMediaTool({ id: payload.value.id });
-    assert.equal(media.content.length, 1);
+    const media = await handleHostMediaTool({ ids: [payload.value.second.id, payload.value.first.id] });
+    assert.equal(media.content.length, 2);
     assert.equal(media.content[0].type, "image");
     assert.equal(media.content[0].mimeType, "image/png");
     assert.equal(media.content[0].data, PNG_1X1_B64);
+    assert.equal(media.content[1].type, "image");
+    assert.equal(media.content[1].mimeType, "image/png");
+    assert.equal(media.content[1].data, PNG_1X1_B64);
+
+    const invalid = await handleHostMediaTool({ ids: [payload.value.first.id, "m_missing"] });
+    assert.equal(invalid.isError, true);
+    assert.equal(invalid.content.length, 1);
+    assert.equal(invalid.content[0].type, "text");
+    assert.match(invalid.content[0].text, /Unknown or expired Host media id/);
   } finally {
     clearHostMedia();
     await closeAllHostSessions("test done");

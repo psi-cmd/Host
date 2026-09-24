@@ -149,17 +149,15 @@ export function resolveHostMediaMode({ env = process.env, argv = process.argv.sl
   return normalizeHostMediaMode(env.HOST_MEDIA_MODE || "inline");
 }
 
-export async function handleHostMediaTool({ id } = {}) {
+export async function handleHostMediaTool({ ids } = {}) {
   try {
-    const media = getHostMedia(id);
+    const media = ids.map((id) => getHostMedia(id));
     return {
-      content: [
-        {
-          type: media.observe,
-          mimeType: media.mimeType,
-          data: media.bytes.toString("base64"),
-        },
-      ],
+      content: media.map((item) => ({
+        type: item.observe,
+        mimeType: item.mimeType,
+        data: item.bytes.toString("base64"),
+      })),
     };
   } catch (error) {
     return {
@@ -167,7 +165,7 @@ export async function handleHostMediaTool({ id } = {}) {
       content: [
         {
           type: "text",
-          text: JSON.stringify({ id: id ?? null, error: error instanceof Error ? error.message : String(error) }, null, 2),
+          text: JSON.stringify({ ids: ids ?? null, error: error instanceof Error ? error.message : String(error) }, null, 2),
         },
       ],
     };
@@ -290,9 +288,13 @@ export function createJsShellMcpServer({ mediaMode = "inline" } = {}) {
       {
         title: "Host media",
         description:
-          "Resolve one opaque media id returned by host_apply in handle mode. Returns the original image or audio as an MCP media content block.",
+          "Resolve opaque media ids returned by host_apply in handle mode. Returns the original images/audio as MCP media content blocks in input order.",
         inputSchema: {
-          id: z.string().min(1).max(128).describe("Opaque Host media id returned by host_apply."),
+          ids: z
+            .array(z.string().min(1).max(128))
+            .min(1)
+            .max(64)
+            .describe("Opaque Host media ids returned by host_apply, in the order their media should be returned."),
         },
         annotations: {
           readOnlyHint: true,
