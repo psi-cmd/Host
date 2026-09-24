@@ -6,6 +6,7 @@ test("normalizePublicOrigin keeps only the HTTP(S) origin", () => {
   assert.equal(normalizePublicOrigin("https://tools.example/mcp?x=1#y").href, "https://tools.example/");
   assert.equal(normalizePublicOrigin("http://localhost:10820/path").href, "http://localhost:10820/");
   assert.throws(() => normalizePublicOrigin("ws://tools.example/"), /http:\/\/ or https:\/\//);
+  assert.throws(() => normalizePublicOrigin("https://tools.example}/"), /invalid hostname/);
 });
 
 test("resolvePublicOrigin prefers the single canonical environment variable", () => {

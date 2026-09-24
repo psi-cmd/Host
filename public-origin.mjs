@@ -12,6 +12,9 @@ export function normalizePublicOrigin(value) {
   if (url.username || url.password) {
     throw new Error("MCP public origin must not contain credentials");
   }
+  if (/[{}]/.test(url.hostname)) {
+    throw new Error("MCP public origin contains an invalid hostname");
+  }
   return new URL(`${url.protocol}//${url.host}/`);
 }
 
