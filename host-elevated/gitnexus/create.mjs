@@ -138,6 +138,7 @@ const USAGE_SKILL = Object.freeze({
   admittedRepoUse: [
     "Keep the bound repo facade on host.ns across applies instead of reloading GitNexus just to reacquire the same repository; use a distinct host.ns key for each simultaneously used repository.",
     "For a repository already admitted to GitNexus, use query/context/impact/trace/cypher whenever they are the shortest way to answer the structural question; source reads remain authoritative for implementation detail.",
+    "Do not follow a successful structural query with rg merely as a precaution. Use exact search afterward only for exhaustive literal-occurrence/absence checks or when the returned evidence gives a concrete missing-token hypothesis.",
     "impact/detectChanges/check are available tools, not mandatory edit or commit gates unless the user or task explicitly adopts such a workflow.",
   ],
   maintenance: "Indexing, embeddings, PDG, hooks, workers, and generated context are environment lifecycle concerns. The default analyze() intentionally provisions the full analysis environment; agents should not micro-manage those feature flags during ordinary work.",

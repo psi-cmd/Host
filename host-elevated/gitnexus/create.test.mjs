@@ -203,6 +203,7 @@ test('skill is a Host tool-selection guide rather than an upstream GitNexus work
   const skill = await g.skill();
   assert.match(skill.purpose, /persistent GitNexus analysis environment/);
   assert.ok(skill.quickStart.some(x => /host\.ns\.repo/.test(x) && /\.repo\(path\)/.test(x) && /no await/.test(x)));
+  assert.ok(skill.admittedRepoUse.some(x => /Do not follow a successful structural query with rg/.test(x)));
   assert.ok(skill.admission.some(x => /sustained work/.test(x)));
   assert.ok(skill.doNotAdmit.some(x => /one ordinary debugging question/.test(x)));
   assert.match(skill.maintenance, /full analysis environment/);
