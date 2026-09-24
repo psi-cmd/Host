@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import vm from "node:vm";
 import {
   WSL_COMMAND_TIMEOUT_MS,
@@ -34,13 +35,23 @@ import { createHostDesktopApi } from "./desktop.mjs";
 import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
-import { BangSyntaxError, transformBangCells } from "./bang.mjs";
 import { storeHostMedia } from "./media-store.mjs";
+import { BangSyntaxError, transformBangCells } from "./bang.mjs";
 import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi } from "./apply-trace.mjs";
 import { createHostLinkFileOps } from "./link-files.mjs";
+import { cachedProfileHelperExists, injectCachedProfileHelper, profileHelperRepairError } from "./profile-helper-inject.mjs";
 import { seekText } from "./seek.mjs";
 import { appendHostMail, readHostMailHistory } from "./mail-store.mjs";
 import { spawnElevatedPowerShellHost } from "./windows-elevated-pwsh.mjs";
+import { readLastHostApplyAt } from "./apply-log.mjs";
+import {
+  completeHostTask,
+  getHostTask,
+  messageHostTask,
+  peekHostTasks,
+  pickHostTask,
+  submitHostTask,
+} from "./task-store.mjs";
 import { invalidateReadmeReceipt, restoreReadmeReceipt } from "./readme-receipts.mjs";
 import {
   listElevatedCapabilities,
@@ -66,6 +77,7 @@ const PROFILE_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const sessions = new Map();
 const namespaces = new Map();
 const connectedProfiles = new Map();
+const connectedProfileHelperInjections = new Map();
 const pendingMessages = new Map();
 const inboxWaiters = new Map();
 const inboxOnMailAfterApplyCallbacks = new Map();
@@ -143,6 +155,11 @@ export function allocateFlowId() {
     if (!flowIdOccupied(candidate)) return candidate;
   }
   throw new HostEditError("could not allocate an unused Host flow id");
+}
+
+export function hasHostFlow(flowId) {
+  const id = normalizeFlowId(flowId);
+  return Boolean(id && flowIdOccupied(id));
 }
 
 function reserveFlowId() {
@@ -728,6 +745,8 @@ const PROFILE_HELPERS = Object.freeze({
   }),
 });
 
+const HOST_PROFILES_DOC_PATH = new URL("../skills/host-profiles.md", import.meta.url);
+
 const PROCESS_OPTIONS = Object.freeze({
   stdio: ["pipe", "pipe", "pipe"],
   windowsHide: true,
@@ -885,6 +904,7 @@ export function detachConnectedProfile(name, connectionId = "") {
   const expected = String(connectionId || "");
   if (expected && current.connectionId !== expected) return { on, removed: false };
   connectedProfiles.delete(on);
+  connectedProfileHelperInjections.delete(connectedHelperInjectionKey(current));
   return { on, removed: true };
 }
 
@@ -1120,7 +1140,8 @@ function shellParseBangHint(result, { rawBang = false } = {}) {
 }
 
 function publicRunResult(result, env = {}, diagnostics = {}) {
-  const hint = shellParseBangHint(result, diagnostics);
+  const helperHint = result?.error?.code === "ERR_PROFILE_HELPER_AUTO_INJECT" ? result.error.hint : null;
+  const hint = helperHint || shellParseBangHint(result, diagnostics);
   return {
     id: result.id,
     stdout: result.stdout ?? "",
@@ -1136,7 +1157,7 @@ function publicRunResult(result, env = {}, diagnostics = {}) {
   };
 }
 
-async function executeDirectProfile(profile, line, { timeoutMs, maxOutputChars } = {}, id = "run") {
+async function executeDirectProfileRaw(profile, line, { timeoutMs, maxOutputChars } = {}, id = "run") {
   const command = String(line ?? "");
   if (!command) throw new Error("host.run requires a non-empty line.");
   const startedAt = Date.now();
@@ -1184,6 +1205,50 @@ async function executeDirectProfile(profile, line, { timeoutMs, maxOutputChars }
   } finally {
     clearTimeout(timer);
   }
+}
+
+
+function connectedHelperInjectionKey(profile) {
+  return `${profile.on}::${profile.connectionId || "connected"}`;
+}
+
+async function ensureConnectedProfileHelper(profile) {
+  if (!profile?.connected || profile.kind !== "interactive" || typeof profile.adapter?.execute !== "function") return null;
+  if (!cachedProfileHelperExists(profile.on)) return null;
+  const key = connectedHelperInjectionKey(profile);
+  const existing = connectedProfileHelperInjections.get(key);
+  if (existing) return existing;
+  const pending = injectCachedProfileHelper(
+    profile.on,
+    {},
+    (source) => executeDirectProfileRaw(profile, source, {}, `profile-helper:${profile.on}`),
+  ).catch((cause) => {
+    connectedProfileHelperInjections.delete(key);
+    throw profileHelperRepairError(profile.on, {}, cause);
+  });
+  connectedProfileHelperInjections.set(key, pending);
+  return pending;
+}
+
+async function executeDirectProfile(profile, line, opts = {}, id = "run") {
+  const startedAt = Date.now();
+  try {
+    await ensureConnectedProfileHelper(profile);
+  } catch (error) {
+    return {
+      id,
+      stdout: "",
+      stderr: "",
+      exitCode: null,
+      error,
+      durationMs: Date.now() - startedAt,
+      stdoutTruncated: false,
+      stderrTruncated: false,
+    };
+  }
+  const result = await executeDirectProfileRaw(profile, line, opts, id);
+  result.durationMs = Date.now() - startedAt;
+  return result;
 }
 
 class HostShellSession {
@@ -1689,6 +1754,14 @@ async function closeUnretainedExtras(extraIds, bag) {
   );
 }
 
+export async function disposeHostApiContext(flowId, applyGate) {
+  const id = normalizeFlowId(flowId);
+  if (!id) return;
+  if (applyGate && typeof applyGate === "object") applyGate.active = false;
+  const bag = namespaces.get(id)?.bag;
+  await closeUnretainedExtras(applyGate?.extraIds || new Set(), bag);
+}
+
 async function clearNamespace(flowId) {
   cancelInboxWaiter(String(flowId), "Host flow closed while waiting for inbox mail");
   const slot = namespaces.get(String(flowId));
@@ -1997,6 +2070,9 @@ export function createHostApi(
     profiles: {
       protocols: PROFILE_PROTOCOLS,
       helpers: PROFILE_HELPERS,
+      doc() {
+        return fs.readFileSync(HOST_PROFILES_DOC_PATH, "utf8");
+      },
       list() {
         return listFlowProfiles(flowId);
       },
@@ -2019,6 +2095,33 @@ export function createHostApi(
             description: profile.description,
             capabilities: [...profile.capabilities],
           };
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      async inject(name, options = {}) {
+        if (!applyGate.active) {
+          throw new HostEditError("host.profiles.inject is only valid during this apply", flowId);
+        }
+        const on = String(name ?? "").trim().toLowerCase();
+        const profile = profileRegistryFor(flowId).get(on) || connectedProfiles.get(on);
+        if (!profile) {
+          throw new HostEditError(`profile ${JSON.stringify(on)} is not a flow-local or connected injectable profile`, flowId);
+        }
+        if (typeof profile.adapter?.execute !== "function") {
+          throw new HostEditError(`profile ${JSON.stringify(on)} does not expose an interactive execution world for injection`, flowId);
+        }
+        try {
+          const activeProfile = connectedProfiles.get(on) || profileRegistryFor(flowId).get(on) || profile;
+          const injected = await injectCachedProfileHelper(
+            on,
+            options,
+            (source) => executeDirectProfileRaw(activeProfile, source, {}, `profile-helper:${on}`),
+          );
+          if (activeProfile.connected) {
+            connectedProfileHelperInjections.set(connectedHelperInjectionKey(activeProfile), Promise.resolve(injected));
+          }
+          return injected;
         } catch (error) {
           throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
         }
@@ -2297,6 +2400,66 @@ export function createHostApi(
     message(targetId, message) {
       return queueHostMessage(flowId, targetId, message);
     },
+    task: {
+      async submit(input) {
+        try {
+          return await submitHostTask(flowId, input);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      async peek(options = {}) {
+        try {
+          if (!options || typeof options !== "object" || Array.isArray(options)) {
+            throw new TypeError("host.task.peek expects an optional { tag, staleAfterMs } object.");
+          }
+          const unknown = Object.keys(options).filter((key) => !["tag", "staleAfterMs"].includes(key));
+          if (unknown.length) throw new TypeError(`host.task.peek does not accept option(s): ${unknown.join(", ")}`);
+          return await peekHostTasks({
+            activityFor: async (targetFlowId) => {
+              const current = readHostFlowApplyActivity(targetFlowId);
+              const persistedLastApplyAt = await readLastHostApplyAt(targetFlowId);
+              return {
+                ...current,
+                lastApplyAt: Math.max(Number(current.lastApplyAt) || 0, persistedLastApplyAt),
+              };
+            },
+            ...(options.tag == null ? {} : { tag: options.tag }),
+            ...(options.staleAfterMs == null ? {} : { staleAfterMs: options.staleAfterMs }),
+          });
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      async pick(taskId) {
+        try {
+          return await pickHostTask(flowId, taskId);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      async complete(taskId, report) {
+        try {
+          return await completeHostTask(flowId, taskId, report);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      async message(taskId, text) {
+        try {
+          return await messageHostTask(flowId, taskId, text);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+      async get(taskId) {
+        try {
+          return await getHostTask(taskId);
+        } catch (error) {
+          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        }
+      },
+    },
     _allocateFlowId() {
       if (!applyGate.active) throw new HostEditError("host._allocateFlowId is only valid during this apply", flowId);
       return reserveFlowId();
@@ -2563,7 +2726,7 @@ function createBangDispatcher(host, cells, sessionId, trace) {
 
 const STRING_SEEK_BRIDGE = "__hostStringSeekBridge";
 
-function installStringSeek(sandbox) {
+export function installStringSeek(sandbox) {
   Object.defineProperty(sandbox, STRING_SEEK_BRIDGE, {
     value: seekText,
     configurable: true,

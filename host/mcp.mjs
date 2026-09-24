@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated.mjs";
+import { startHostAttachServer } from "./attach-server.mjs";
 import { startHostLinkServer } from "./link-server.mjs";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
 import { logHostApply, logHostReadme } from "./apply-log.mjs";
@@ -330,7 +331,16 @@ async function startStdio() {
   const server = createJsShellMcpServer({ mediaMode });
   const transport = new StdioServerTransport();
   await server.connect(transport);
+  let attachServer = null;
   let linkServer = null;
+  try {
+    attachServer = await startHostAttachServer();
+    process.stderr.write(
+      `[mcp:js-shell] host attach ready on 127.0.0.1:${attachServer.port} (pid ${attachServer.pid})\n`,
+    );
+  } catch (error) {
+    logHostMcpUnhandled("host-attach-startup", error);
+  }
   try {
     linkServer = await startHostLinkServer();
     process.stderr.write(
@@ -343,6 +353,7 @@ async function startStdio() {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    await attachServer?.close().catch(() => {});
     await linkServer?.close().catch(() => {});
     await closeAllHostSessions("stdio mcp shutdown").catch(() => {});
     await closeAllHostMcpClients().catch(() => {});

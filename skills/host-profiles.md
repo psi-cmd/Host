@@ -1,0 +1,86 @@
+# Host profiles
+
+Use this manual when the ordinary Windows/WSL choices in `README_FIRST` are not enough. `host.profiles.list()` discovers the execution worlds currently visible to the flow, `host.profiles.get(name)` inspects one entry, and `host.profiles.doc()` returns this document.
+
+## Model
+
+A profile is the execution adapter selected by the `on` field. It owns how source reaches an endpoint and how that endpoint interprets the source. SSH, proxies, containers, serial bridges, REPLs, embedded interpreters, and live application runtimes are profile implementations rather than separate Host routing concepts.
+
+Profiles come from three lifetimes:
+
+- Locked built-ins are supplied by Host and cannot be replaced.
+- Flow-local profiles are created with `host.profiles.register(name, adapter)` and disappear with that Host flow.
+- HostLink-connected profiles are process-wide while their remote execution world remains connected; every flow can discover them with `host.profiles.list()`.
+
+Profile rows expose `capabilities`. Connected interactive profiles also expose `kind` and `language`; shell HostLink profiles expose their shell. `host.environments` remains a compatibility alias for the profile listing.
+
+## Built-ins
+
+- `windows-bash` — native Git Bash. Prefer it for ordinary Windows repository and CLI work when Bash syntax is convenient.
+- `windows-pwsh` — native PowerShell 7. Prefer it for Windows-native administration and PowerShell syntax.
+- `windows-pwsh-admin` — elevated PowerShell 7. It is console-only. JavaScript may create and bind its console with `host.open({ on: "windows-pwsh-admin" })`, but privileged commands must execute through first-column raw bang console cells. If UAC outlives an apply deadline, approve the existing prompt and reclaim the same flow-scoped console; never issue a second UAC request for that pending session.
+- `wsl-<distro>` — Bash inside the named WSL distribution, for example `wsl-ubuntu`. Use this when the command or filesystem semantics should belong to that Linux guest rather than Windows.
+
+Built-ins lock shell syntax, quoting, cwd conversion, and launcher. Do not pass transport overrides such as `kind`, `distro`, `shell`, or `via` to `host.run`/`host.open`; select the intended profile with `on` instead.
+
+## Running and retaining execution
+
+`host.run({ on, cwd?, timeoutMs?, maxOutputChars? }, source)` is one-shot. A `cd` performed inside one run does not mutate later runs. `host.open({ on, cwd? })` creates a persistent console/session; retain it on a top-level `host.ns.*` key if it must survive the current apply.
+
+The `timeout` argument of `host_apply` limits that apply, not an already-started child command. Use a command/profile timeout when the child itself must stop. Runs return status/stdout/stderr/error metadata and interactive direct-execution profiles may additionally return a JSON-safe `value`.
+
+## Flow-local adapters
+
+`host.profiles.register(name, adapter)` registers one profile for the current Host flow. A profile may implement any of these execution surfaces:
+
+- `oneShot(command, context)` returns `[exe, ...args]` or `{ exe, args?, env?, cwd?, stdin? }` for process-backed one-shot execution.
+- `console` supplies `spawn()`, `frame(command, marker)`, optional `init(cwd)`, and optional `end(marker)` for a persistent process-backed REPL.
+- `execute(source, context)` directly evaluates source in an already-running execution world and returns `{ status?, stdout?, stderr?, value?, error? }`. Host exposes both `run` and `console` for this form without spawning a process.
+
+`host.profiles.protocols` provides reusable `bash`, `pwsh`, `node`, and `python` framing for process-backed REPLs. `host.profiles.helpers.ssh.bash(...)` and `.pwsh(...)` build SSH-backed adapters from an SSH-config alias or an option object with fields such as `port`, `identityFile`, `proxyJump`, `configFile`, `sshArgs`, and executable overrides.
+
+Flow-local adapters do not automatically acquire file capabilities. Their execution world is independent of Host filesystem routing unless the adapter itself deliberately bridges that distinction.
+
+## HostLink-connected profiles
+
+A remote HostLink endpoint chooses its profile name. While connected it appears process-wide and cannot be shadowed by a flow-local registration of the same name.
+
+Shell HostLink profiles expose `run`, `console`, `write`, and `patch`; file mutation is lowered through that connected shell. Relative paths therefore belong to the remote shell's launch cwd unless a future remote workspace layer says otherwise. Prefer absolute paths when that distinction matters.
+
+Interactive HostLink profiles expose `run` and `console` against an existing language/application execution world. Typical metadata is `kind: "interactive"` plus `language`. They intentionally do not imply shell/file capabilities.
+
+Interactive bootstrap endpoints are:
+
+- `/host-link/exec.js?profile=<name>` — JavaScript realm bootstrap over WebSocket.
+- `/host-link/exec.py?profile=<name>` — Python namespace bootstrap over WebSocket using only the standard library.
+- `/host-link/exec.wl?profile=<name>` — Wolfram Language kernel bootstrap over the generic HTTPS execution transport.
+
+### JavaScript
+
+The JavaScript bootstrap creates its evaluator in the realm where it is pasted, so remote execution sees the objects and bindings visible there rather than a fresh Node process. Network reconnect retains that evaluator while the realm remains alive; destroying the realm, such as a page reload, removes the profile.
+
+## Cached profile helpers
+
+Interactive HostLink profiles automatically look for a cached helper before their first user command. The helper key is the first component of the profile name, so `feishu-js` maps to `.cache/profile/feishu/`; when `.cache/profile/feishu/helper.js` exists, Host injects it once per connection before executing the user's source. Profiles without a matching cached helper are unchanged. `await host.profiles.inject(name, options?)` remains the explicit repair/reload path rather than the normal startup path.
+
+A cached helper entry is a function expression receiving `{ cache, helper, profile }`. It may install durable objects into the connected execution realm and return `{ cache, value }`; Host atomically writes the returned `cache` to `state.json`. Passing `source` to `host.profiles.inject(...)` replaces the cached helper implementation before injection; omitting `source` reuses the disk copy. Explicit injection bypasses the automatic preflight so a broken helper can be repaired on the same live connection.
+
+If automatic injection fails, Host blocks the pending user command instead of running it in a half-initialized runtime. The returned `ERR_PROFILE_HELPER_AUTO_INJECT` error points the agent to the previous `helper.js` and `state.json`, includes a bounded snapshot of prior resolver state, and instructs it to repair from that implementation rather than rediscovering the integration from scratch. A failed automatic attempt is not latched permanently: after the cached helper is repaired, the next command retries it.
+
+Treat the state as a fast-path cache rather than the helper's source of truth. Runtime-specific helpers should retain enough locator knowledge to rediscover their underlying APIs when cached paths fail. When relocation admits near matches, prefer scored candidate evidence plus a final structural/behavioral validation over exact source hashes alone; persist the selected path, confidence, evidence, and a compact fingerprint for subsequent fast validation.
+
+### Python and embedded applications
+
+The Python bootstrap captures the current `globals()`/`locals()` and exposes `__hostlink__` for diagnostics. Default receive/execution occurs on the bootstrap's daemon network thread. Embedded applications whose APIs require their UI/main thread may define `__hostlink_dispatch__(callback)` before bootstrap or install an equivalent dispatcher after entry. The dispatcher must synchronously complete the callback before returning; an asynchronous host queue can be wrapped with an event/barrier when necessary.
+
+This is the intended pattern for runtimes such as IDAPython, PyMOL, Blender, or Houdini: HostLink gets into the existing Python world first, then that world discovers and installs the host application's legal scheduler edge.
+
+### Wolfram Language
+
+The Wolfram bootstrap captures `$Context` and `$ContextPath`, keeps assignments in the same kernel, and returns non-JSON exact/held results as tagged `InputForm` expressions rather than numerically lowering them for transport. Its diagnostic handle is `$HostLink`.
+
+For a long-lived profile, prefer a persistent Wolfram kernel/package execution context. In Mathematica, running the bootstrap as a package has proven more reliable than evaluating it as an ordinary Notebook cell because Notebook/FrontEnd asynchronous-task scheduling can stop advancing the transport lifecycle after cell evaluation. Treat direct Notebook-cell attachment as non-canonical unless the task specifically requires FrontEnd/Notebook state.
+
+## Discovery before invention
+
+Before creating a new adapter, inspect `host.profiles.list()` and `host.profiles.get(name)`. A connected profile may already represent the application or runtime you need. Only register a new flow-local adapter when the existing execution worlds do not provide the required semantics.

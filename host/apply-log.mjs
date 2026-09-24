@@ -21,6 +21,7 @@ const API_PATTERNS = [
   ["elevated", /\bhost\.elevated\b/],
   ["observe", /\bhost\.observe\b/],
   ["message", /\bhost\.message\b/],
+  ["task", /\bhost\.task\b/],
   ["ns", /\bhost\.ns\b/],
   ["workspace", /\bhost\.workspace\b/],
   ["mcp", /\bhost\.ns\.mcp\b|\bhost\.mcp\b/],
@@ -174,6 +175,32 @@ export function logHostReadme(fields = {}) {
       }),
   );
   return writeChain;
+}
+
+export async function readLastHostApplyAt(flowId) {
+  const id = String(flowId ?? "").trim();
+  if (!id) return 0;
+  let text = "";
+  try {
+    text = await fsp.readFile(hostApplyLogFile(), "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return 0;
+    throw error;
+  }
+  const lines = text.split(/\r?\n/);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (!line?.trim()) continue;
+    try {
+      const entry = JSON.parse(line);
+      if (entry?.event !== "host_apply" || entry?.id !== id) continue;
+      const at = Date.parse(entry.at);
+      return Number.isFinite(at) ? at : 0;
+    } catch {
+      // Ignore malformed historical rows and continue searching backward.
+    }
+  }
+  return 0;
 }
 
 export function flushHostApplyLog() {

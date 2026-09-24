@@ -4,10 +4,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 import { listHostEnvironments } from "./environments.mjs";
 import { setHostFridaForTest } from "./frida.mjs";
 import {
+  attachConnectedProfile,
   closeAllHostSessions,
+  detachConnectedProfile,
   HOST_PROFILE,
   HostEditError,
   hostEditToMcpResult,
@@ -19,13 +22,16 @@ import {
 let mailStoreTestDir = "";
 let previousMailStoreFile;
 let previousApplyLogFile;
+let previousTaskStoreFile;
 
 test.beforeEach(() => {
   previousMailStoreFile = process.env.HOST_MAIL_STORE_FILE;
   previousApplyLogFile = process.env.HOST_APPLY_LOG_FILE;
+  previousTaskStoreFile = process.env.HOST_TASK_STORE_FILE;
   mailStoreTestDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-runtime-mail-"));
   process.env.HOST_MAIL_STORE_FILE = path.join(mailStoreTestDir, "mail.jsonl");
   process.env.HOST_APPLY_LOG_FILE = path.join(mailStoreTestDir, "apply.jsonl");
+  process.env.HOST_TASK_STORE_FILE = path.join(mailStoreTestDir, "tasks.jsonl");
 });
 
 test.afterEach(() => {
@@ -35,6 +41,8 @@ test.afterEach(() => {
   else process.env.HOST_MAIL_STORE_FILE = previousMailStoreFile;
   if (previousApplyLogFile === undefined) delete process.env.HOST_APPLY_LOG_FILE;
   else process.env.HOST_APPLY_LOG_FILE = previousApplyLogFile;
+  if (previousTaskStoreFile === undefined) delete process.env.HOST_TASK_STORE_FILE;
+  else process.env.HOST_TASK_STORE_FILE = previousTaskStoreFile;
 });
 
 function firstWslOn() {
@@ -907,6 +915,128 @@ return { workspace: host.workspace.get(), here: here.stdout.trim() };
   }
 });
 
+test("host.profiles.doc exposes advanced profile guidance while README keeps common built-ins inline", async () => {
+  const result = await runHostEdit(`return { doc: host.profiles.doc(), profiles: host.profiles.list() };`);
+  assert.match(result.value.doc, /# Host profiles/);
+  assert.match(result.value.doc, /HostLink-connected profiles/);
+  assert.match(result.value.doc, /Run Package|package execution context/);
+  assert.ok(result.value.profiles.some((profile) => profile.on === "windows-bash"));
+  assert.ok(result.value.profiles.some((profile) => profile.on === "windows-pwsh"));
+  assert.ok(result.value.profiles.some((profile) => profile.on.startsWith("wsl-")));
+
+  const readme = fs.readFileSync(new URL("../skills/host-console.md", import.meta.url), "utf8");
+  assert.match(readme, /`windows-bash`/);
+  assert.match(readme, /`windows-pwsh`/);
+  assert.match(readme, /`wsl-<distro>`/);
+  assert.match(readme, /host\.profiles\.doc\(\)/);
+  assert.doesNotMatch(readme, /\/host-link\/exec\.wl\?profile=/);
+});
+
+test("host.profiles.inject caches helper source under .cache/profile and reuses state", async () => {
+  const helper = "runtime-inject-test-helper";
+  const cacheDir = new URL(`../.cache/profile/${helper}/`, import.meta.url);
+  fs.rmSync(cacheDir, { recursive: true, force: true });
+  let flowId = "";
+  try {
+    const first = await runHostEdit(`
+host.profiles.register("inject-js", {
+  async execute(source) {
+    try { return { status: 0, value: await eval(source) }; }
+    catch (error) { return { status: 1, error }; }
+  },
+});
+const source = "async ({ cache }) => { const n = Number(cache.n || 0) + 1; return { cache: { n }, value: { n } }; }";
+const injected = await host.profiles.inject("inject-js", { helper: "runtime-inject-test-helper", source });
+return injected;
+`);
+    flowId = first.id;
+    assert.equal(first.value.cacheDir, ".cache/profile/runtime-inject-test-helper");
+    assert.equal(first.value.source, "updated");
+    assert.deepEqual(first.value.value, { n: 1 });
+
+    const second = await runHostEdit(
+      `const injected = await host.profiles.inject("inject-js", { helper: "runtime-inject-test-helper" }); return injected;`,
+      { id: flowId },
+    );
+    assert.equal(second.value.source, "cached");
+    assert.deepEqual(second.value.value, { n: 2 });
+  } finally {
+    if (flowId) await runHostEdit("await host.close(); return true;", { id: flowId }).catch(() => {});
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("connected interactive profiles auto-inject a first-field cached helper exactly once per connection", async () => {
+  const on = "runtimeautoinject-js";
+  const helperDir = new URL("../.cache/profile/runtimeautoinject/", import.meta.url);
+  fs.rmSync(helperDir, { recursive: true, force: true });
+  fs.mkdirSync(helperDir, { recursive: true });
+  fs.writeFileSync(new URL("helper.js", helperDir), `async ({ cache }) => {
+    globalThis.helperLoads = Number(globalThis.helperLoads || 0) + 1;
+    return { cache: { loads: globalThis.helperLoads }, value: { loads: globalThis.helperLoads } };
+  }`, "utf8");
+  const realm = { globalThis: null };
+  realm.globalThis = realm;
+  const context = vm.createContext(realm);
+  const connectionId = "runtime-auto-inject-test";
+  attachConnectedProfile(on, {
+    async execute(source) {
+      try { return { status: 0, value: await vm.runInContext(source, context) }; }
+      catch (error) { return { status: 1, error }; }
+    },
+  }, { connectionId, kind: "interactive", language: "javascript" });
+  try {
+    const first = await runHostEdit(`return await host.run({ on: "${on}" }, "({ helperLoads: globalThis.helperLoads || 0 })");`);
+    assert.deepEqual(first.value.value, { helperLoads: 1 });
+    const second = await runHostEdit(`return await host.run({ on: "${on}" }, "({ helperLoads: globalThis.helperLoads || 0 })");`, { id: first.id });
+    assert.deepEqual(second.value.value, { helperLoads: 1 });
+    const state = JSON.parse(fs.readFileSync(new URL("state.json", helperDir), "utf8"));
+    assert.deepEqual(state, { loads: 1 });
+  } finally {
+    detachConnectedProfile(on, connectionId);
+    fs.rmSync(helperDir, { recursive: true, force: true });
+  }
+});
+
+test("auto-inject failure blocks the user command and gives the agent a repair trail", async () => {
+  const on = "runtimebrokenhelper-js";
+  const helperDir = new URL("../.cache/profile/runtimebrokenhelper/", import.meta.url);
+  fs.rmSync(helperDir, { recursive: true, force: true });
+  fs.mkdirSync(helperDir, { recursive: true });
+  fs.writeFileSync(new URL("helper.js", helperDir), `async () => { throw new Error("locator drifted"); }`, "utf8");
+  fs.writeFileSync(new URL("state.json", helperDir), JSON.stringify({ bindings: { oldService: { moduleId: "608830", confidence: 0.81 } } }), "utf8");
+  const realm = { globalThis: null, userCommandRan: false };
+  realm.globalThis = realm;
+  const context = vm.createContext(realm);
+  const connectionId = "runtime-broken-helper-test";
+  attachConnectedProfile(on, {
+    async execute(source) {
+      try { return { status: 0, value: await vm.runInContext(source, context) }; }
+      catch (error) { return { status: 1, error }; }
+    },
+  }, { connectionId, kind: "interactive", language: "javascript" });
+  try {
+    const result = await runHostEdit(`return await host.run({ on: "${on}" }, "globalThis.userCommandRan = true");`);
+    assert.equal(result.value.error.code, "ERR_PROFILE_HELPER_AUTO_INJECT");
+    assert.match(result.value.error.message, /previous helper implementation/i);
+    assert.match(result.value.error.message, /608830/);
+    assert.match(result.value.hint, /preserve working locator knowledge/i);
+    assert.equal(realm.userCommandRan, false);
+
+    const repair = await runHostEdit(`
+const source = "async ({ cache }) => { globalThis.helperRepaired = true; return { cache: { repaired: true }, value: { repaired: true } }; }";
+return await host.profiles.inject("${on}", { source });
+`, { id: result.id });
+    assert.deepEqual(repair.value.value, { repaired: true });
+    const retried = await runHostEdit(`return await host.run({ on: "${on}" }, "globalThis.userCommandRan = true; ({ repaired: globalThis.helperRepaired, ran: globalThis.userCommandRan })");`, { id: result.id });
+    assert.deepEqual(retried.value.value, { repaired: true, ran: true });
+  } finally {
+    detachConnectedProfile(on, connectionId);
+    fs.rmSync(helperDir, { recursive: true, force: true });
+  }
+});
+
 test("flow-local profiles route run, console, and bang through a registered execution adapter", async (t) => {
   if (process.platform !== "win32") {
     t.skip("dynamic PowerShell fixture uses pwsh.exe");
@@ -1658,3 +1788,70 @@ test("host.observe.audio rejects non-audio bytes", async () => {
   );
 });
 
+test("host.task exposes persistent pull work with flow-bound claim and completion report", async () => {
+  const producer = "task-producer";
+  const worker = "task-worker";
+  const submitted = await runHostEdit(
+    `return await host.task.submit({tag:"impl", requirement:"Implement the requested change"});`,
+    { id: producer },
+  );
+  assert.equal(submitted.value.tag, "impl");
+  assert.equal(submitted.value.requirement, "Implement the requested change");
+
+  const before = await runHostEdit(`return await host.task.peek();`, { id: worker });
+  assert.equal(before.value.queued.length, 1);
+  assert.equal(before.value.queued[0].id, submitted.value.id);
+  assert.equal(before.value.queued[0].tag, "impl");
+  assert.equal(before.value.queued[0].requirementPreview, "Implement the requested change");
+  assert.equal("requirement" in before.value.queued[0], false);
+
+  const filtered = await runHostEdit(`return await host.task.peek({tag:"impl"});`, { id: worker });
+  assert.equal(filtered.value.queued.length, 1);
+
+  const emptyFiltered = await runHostEdit(`return await host.task.peek({tag:"other"});`, { id: worker });
+  assert.equal(emptyFiltered.value.queued.length, 0);
+
+  const picked = await runHostEdit(
+    `return await host.task.pick(${JSON.stringify(submitted.value.id)});`,
+    { id: worker },
+  );
+  assert.equal(picked.value.flowId, worker);
+  assert.equal(picked.value.requirement, "Implement the requested change");
+
+  const active = await runHostEdit(`return await host.task.peek();`, { id: producer });
+  assert.equal(active.value.active.length, 1);
+  assert.equal(active.value.active[0].flowId, worker);
+  assert.ok(active.value.active[0].lastApplyAt);
+
+  await runHostEdit(
+    `return await host.task.message(${JSON.stringify(submitted.value.id)}, "work is ready");`,
+    { id: worker },
+  );
+  const completed = await runHostEdit(
+    `return await host.task.complete(${JSON.stringify(submitted.value.id)}, "Implemented and verified.");`,
+    { id: worker },
+  );
+  assert.equal(completed.value.report, "Implemented and verified.");
+
+  const after = await runHostEdit(`return await host.task.peek();`, { id: producer });
+  assert.equal(after.value.completed.length, 1);
+  assert.equal(after.value.completed[0].messageCount, 1);
+  assert.equal(after.value.completed[0].reportPreview, "Implemented and verified.");
+  assert.equal("report" in after.value.completed[0], false);
+
+  const detail = await runHostEdit(
+    `return await host.task.get(${JSON.stringify(submitted.value.id)});`,
+    { id: producer },
+  );
+  assert.equal(detail.value.producerFlowId, producer);
+  assert.equal(detail.value.report, "Implemented and verified.");
+  assert.equal(detail.value.messages[0].from, "worker");
+
+  const audit = await runHostEdit(
+    `return await host.task.get(${JSON.stringify(submitted.value.id)});`,
+    { id: "task-auditor" },
+  );
+  assert.equal(audit.value.producerFlowId, producer);
+  assert.equal(audit.value.requirement, "Implement the requested change");
+  assert.equal(audit.value.report, "Implemented and verified.");
+});
