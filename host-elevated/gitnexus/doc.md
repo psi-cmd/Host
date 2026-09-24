@@ -17,6 +17,8 @@ Keep the bound repository facade on a stable top-level `host.ns` key across appl
 
 Await operations that actually perform I/O or computation (`repo.query/context/impact/trace/cypher/status/analyze/...`). Independent operations may be started together and collected with `Promise.all`; the synchronous `repo(path)` construction does not introduce a serialization point.
 
+`repo.query(search, opts?)` is evidence-bearing by default: after semantic ranking, Host reads bounded source projections for the top located definitions and attaches them as `definitions[i].content`, with a compact `contentProjection` budget summary. This is intended to make one natural-language query sufficient for ordinary structural understanding instead of forcing an immediate sequence of manual file reads. Pass `{content:false}` when only locator metadata is wanted, or `{content:true}` / `{content:'full'}` for GitNexus upstream's unbounded/full-content response. The bounded default accepts optional `contentDefinitions`, `contentChars`, `contentCharsPerDefinition`, `contentContextLines`, and `contentLinesPerDefinition` overrides.
+
 The main query surface is:
 
 - `repo.query(search, opts?)` — semantic/code-concept search when the location or execution flow is not already known.

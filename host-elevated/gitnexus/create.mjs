@@ -374,6 +374,76 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
     }
     return result;
   };
+  const queryContentProjection = async (result, o = {}) => {
+    if (!result || typeof result !== "object" || !Array.isArray(result.definitions) || result.definitions.length === 0) {
+      return result;
+    }
+    const maxDefinitions = Math.max(1, Math.min(20, Number.isInteger(Number(o.contentDefinitions)) ? Number(o.contentDefinitions) : 8));
+    const maxChars = Math.max(1000, Math.min(50000, Number.isFinite(Number(o.contentChars)) ? Number(o.contentChars) : 12000));
+    const perDefinitionChars = Math.max(500, Math.min(10000, Number.isFinite(Number(o.contentCharsPerDefinition)) ? Number(o.contentCharsPerDefinition) : 3000));
+    const contextLines = Math.max(0, Math.min(20, Number.isInteger(Number(o.contentContextLines)) ? Number(o.contentContextLines) : 3));
+    const maxLines = Math.max(10, Math.min(500, Number.isInteger(Number(o.contentLinesPerDefinition)) ? Number(o.contentLinesPerDefinition) : 120));
+    const rt = await runtimeFor(o);
+    const root = String(rt.cwd || "").replace(/[\\/]+$/, "");
+    const sourcePath = (filePath) => {
+      const file = String(filePath || "").trim();
+      if (!file) return null;
+      if (isWindowsPath(file) || isMntWindowsPath(file) || file.startsWith("/")) return file;
+      return root + "/" + file.replace(/^[.][\\/]/, "").replace(/^[\\/]+/, "");
+    };
+    const candidates = result.definitions
+      .map((definition, index) => ({ definition, index }))
+      .filter(({ definition }) => definition && typeof definition === "object" && definition.filePath && Number.isInteger(Number(definition.startLine)))
+      .slice(0, maxDefinitions);
+    const reads = await Promise.all(candidates.map(async ({ definition, index }) => {
+      const start = Math.max(1, Number(definition.startLine) - contextLines);
+      const declaredEnd = Number.isInteger(Number(definition.endLine)) ? Number(definition.endLine) : Number(definition.startLine);
+      const end = Math.max(start, Math.min(declaredEnd + contextLines, start + maxLines - 1));
+      const file = sourcePath(definition.filePath);
+      if (!file) return { index, skipped: "missing-file" };
+      try {
+        const part = await host.read({ on: rt.on }, file, { startLine: start, endLine: end });
+        return { index, startLine: start, endLine: end, text: part.text };
+      } catch (error) {
+        return { index, startLine: start, endLine: end, error: error instanceof Error ? error.message : String(error) };
+      }
+    }));
+    let remaining = maxChars;
+    let attached = 0;
+    let truncated = candidates.length < result.definitions.filter(d => d?.filePath && Number.isInteger(Number(d.startLine))).length;
+    const definitions = result.definitions.map((definition) => ({ ...definition }));
+    for (const read of reads) {
+      if (!read || typeof read.text !== "string" || remaining <= 0) {
+        if (read?.text) truncated = true;
+        continue;
+      }
+      const allowance = Math.min(perDefinitionChars, remaining);
+      const full = read.text;
+      const content = full.length <= allowance ? full : full.slice(0, allowance);
+      if (content.length === 0) continue;
+      definitions[read.index] = {
+        ...definitions[read.index],
+        content,
+        contentStartLine: read.startLine,
+        contentEndLine: read.endLine,
+        ...(full.length > content.length ? { contentTruncated: true } : {}),
+      };
+      attached += 1;
+      remaining -= content.length;
+      if (full.length > content.length) truncated = true;
+    }
+    return {
+      ...result,
+      definitions,
+      contentProjection: {
+        mode: "bounded-source",
+        definitions: attached,
+        chars: maxChars - remaining,
+        maxChars,
+        truncated,
+      },
+    };
+  };
   const runShell = async (line) => {
     const r = await host.run({ on: WSL, cwd: DEFAULT_WSL_CWD, timeoutMs: 20000, maxOutputChars: 100000 }, line);
     const out = (r.stdout || "").trim(); const err = (r.stderr || "").trim();
@@ -748,15 +818,20 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
         },
       };
     },
-    query: (search, o = {}) => graphCall("query", {
-      search_query: String(search),
-      task_context: o.context,
-      goal: o.goal,
-      limit: numericOption(o.limit),
-      include_content: !!o.content,
-      repo: o.repo || o.cwd,
-      branch: o.branch,
-    }, o),
+    query: async (search, o = {}) => {
+      const upstreamFullContent = o.content === true || o.content === "full";
+      const result = await graphCall("query", {
+        search_query: String(search),
+        task_context: o.context,
+        goal: o.goal,
+        limit: numericOption(o.limit),
+        include_content: upstreamFullContent,
+        repo: o.repo || o.cwd,
+        branch: o.branch,
+      }, o);
+      if (upstreamFullContent || o.content === false) return result;
+      return queryContentProjection(result, o);
+    },
     context: async (name, o = {}) => capContext(await graphCall("context", {
       name: name !== undefined && name !== null && name !== "" ? String(name) : undefined,
       uid: o.uid,

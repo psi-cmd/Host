@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import createGitNexus from './create.mjs';
 
-function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, codingStatus = status, statusError = null, codingStatusError = null, metadataPresent = true, metadata = { pdg: true, stats: { embeddings: 1 } }, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true, repoRoot = null } = {}) {
+function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, codingStatus = status, statusError = null, codingStatusError = null, metadataPresent = true, metadata = { pdg: true, stats: { embeddings: 1 } }, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true, repoRoot = null, queryResult = { definitions: [] }, sourceFiles = {} } = {}) {
   const calls = [];
   const backendCalls = [];
-  const files = new Map();
+  const files = new Map(Object.entries(sourceFiles));
   const backendFactory = async ({ on, cwd, packageRoot }) => ({
     async call(method, params) {
       backendCalls.push({ on, cwd, packageRoot, method, params });
-      if (method === 'query') return { definitions: [] };
+      if (method === 'query') return structuredClone(queryResult);
       if (method === 'context') return { symbol: { name: params.name }, incoming: {}, outgoing: {}, processes: [] };
       if (method === 'impact') return { target: { name: params.target }, impactedCount: 0, direction: params.direction };
       if (method === 'trace') return { status: 'no_path', hops: [] };
@@ -21,8 +21,17 @@ function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, codingS
   });
   const host = {
     ns: {},
-    async read(_profile, filePath) {
-      if (files.has(filePath)) return { text: files.get(filePath) };
+    async read(_profile, filePath, opts = {}) {
+      if (files.has(filePath)) {
+        const text = files.get(filePath);
+        if (opts.startLine !== undefined || opts.endLine !== undefined) {
+          const lines = text.split(/(?<=\n)/);
+          const start = Math.max(1, opts.startLine || 1);
+          const end = Math.min(lines.length, opts.endLine || lines.length);
+          return { text: lines.slice(start - 1, end).join('') };
+        }
+        return { text };
+      }
       if (metadataPresent && filePath.endsWith('/.gitnexus/gitnexus.json')) return { text: JSON.stringify(metadata) };
       throw new Error(`missing ${filePath}`);
     },
@@ -115,6 +124,41 @@ test('repo-bound graph calls reject repo/cwd overrides', async () => {
   const repo = g.repo('C:/repo/atlas');
   assert.throws(() => repo.query('runD2', { repo: 'other' }), /does not allow repo\/cwd overrides/);
   assert.throws(() => repo.context('runD2', { cwd: 'C:/repo/other' }), /does not allow repo\/cwd overrides/);
+});
+
+test('query attaches bounded source content by default and preserves locator/full-content escape hatches', async () => {
+  const queryResult = {
+    definitions: [
+      { id: 'a', name: 'alpha', filePath: 'src/a.js', startLine: 3, endLine: 5 },
+      { id: 'b', name: 'beta', filePath: 'src/a.js', startLine: 8, endLine: 9 },
+      { id: 'file', name: 'a.js', filePath: 'src/a.js' },
+    ],
+    processes: [],
+  };
+  const source = Array.from({ length: 20 }, (_, i) => `L${i + 1}\n`).join('');
+  const { host, backendCalls } = mockHost({
+    repoRoot: 'C:/repo/atlas',
+    queryResult,
+    sourceFiles: { 'C:/repo/atlas/src/a.js': source },
+  });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
+  const repo = g.repo('C:/repo/atlas');
+
+  const bounded = await repo.query('alpha beta');
+  assert.match(bounded.definitions[0].content, /L3/);
+  assert.match(bounded.definitions[1].content, /L8/);
+  assert.equal(bounded.definitions[2].content, undefined);
+  assert.equal(bounded.contentProjection.mode, 'bounded-source');
+  assert.equal(bounded.contentProjection.definitions, 2);
+  assert.equal(backendCalls.at(-1).params.include_content, false);
+
+  const locator = await repo.query('alpha beta', { content: false });
+  assert.equal(locator.definitions[0].content, undefined);
+  assert.equal(locator.contentProjection, undefined);
+  assert.equal(backendCalls.at(-1).params.include_content, false);
+
+  await repo.query('alpha beta', { content: true });
+  assert.equal(backendCalls.at(-1).params.include_content, true);
 });
 
 test('legacy await on repo(path) is harmless and does not make repository construction asynchronous', async () => {
