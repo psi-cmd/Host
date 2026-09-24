@@ -213,7 +213,13 @@ export function transformBangCells(input) {
     }
     let eofIndex = index + 1;
     while (eofIndex < lines.length && lines[eofIndex].text !== "! <EOF>") eofIndex += 1;
-    if (eofIndex >= lines.length) throw new BangSyntaxError("missing ! <EOF>", headerLine.number, currentBangIndex);
+    if (eofIndex >= lines.length) {
+      throw new BangSyntaxError(
+        "missing ! <EOF>; if this was an intended complete long payload, retry the same full cell once before splitting it—an incomplete generation can look exactly like a missing terminator",
+        headerLine.number,
+        currentBangIndex,
+      );
+    }
 
     const payloadStart = headerLine.end;
     const payloadEnd = lines[eofIndex].start;

@@ -141,6 +141,13 @@ test("bang syntax failures report the header line", () => {
   }
 });
 
+test("missing EOF encourages one full-payload retry before chunking", () => {
+  assert.throws(
+    () => transformBangCells("! windows-bash write a.txt\nlarge payload that ended early"),
+    /retry the same full cell once before splitting it/,
+  );
+});
+
 test("bang syntax failures and parsed cells keep stable bang ordinals", () => {
   const parsed = transformBangCells(
     "! windows-bash run a\necho one\n! <EOF>\n! windows-bash write a.txt\nbody\n! <EOF>",
