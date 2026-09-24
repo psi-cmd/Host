@@ -6,7 +6,6 @@ import { resolveHostEnvironment, wslEnvironmentOn } from "./environments.mjs";
 import { applyChunksToText, parsePatch } from "./v4a.mjs";
 
 export const DEFAULT_FILE_WSL_USER = process.env.MCP_WSL_USER || (process.platform === "win32" ? "psi-cmd" : process.env.USER || "psi-cmd");
-export const MAX_READ_CHARS = 200_000;
 export const MAX_FILE_CHARS = 8_000_000;
 
 const WIN_DRIVE_RE = /^(?:\/\/\?\/|\\\\\?\\)?[A-Za-z]:[\\/]/;
@@ -481,9 +480,6 @@ function sliceReadText(text, opts = {}) {
     const offset = opts.offset == null ? 0 : Number(opts.offset);
     const length = opts.length == null ? undefined : Number(opts.length);
     slice = sliceUtf8Bytes(text, offset, length);
-  }
-  if (slice.length > MAX_READ_CHARS) {
-    throw fileError(`read result exceeds ${MAX_READ_CHARS} characters; pass a smaller startLine/endLine or offset/length`);
   }
   return slice;
 }

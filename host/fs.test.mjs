@@ -416,7 +416,7 @@ return 1;
   });
 });
 
-test("host.read supports a line range on a file larger than the default cap", async () => {
+test("host.read supports line-range projection", async () => {
   await withTempDir(async (dir) => {
     const lines = Array.from({ length: 20 }, (_, i) => `L${i + 1}`);
     await fs.writeFile(path.join(dir, "big.txt"), `${lines.join("\n")}\n`, "utf8");
@@ -426,6 +426,19 @@ const part = await host.read("big.txt", { startLine: 2, endLine: 3 });
 return { text: part.text, bytes: part.bytes };
 `);
     assert.equal(result.value.text, "L2\nL3\n");
+  });
+});
+
+test("host.read may load more than 200k characters for internal computation", async () => {
+  await withTempDir(async (dir) => {
+    const text = `${"x".repeat(260_000)}TAIL`;
+    await fs.writeFile(path.join(dir, "large.txt"), text, "utf8");
+    const result = await runHostEdit(`
+host.workspace.set(${JSON.stringify(dir)});
+const full = await host.read("large.txt");
+return { chars: full.text.length, bytes: full.bytes, tail: full.text.slice(-4) };
+`);
+    assert.deepEqual(result.value, { chars: text.length, bytes: text.length, tail: "TAIL" });
   });
 });
 
