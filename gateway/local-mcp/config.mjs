@@ -443,12 +443,30 @@ export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json" } = {}) {
       id,
       title: entry.title != null ? String(entry.title) : id,
       scope,
+      shareUpstreamWith: entry.shareUpstreamWith == null
+        ? ""
+        : assertNonEmptyString(entry.shareUpstreamWith, `${sourceLabel}.shareUpstreamWith`),
       ensure,
       README_FIRST: readmeFirstPath,
       upstream: parsedUpstream,
       upstreamAuth,
       export: exportConfig,
     });
+  }
+
+  for (const source of sources) {
+    if (!source.shareUpstreamWith) continue;
+    const owner = sources.find((candidate) => candidate.scope === source.shareUpstreamWith);
+    if (!owner || owner === source || owner.shareUpstreamWith) {
+      throw new Error(`${filePath}: ${source.scope}.shareUpstreamWith must name another owning mount scope.`);
+    }
+    if (source.ensure?.restart) {
+      throw new Error(`${filePath}: ${source.scope} shares an upstream; configure ensure.restart on ${owner.scope} only.`);
+    }
+    if (JSON.stringify(source.upstream) !== JSON.stringify(owner.upstream) ||
+        JSON.stringify(source.upstreamAuth) !== JSON.stringify(owner.upstreamAuth)) {
+      throw new Error(`${filePath}: ${source.scope} must use the same upstream and authentication as ${owner.scope}.`);
+    }
   }
 
   return { sources, httpForwards, filePath };

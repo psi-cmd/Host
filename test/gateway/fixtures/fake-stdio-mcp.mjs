@@ -19,6 +19,22 @@ server.registerTool(
     content: [{ type: "text", text: `stdio:${text}` }],
   }),
 );
+if (process.env.FAKE_STDIO_SHARED_STATE === "true") {
+  let remembered = "";
+  server.registerTool(
+    "remember_stdio",
+    { description: "Remember a string in this process", inputSchema: { text: z.string() } },
+    async ({ text }) => {
+      remembered = text;
+      return { content: [{ type: "text", text: `stored:${process.pid}` }] };
+    },
+  );
+  server.registerTool(
+    "recall_stdio",
+    { description: "Recall the string from this process", inputSchema: {} },
+    async () => ({ content: [{ type: "text", text: `${remembered}:${process.pid}` }] }),
+  );
+}
 if (process.env.FAKE_STDIO_ENABLE_CRASH === "true") {
   server.registerTool(
     "crash_stdio",

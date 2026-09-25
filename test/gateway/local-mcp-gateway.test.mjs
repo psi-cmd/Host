@@ -338,6 +338,18 @@ test("gateway lists, filters, overrides, and calls upstream tools", async () => 
       registeredToolNames: new Set(),
       requireToolScope: () => {},
     });
+    assert.equal(mcp._registeredTools.echo_text._meta.securitySchemes, undefined);
+
+    const authenticatedMcp = new McpServer({ name: "north-auth", version: "0.0.1" });
+    await registerGatewayTools(authenticatedMcp, {
+      exposedScopes: ["local.fake"],
+      enabledAuth: true,
+      registeredToolNames: new Set(),
+      requireToolScope: () => {},
+    });
+    assert.deepEqual(authenticatedMcp._registeredTools.echo_text._meta.securitySchemes, [
+      { type: "oauth2", scopes: ["local.fake"] },
+    ]);
 
     // Direct client against in-process northbound is heavy; instead ensure conflict detection.
     await assert.rejects(
@@ -518,6 +530,46 @@ test("gateway lists and calls a stdio upstream", async () => {
     await closeAllGatewaySessions();
     setLocalMcpSources([]);
     registerMountScopes([]);
+  }
+});
+
+test("a media-style scope shares its owner's process but exposes only its own tools", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-shared-"));
+  const starts = path.join(dir, "starts.txt");
+  const upstream = {
+    command: process.execPath,
+    args: [fixture],
+    env: { FAKE_STDIO_SHARED_STATE: "true", FAKE_STDIO_START_FILE: starts },
+  };
+  const { sources } = parseLocalMcpConfig({ sources: [
+    {
+      id: "owner", scope: "local.owner", upstream,
+      export: { allowTools: ["remember_stdio"] },
+    },
+    {
+      id: "media", scope: "local.media", shareUpstreamWith: "local.owner", upstream,
+      export: { allowTools: ["recall_stdio"] },
+    },
+  ] });
+  registerMountScopes(sources.map((source) => source.scope));
+  setLocalMcpSources(sources);
+  try {
+    const mediaTools = await listGatewayToolsForScope("local.media", { forceRefresh: true });
+    assert.deepEqual(mediaTools.map((tool) => tool.name), ["recall_stdio"]);
+    await callGatewayTool("local.owner", "remember_stdio", { text: "same-process" });
+    const result = await callGatewayTool("local.media", "recall_stdio", {});
+    assert.match(result.content[0].text, /^same-process:\d+$/);
+    assert.equal(fs.readFileSync(starts, "utf8").trim().split(/\r?\n/).length, 1);
+    await assert.rejects(
+      () => callGatewayTool("local.media", "remember_stdio", { text: "forbidden" }),
+      /not exported/,
+    );
+  } finally {
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

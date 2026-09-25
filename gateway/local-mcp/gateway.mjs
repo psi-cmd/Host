@@ -62,11 +62,21 @@ const writeToolScopeIndex = new Map();
 
 let configuredSources = [];
 
+function owningSource(source) {
+  if (!source?.shareUpstreamWith) return source;
+  const owner = getSourceByScope(source.shareUpstreamWith);
+  if (!owner || owner.shareUpstreamWith) {
+    throw new Error(`Invalid shared upstream owner for ${source.scope}: ${source.shareUpstreamWith}`);
+  }
+  return owner;
+}
+
 function rebuildToolScopeIndex() {
   toolScopeIndex.clear();
   writeToolScopeIndex.clear();
-  for (const session of sessionsByScope.values()) {
-    const source = session.source;
+  for (const source of configuredSources) {
+    const session = sessionsByScope.get(owningSource(source).scope);
+    if (!session) continue;
     for (const tool of session.tools) {
       const north = northboundToolName(source, tool.name);
       if (toolExposedOnMcp(source.export, tool.name)) {
@@ -128,7 +138,7 @@ export function setLocalMcpSources(sources = []) {
     session.source = next;
   }
   for (const source of configuredSources) {
-    if (source.ensure?.restart && !sessionsByScope.has(source.scope)) {
+    if (!source.shareUpstreamWith && source.ensure?.restart && !sessionsByScope.has(source.scope)) {
       scheduleEnsuredRestart(source, { delayMs: 0 });
     }
   }
@@ -462,6 +472,7 @@ function createUpstreamTransport(source) {
 }
 
 async function ensureSession(source) {
+  source = owningSource(source);
   const existing = sessionsByScope.get(source.scope);
   if (existing?.client && !existing.closed) {
     if (existing.connectPromise) await existing.connectPromise;
@@ -931,7 +942,6 @@ export async function registerGatewayTools(server, {
   registeredToolNames = new Set(),
   requireToolScope: requireScope = () => {},
 } = {}) {
-  void enabledAuth;
   const exposed = [...exposedScopes];
   const mountScopes = exposed.filter((scope) => getSourceByScope(scope));
   if (mountScopes.length === 0) return { instructions: "" };
@@ -973,7 +983,7 @@ export async function registerGatewayTools(server, {
         ...(tool.annotations ? { annotations: tool.annotations } : {}),
         _meta: {
           ...(tool._meta && typeof tool._meta === "object" ? tool._meta : {}),
-          ...toolMetaForScopes([scope]),
+          ...(enabledAuth ? toolMetaForScopes([scope]) : {}),
           localMcp: {
             id: source.id,
             scope,
