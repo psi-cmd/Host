@@ -92,12 +92,16 @@ test("mcpContentFromHostEdit emits text then observed media like Figma", () => {
   const result = {
     id: "h00",
     value: { image: { observe: "image", mimeType: "image/png", bytes: PNG_1X1.length } },
+    unboundResults: [{ ref: "bang[1]@L1 run windows-bash", status: 7, stdout: "out", stderr: "err" }],
     observe: [{ observe: "image", mimeType: "image/png", bytes: PNG_1X1.length }],
   };
   const mcp = mcpContentFromHostEdit(result, [{ observe: "image", mimeType: "image/png", bytes: PNG_1X1 }]);
   assert.equal(mcp.content[0].type, "text");
   const payload = JSON.parse(mcp.content[0].text);
   assert.equal(payload.id, "h00");
+  assert.equal(payload.unboundResults[0].status, 7);
+  assert.equal(payload.unboundResults[0].stdout, "out");
+  assert.equal(payload.unboundResults[0].stderr, "err");
   assert.equal(payload.observe[0].bytes, PNG_1X1.length);
   assert.doesNotMatch(mcp.content[0].text, /iVBORw0KGgo/);
   assert.equal(mcp.content[1].type, "image");

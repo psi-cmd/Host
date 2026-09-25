@@ -1295,16 +1295,46 @@ test("bang run executes exact multiline Bash and PowerShell payloads and binds r
   }
 });
 
-test("bang run without a target executes and discards the run record", async (t) => {
+test("bang run without a target returns a bounded implicit run record", async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
   }
   try {
     const result = await runHostEdit(
-      "! windows-bash run\nprintf 'discarded-ok\\n'\n! <EOF>\nreturn 'after-run';",
+      "! windows-bash run\nprintf 'implicit-out\\n'; printf 'implicit-err\\n' >&2\n! <EOF>\nreturn 'after-run';",
     );
     assert.equal(result.value, "after-run");
+    assert.equal(result.unboundResults.length, 1);
+    assert.match(result.unboundResults[0].ref, /bang\[1\]@L1 run windows-bash/);
+    assert.equal(result.unboundResults[0].status, 0);
+    assert.match(result.unboundResults[0].stdout, /implicit-out/);
+    assert.match(result.unboundResults[0].stderr, /implicit-err/);
+    assert.equal(result.unboundResults[0].stdoutTruncated, false);
+    assert.equal(result.unboundResults[0].stderrTruncated, false);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("unbound bang output is middle-clipped to one fixed apply budget", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows profiles are available only on Windows");
+    return;
+  }
+  try {
+    const result = await runHostEdit(
+      "! windows-bash run\nprintf 'HEAD-'; printf '%015000d' 0; printf '%s\\n' '-TAIL'\n! <EOF>\nreturn true;",
+    );
+    const implicit = result.unboundResults[0];
+    assert.equal(implicit.status, 0);
+    assert.equal(implicit.stdout.length <= 12_000, true);
+    assert.match(implicit.stdout, /^HEAD-/);
+    assert.match(implicit.stdout, /<middle omitted>/);
+    assert.match(implicit.stdout, /-TAIL\r?\n?$/);
+    assert.equal(implicit.stdoutChars > implicit.stdout.length, true);
+    assert.equal(implicit.stdoutTruncated, true);
+    assert.equal(implicit.stdoutOmittedChars > 0, true);
   } finally {
     await closeAllHostSessions("test done");
   }
@@ -1333,6 +1363,9 @@ test("bang console creates, reuses, and persists only host.ns targets across app
     assert.match(first.value.output, /second/);
     assert.equal(first.value.firstRun.status, 0);
     assert.match(first.value.firstRun.stdout, /first/);
+    assert.equal(first.unboundResults.length, 1);
+    assert.match(first.unboundResults[0].ref, /bang\[2\].*console/);
+    assert.match(first.unboundResults[0].stdout, /second/);
 
     const second = await runHostEdit(
       [

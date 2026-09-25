@@ -99,6 +99,8 @@ if (!(flowApplyActivity instanceof Map)) {
 let nextPeerMessageSequence = 1;
 const consoleHandles = new WeakSet();
 const RAW_BANG_RUN = Symbol("host.raw-bang-run");
+const UNBOUND_BANG_TEXT_BUDGET_CHARS = 12_000;
+const UNBOUND_BANG_MIDDLE_MARKER = "\n... <middle omitted> ...\n";
 
 const ADMIN_PWSH_BANG_HINT = [
   "windows-pwsh-admin command execution is raw-bang-console-only to avoid JavaScript string/template escaping before privileged execution.",
@@ -2666,7 +2668,79 @@ function createDeadlineControl(deadlineMs, sessionId) {
   };
 }
 
-function createBangDispatcher(host, cells, sessionId, trace) {
+function clipMiddleText(value, maxChars) {
+  const text = String(value ?? "");
+  const budget = Math.max(0, Math.floor(Number(maxChars) || 0));
+  if (text.length <= budget) return { text, truncated: false, omittedChars: 0 };
+  if (budget === 0) return { text: "", truncated: text.length > 0, omittedChars: text.length };
+  if (budget <= UNBOUND_BANG_MIDDLE_MARKER.length + 2) {
+    const head = Math.ceil(budget / 2);
+    const tail = Math.floor(budget / 2);
+    return {
+      text: text.slice(0, head) + (tail ? text.slice(-tail) : ""),
+      truncated: true,
+      omittedChars: text.length - budget,
+    };
+  }
+  const visible = budget - UNBOUND_BANG_MIDDLE_MARKER.length;
+  const head = Math.ceil(visible / 2);
+  const tail = Math.floor(visible / 2);
+  return {
+    text: text.slice(0, head) + UNBOUND_BANG_MIDDLE_MARKER + text.slice(-tail),
+    truncated: true,
+    omittedChars: text.length - visible,
+  };
+}
+
+function projectUnboundBangResults(entries, maxTextChars = UNBOUND_BANG_TEXT_BUDGET_CHARS) {
+  const rows = Array.isArray(entries) ? entries : [];
+  let remaining = Math.max(0, Math.floor(Number(maxTextChars) || 0));
+  let streamsLeft = rows.reduce((count, entry) => {
+    const result = entry?.result || {};
+    return count + (String(result.stdout ?? "").length ? 1 : 0) + (String(result.stderr ?? "").length ? 1 : 0);
+  }, 0);
+
+  const projectStream = (value, inheritedTruncated) => {
+    const text = String(value ?? "");
+    if (!text.length) {
+      return { text: "", chars: 0, truncated: Boolean(inheritedTruncated), omittedChars: 0 };
+    }
+    const budget = streamsLeft > 0 ? Math.floor(remaining / streamsLeft) : 0;
+    const clipped = clipMiddleText(text, budget);
+    remaining = Math.max(0, remaining - clipped.text.length);
+    streamsLeft = Math.max(0, streamsLeft - 1);
+    return {
+      text: clipped.text,
+      chars: text.length,
+      truncated: Boolean(inheritedTruncated || clipped.truncated),
+      omittedChars: clipped.omittedChars,
+    };
+  };
+
+  return rows.map((entry) => {
+    const cell = entry?.cell || {};
+    const result = entry?.result || {};
+    const stdout = projectStream(result.stdout, result.stdoutTruncated);
+    const stderr = projectStream(result.stderr, result.stderrTruncated);
+    return {
+      ref: bangTraceLabel(cell),
+      status: result.status ?? null,
+      stdout: stdout.text,
+      stderr: stderr.text,
+      error: result.error ?? null,
+      ...(result.durationMs != null ? { durationMs: result.durationMs } : {}),
+      ...(result.profile || result.on || cell.profile ? { profile: result.profile || result.on || cell.profile } : {}),
+      stdoutChars: stdout.chars,
+      stderrChars: stderr.chars,
+      stdoutTruncated: stdout.truncated,
+      stderrTruncated: stderr.truncated,
+      ...(stdout.omittedChars ? { stdoutOmittedChars: stdout.omittedChars } : {}),
+      ...(stderr.omittedChars ? { stderrOmittedChars: stderr.omittedChars } : {}),
+    };
+  });
+}
+
+function createBangDispatcher(host, cells, sessionId, trace, unboundResults = []) {
   const requireCell = (index, operation) => {
     const cell = cells[index];
     if (!cell || cell.operation !== operation) {
@@ -2689,9 +2763,11 @@ function createBangDispatcher(host, cells, sessionId, trace) {
   const traced = (cell, suffix, args, invoke) =>
     trace.call(`${bangTraceLabel(cell)}${suffix ? ` ${suffix}` : ""}`, args, invoke);
   return Object.freeze({
-    run(index) {
+    async run(index) {
       const cell = requireCell(index, "run");
-      return traced(cell, "", bangTraceArgs(cell), () => host.run({ on: cell.profile }, cell.payload, RAW_BANG_RUN));
+      const result = await traced(cell, "", bangTraceArgs(cell), () => host.run({ on: cell.profile }, cell.payload, RAW_BANG_RUN));
+      if (!cell.target) unboundResults.push({ cell, result });
+      return result;
     },
     write(index) {
       const cell = requireCell(index, "write");
@@ -2710,9 +2786,9 @@ function createBangDispatcher(host, cells, sessionId, trace) {
         return host.open({ on: cell.profile }, RAW_BANG_RUN);
       });
     },
-    console(index, handle) {
+    async console(index, handle) {
       const cell = requireCell(index, "console");
-      return traced(cell, "[run]", bangTraceArgs(cell), () =>
+      const result = await traced(cell, "[run]", bangTraceArgs(cell), () =>
         {
           if (handle == null) {
             throw new HostEditError(`bang console target ${cell.target} does not exist`, sessionId);
@@ -2720,6 +2796,8 @@ function createBangDispatcher(host, cells, sessionId, trace) {
           return requireConsole(cell, handle).run(cell.payload, { [RAW_BANG_RUN]: true });
         },
       );
+      if (!cell.resultTarget) unboundResults.push({ cell, result });
+      return result;
     },
   });
 }
@@ -2847,9 +2925,10 @@ async function runEphemeralJs(
 
 const observedMedia = new WeakMap();
 
-function wrapEditResult(sessionId, value, logs, observations = [], mail = [], inboxError = "") {
+function wrapEditResult(sessionId, value, logs, observations = [], mail = [], inboxError = "", unboundResults = []) {
   const frozen = freezeResult(value);
   const payload = { id: sessionId, value: frozen };
+  if (unboundResults.length) payload.unboundResults = freezeResult(projectUnboundBangResults(unboundResults));
   if (mail.length) payload.mail = freezeResult(mail);
   if (inboxError) payload.inboxError = inboxError;
   if (logs.length > 0) payload.logs = logs;
@@ -2930,7 +3009,8 @@ export async function runHostEdit(edit, { timeoutMs, id, mediaMode = "inline" } 
   activeFlowApplies.set(sessionId, (activeFlowApplies.get(sessionId) || 0) + 1);
   const rawHost = createHostApi(sessionId, applyGate);
   const host = createTracedHostApi(rawHost, trace);
-  const bangDispatcher = createBangDispatcher(rawHost, bang.cells, sessionId, trace);
+  const unboundResults = [];
+  const bangDispatcher = createBangDispatcher(rawHost, bang.cells, sessionId, trace, unboundResults);
   markFlowApplyStarted(sessionId);
   const consoleProxy = {
     log: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
@@ -2985,5 +3065,5 @@ export async function runHostEdit(edit, { timeoutMs, id, mediaMode = "inline" } 
   dispatchInboxOnMailIfReady(sessionId);
   const inboxError = inboxOnMailAfterApplyErrors.get(sessionId) || "";
   if (inboxError) inboxOnMailAfterApplyErrors.delete(sessionId);
-  return wrapEditResult(sessionId, value, logs, applyGate.observations, mail, inboxError);
+  return wrapEditResult(sessionId, value, logs, applyGate.observations, mail, inboxError, unboundResults);
 }
