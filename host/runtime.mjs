@@ -99,7 +99,8 @@ if (!(flowApplyActivity instanceof Map)) {
 let nextPeerMessageSequence = 1;
 const consoleHandles = new WeakSet();
 const RAW_BANG_RUN = Symbol("host.raw-bang-run");
-const UNBOUND_BANG_TEXT_BUDGET_CHARS = 12_000;
+const UNBOUND_BANG_CELL_TEXT_BUDGET_CHARS = 8_000;
+const UNBOUND_BANG_APPLY_TEXT_BUDGET_CHARS = 16_000;
 const UNBOUND_BANG_MIDDLE_MARKER = "\n... <middle omitted> ...\n";
 
 const ADMIN_PWSH_BANG_HINT = [
@@ -2692,36 +2693,59 @@ function clipMiddleText(value, maxChars) {
   };
 }
 
-function projectUnboundBangResults(entries, maxTextChars = UNBOUND_BANG_TEXT_BUDGET_CHARS) {
+function projectUnboundBangResults(
+  entries,
+  maxApplyTextChars = UNBOUND_BANG_APPLY_TEXT_BUDGET_CHARS,
+  maxCellTextChars = UNBOUND_BANG_CELL_TEXT_BUDGET_CHARS,
+) {
   const rows = Array.isArray(entries) ? entries : [];
-  let remaining = Math.max(0, Math.floor(Number(maxTextChars) || 0));
-  let streamsLeft = rows.reduce((count, entry) => {
-    const result = entry?.result || {};
-    return count + (String(result.stdout ?? "").length ? 1 : 0) + (String(result.stderr ?? "").length ? 1 : 0);
-  }, 0);
+  let remainingApply = Math.max(0, Math.floor(Number(maxApplyTextChars) || 0));
+  const perCellLimit = Math.max(0, Math.floor(Number(maxCellTextChars) || 0));
 
-  const projectStream = (value, inheritedTruncated) => {
-    const text = String(value ?? "");
-    if (!text.length) {
-      return { text: "", chars: 0, truncated: Boolean(inheritedTruncated), omittedChars: 0 };
-    }
-    const budget = streamsLeft > 0 ? Math.floor(remaining / streamsLeft) : 0;
-    const clipped = clipMiddleText(text, budget);
-    remaining = Math.max(0, remaining - clipped.text.length);
-    streamsLeft = Math.max(0, streamsLeft - 1);
-    return {
-      text: clipped.text,
-      chars: text.length,
-      truncated: Boolean(inheritedTruncated || clipped.truncated),
-      omittedChars: clipped.omittedChars,
-    };
-  };
-
-  return rows.map((entry) => {
+  return rows.map((entry, rowIndex) => {
     const cell = entry?.cell || {};
     const result = entry?.result || {};
-    const stdout = projectStream(result.stdout, result.stdoutTruncated);
-    const stderr = projectStream(result.stderr, result.stderrTruncated);
+    const stdoutText = String(result.stdout ?? "");
+    const stderrText = String(result.stderr ?? "");
+    const rowsLeft = rows.length - rowIndex;
+    const fairApplyShare = rowsLeft > 0 ? Math.floor(remainingApply / rowsLeft) : 0;
+    const cellBudget = Math.min(perCellLimit, fairApplyShare);
+
+    let stdoutBudget = 0;
+    let stderrBudget = 0;
+    if (stdoutText.length && !stderrText.length) {
+      stdoutBudget = cellBudget;
+    } else if (!stdoutText.length && stderrText.length) {
+      stderrBudget = cellBudget;
+    } else if (stdoutText.length && stderrText.length) {
+      const half = Math.floor(cellBudget / 2);
+      if (stdoutText.length <= half) {
+        stdoutBudget = stdoutText.length;
+        stderrBudget = Math.max(0, cellBudget - stdoutBudget);
+      } else if (stderrText.length <= half) {
+        stderrBudget = stderrText.length;
+        stdoutBudget = Math.max(0, cellBudget - stderrBudget);
+      } else {
+        stdoutBudget = Math.ceil(cellBudget / 2);
+        stderrBudget = Math.floor(cellBudget / 2);
+      }
+    }
+
+    const stdoutClip = clipMiddleText(stdoutText, stdoutBudget);
+    const stderrClip = clipMiddleText(stderrText, stderrBudget);
+    remainingApply = Math.max(0, remainingApply - stdoutClip.text.length - stderrClip.text.length);
+    const stdout = {
+      text: stdoutClip.text,
+      chars: stdoutText.length,
+      truncated: Boolean(result.stdoutTruncated || stdoutClip.truncated),
+      omittedChars: stdoutClip.omittedChars,
+    };
+    const stderr = {
+      text: stderrClip.text,
+      chars: stderrText.length,
+      truncated: Boolean(result.stderrTruncated || stderrClip.truncated),
+      omittedChars: stderrClip.omittedChars,
+    };
     return {
       ref: bangTraceLabel(cell),
       status: result.status ?? null,

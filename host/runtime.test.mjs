@@ -1317,24 +1317,66 @@ test("bang run without a target returns a bounded implicit run record", async (t
   }
 });
 
-test("unbound bang output is middle-clipped to one fixed apply budget", async (t) => {
+test("one unbound bang cell shares an 8k text budget across stdout and stderr", async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
   }
   try {
     const result = await runHostEdit(
-      "! windows-bash run\nprintf 'HEAD-'; printf '%015000d' 0; printf '%s\\n' '-TAIL'\n! <EOF>\nreturn true;",
+      "! windows-bash run\nprintf 'OUT-HEAD-'; printf '%09000d' 0; printf '%s\\n' '-OUT-TAIL'; printf 'ERR-HEAD-' >&2; printf '%09000d' 0 >&2; printf '%s\\n' '-ERR-TAIL' >&2\n! <EOF>\nreturn true;",
     );
     const implicit = result.unboundResults[0];
     assert.equal(implicit.status, 0);
-    assert.equal(implicit.stdout.length <= 12_000, true);
-    assert.match(implicit.stdout, /^HEAD-/);
+    assert.equal(implicit.stdout.length + implicit.stderr.length <= 8_000, true);
+    assert.match(implicit.stdout, /^OUT-HEAD-/);
     assert.match(implicit.stdout, /<middle omitted>/);
-    assert.match(implicit.stdout, /-TAIL\r?\n?$/);
+    assert.match(implicit.stdout, /-OUT-TAIL\r?\n?$/);
+    assert.match(implicit.stderr, /^ERR-HEAD-/);
+    assert.match(implicit.stderr, /<middle omitted>/);
+    assert.match(implicit.stderr, /-ERR-TAIL\r?\n?$/);
     assert.equal(implicit.stdoutChars > implicit.stdout.length, true);
+    assert.equal(implicit.stderrChars > implicit.stderr.length, true);
     assert.equal(implicit.stdoutTruncated, true);
+    assert.equal(implicit.stderrTruncated, true);
     assert.equal(implicit.stdoutOmittedChars > 0, true);
+    assert.equal(implicit.stderrOmittedChars > 0, true);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("multiple unbound bang cells share a 16k apply text budget", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows profiles are available only on Windows");
+    return;
+  }
+  try {
+    const result = await runHostEdit(
+      [
+        "! windows-bash run",
+        "printf 'A-HEAD-'; printf '%09000d' 0; printf '%s\\n' '-A-TAIL'",
+        "! <EOF>",
+        "! windows-bash run",
+        "printf 'B-HEAD-'; printf '%09000d' 0; printf '%s\\n' '-B-TAIL'",
+        "! <EOF>",
+        "! windows-bash run",
+        "printf 'C-HEAD-'; printf '%09000d' 0; printf '%s\\n' '-C-TAIL'",
+        "! <EOF>",
+        "return true;",
+      ].join("\n"),
+    );
+    assert.equal(result.unboundResults.length, 3);
+    const textChars = result.unboundResults.reduce(
+      (sum, item) => sum + item.stdout.length + item.stderr.length,
+      0,
+    );
+    assert.equal(textChars <= 16_000, true);
+    for (const item of result.unboundResults) {
+      assert.equal(item.stdout.length + item.stderr.length <= 8_000, true);
+      assert.equal(item.stdoutTruncated, true);
+      assert.match(item.stdout, /<middle omitted>/);
+    }
   } finally {
     await closeAllHostSessions("test done");
   }
