@@ -65,7 +65,6 @@ export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectM
   };
   let __hostSocket = null;
   let __hostStopped = false;
-  let __hostChain = Promise.resolve();
   const __hostDecode = (data) => {
     if (typeof data === "string") return data;
     if (data instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(data));
@@ -117,7 +116,7 @@ export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectM
         let message;
         try { message = JSON.parse(line); }
         catch { continue; }
-        __hostChain = __hostChain.then(() => __hostExecute(message));
+        void __hostExecute(message);
       }
     });
     socket.addEventListener("close", () => {

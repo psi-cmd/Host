@@ -18,6 +18,7 @@ function normalizeWebSocketUrl(value) {
 
 const PYTHON_WEBSOCKET_BRIDGE = String.raw`import base64
 import hashlib
+import json
 import os
 import socket
 import ssl
@@ -128,37 +129,147 @@ def recv_payload():
             return payload
         raise RuntimeError("unsupported WebSocket opcode %d" % opcode)
 
-proc = subprocess.Popen(["/bin/sh"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
-send_frame(("HOSTLINK/1 CONNECT %s sh\n" % profile).encode("utf-8"))
+streams = {}
+streams_lock = threading.Lock()
+file_writes = {}
+file_writes_lock = threading.Lock()
 
-def shell_to_websocket():
+def send_json(message):
+    send_frame((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"), 1)
+
+def send_file_result(file_id, status=0, error=None):
+    message = {"type": "file.result", "id": file_id, "status": int(status)}
+    if error:
+        message["error"] = str(error)
+    send_json(message)
+
+def read_file(file_id, file_path):
+    try:
+        with open(file_path, "rb") as handle:
+            while True:
+                chunk = handle.read(65536)
+                if not chunk:
+                    break
+                send_json({"type": "file.data", "id": file_id, "data": base64.b64encode(chunk).decode("ascii")})
+        send_file_result(file_id, 0)
+    except FileNotFoundError:
+        send_file_result(file_id, 44, "file not found")
+    except Exception as error:
+        send_file_result(file_id, 1, error)
+
+def open_file_write(file_id, file_path):
+    try:
+        parent = os.path.dirname(file_path) or "."
+        os.makedirs(parent, exist_ok=True)
+        tmp_path = file_path + ".hostlink." + str(os.getpid()) + "." + file_id
+        handle = open(tmp_path, "wb")
+        with file_writes_lock:
+            previous = file_writes.pop(file_id, None)
+            file_writes[file_id] = (file_path, tmp_path, handle)
+        if previous is not None:
+            try:
+                previous[2].close()
+                os.unlink(previous[1])
+            except Exception:
+                pass
+    except Exception as error:
+        send_file_result(file_id, 1, error)
+
+def write_file_data(file_id, encoded):
+    with file_writes_lock:
+        state = file_writes.get(file_id)
+    if state is None:
+        return
+    try:
+        state[2].write(base64.b64decode(str(encoded or "")))
+    except Exception as error:
+        abort_file_write(file_id, error)
+
+def abort_file_write(file_id, error=None):
+    with file_writes_lock:
+        state = file_writes.pop(file_id, None)
+    if state is not None:
+        try:
+            state[2].close()
+        except Exception:
+            pass
+        try:
+            os.unlink(state[1])
+        except Exception:
+            pass
+    if error is not None:
+        send_file_result(file_id, 1, error)
+
+def commit_file_write(file_id):
+    with file_writes_lock:
+        state = file_writes.pop(file_id, None)
+    if state is None:
+        send_file_result(file_id, 1, "file write is not open")
+        return
+    file_path, tmp_path, handle = state
+    try:
+        handle.flush()
+        os.fsync(handle.fileno())
+        handle.close()
+        os.replace(tmp_path, file_path)
+        send_file_result(file_id, 0)
+    except Exception as error:
+        try:
+            handle.close()
+        except Exception:
+            pass
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
+        send_file_result(file_id, 1, error)
+
+def remove_file(file_id, file_path):
+    try:
+        try:
+            os.unlink(file_path)
+        except FileNotFoundError:
+            pass
+        send_file_result(file_id, 0)
+    except Exception as error:
+        send_file_result(file_id, 1, error)
+
+def pump_stream(stream_id, proc):
+    status = 1
     try:
         while True:
             chunk = proc.stdout.read(4096)
             if not chunk:
                 break
-            send_frame(chunk)
+            send_json({"type": "stream.data", "id": stream_id, "data": base64.b64encode(chunk).decode("ascii")})
+        status = proc.wait()
     except (OSError, EOFError):
-        pass
-    finally:
         try:
-            sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
+            status = proc.wait(timeout=0.2)
+        except Exception:
+            status = 1
+    finally:
+        with streams_lock:
+            if streams.get(stream_id) is proc:
+                streams.pop(stream_id, None)
+        try:
+            send_json({"type": "stream.exit", "id": stream_id, "status": int(status or 0)})
+        except Exception:
             pass
 
-thread = threading.Thread(target=shell_to_websocket, daemon=True)
-thread.start()
-try:
-    while True:
-        payload = recv_payload()
-        if payload is None:
-            break
-        if payload:
-            proc.stdin.write(payload)
-            proc.stdin.flush()
-except (OSError, EOFError):
-    pass
-finally:
+def open_stream(stream_id):
+    with streams_lock:
+        if stream_id in streams:
+            return
+        proc = subprocess.Popen(["/bin/sh"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+        streams[stream_id] = proc
+    threading.Thread(target=pump_stream, args=(stream_id, proc), daemon=True).start()
+
+def close_stream(stream_id):
+    with streams_lock:
+        proc = streams.pop(stream_id, None)
+    if proc is None:
+        return
     try:
         proc.stdin.close()
     except Exception:
@@ -167,13 +278,77 @@ finally:
         proc.terminate()
     except Exception:
         pass
+
+def handle_message(message):
+    stream_id = str(message.get("id") or "")
+    if not stream_id:
+        return
+    kind = message.get("type")
+    if kind == "file.read":
+        threading.Thread(target=read_file, args=(stream_id, str(message.get("path") or "")), daemon=True).start()
+        return
+    if kind == "file.write.open":
+        open_file_write(stream_id, str(message.get("path") or ""))
+        return
+    if kind == "file.write.data":
+        write_file_data(stream_id, message.get("data"))
+        return
+    if kind == "file.write.commit":
+        commit_file_write(stream_id)
+        return
+    if kind == "file.remove":
+        remove_file(stream_id, str(message.get("path") or ""))
+        return
+    if kind == "stream.open":
+        open_stream(stream_id)
+        return
+    if kind == "stream.end":
+        close_stream(stream_id)
+        return
+    if kind != "stream.data":
+        return
+    with streams_lock:
+        proc = streams.get(stream_id)
+    if proc is None:
+        return
     try:
-        proc.wait(timeout=1)
-    except Exception:
+        proc.stdin.write(base64.b64decode(str(message.get("data") or "")))
+        proc.stdin.flush()
+    except Exception as error:
         try:
-            proc.kill()
+            send_json({"type": "stream.error", "id": stream_id, "message": str(error)})
         except Exception:
             pass
+        close_stream(stream_id)
+
+send_frame(("HOSTLINK/1 SHELL %s sh files-v1\n" % profile).encode("utf-8"))
+message_buffer = bytearray()
+try:
+    while True:
+        payload = recv_payload()
+        if payload is None:
+            break
+        message_buffer.extend(payload)
+        while b"\n" in message_buffer:
+            raw, _, tail = message_buffer.partition(b"\n")
+            message_buffer = bytearray(tail)
+            if not raw.strip():
+                continue
+            try:
+                handle_message(json.loads(raw.decode("utf-8")))
+            except Exception:
+                continue
+except (OSError, EOFError):
+    pass
+finally:
+    with streams_lock:
+        stream_ids = list(streams.keys())
+    for stream_id in stream_ids:
+        close_stream(stream_id)
+    with file_writes_lock:
+        file_write_ids = list(file_writes.keys())
+    for file_id in file_write_ids:
+        abort_file_write(file_id)
     try:
         sock.close()
     except OSError:
@@ -186,7 +361,7 @@ function renderNativeHelperCases(nativeHelpers = []) {
     const target = String(helper?.target || "");
     const url = String(helper?.url || "");
     const sha256 = String(helper?.sha256 || "").toLowerCase();
-    if (!/^[a-z0-9-]+$/.test(target) || !/^https?:\/\//.test(url) || !/^[a-f0-9]{64}$/.test(sha256)) continue;
+    if (!/^[a-z0-9_-]+$/.test(target) || !/^https?:\/\//.test(url) || !/^[a-f0-9]{64}$/.test(sha256)) continue;
     rows.push(`    ${target}) NATIVE_URL=${shSingleQuote(url)}; NATIVE_SHA256=${shSingleQuote(sha256)} ;;`);
   }
   return rows.join("\n");
@@ -203,26 +378,12 @@ if [ -z "$PROFILE" ]; then
   exit 2
 fi
 WS_URL=${shSingleQuote(target.href)}
-if command -v websocat >/dev/null 2>&1; then
-  HOSTLINK_WS=websocat
-elif command -v python3 >/dev/null 2>&1; then
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
   HOSTLINK_WS=python3
 else
   HOSTLINK_WS=native
 fi
-if [ "$HOSTLINK_WS" = websocat ]; then
-  TMPBASE=\${TMPDIR:-/tmp}/host-link-$$
-  FIFO=$TMPBASE.fifo
-  cleanup() { rm -f "$FIFO"; }
-  trap cleanup EXIT HUP INT TERM
-  while :; do
-    rm -f "$FIFO"
-    mkfifo "$FIFO"
-    { printf 'HOSTLINK/1 CONNECT %s sh\n' "$PROFILE"; /bin/sh <"$FIFO" 2>&1; } | websocat -b "$WS_URL" >"$FIFO" || true
-    rm -f "$FIFO"
-    sleep 1
-  done
-elif [ "$HOSTLINK_WS" = python3 ]; then
+if [ "$HOSTLINK_WS" = python3 ]; then
   while :; do
     python3 - "$WS_URL" "$PROFILE" <<'HOSTLINK_PY' || true
 ${PYTHON_WEBSOCKET_BRIDGE}
@@ -236,7 +397,7 @@ else
     Darwin:arm64) NATIVE_TARGET=darwin-arm64 ;;
     Darwin:x86_64) NATIVE_TARGET=darwin-x86_64 ;;
     *)
-      echo "HostLink needs websocat or Python 3; no native helper is available for $OS/$ARCH" >&2
+      echo "HostLink multiplexed shell mode needs Python 3; the zero-runtime native helper is currently available only for macOS" >&2
       exit 127
       ;;
   esac
@@ -286,40 +447,275 @@ export function renderHostLinkPowerShellScript({ url }) {
 )
 $Uri = [Uri]${psSingleQuote(target.href)}
 $Utf8 = [Text.UTF8Encoding]::new($false)
+$SendLock = [Threading.SemaphoreSlim]::new(1, 1)
 
 function Send-HostLinkText([Net.WebSockets.ClientWebSocket]$Socket, [string]$Text) {
   $Bytes = $Utf8.GetBytes($Text)
   $Segment = [ArraySegment[byte]]::new($Bytes)
-  $Socket.SendAsync($Segment, [Net.WebSockets.WebSocketMessageType]::Binary, $true, [Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
+  $SendLock.Wait()
+  try {
+    $Socket.SendAsync($Segment, [Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
+  } finally {
+    [void]$SendLock.Release()
+  }
+}
+
+function Send-HostLinkJson([Net.WebSockets.ClientWebSocket]$Socket, $Value) {
+  Send-HostLinkText $Socket (($Value | ConvertTo-Json -Compress -Depth 8) + [char]10)
+}
+
+function Start-HostLinkRead([IO.Stream]$Stream) {
+  $Buffer = [byte[]]::new(4096)
+  [pscustomobject]@{
+    Buffer = $Buffer
+    Task = $Stream.ReadAsync($Buffer, 0, $Buffer.Length)
+    Stream = $Stream
+  }
+}
+
+function New-HostLinkShellState([string]$Id) {
+  $Info = [Diagnostics.ProcessStartInfo]::new()
+  $Info.FileName = (Get-Process -Id $PID).Path
+  $Info.Arguments = '-NoLogo -NoProfile -NoExit -Command -'
+  $Info.UseShellExecute = $false
+  $Info.CreateNoWindow = $true
+  $Info.RedirectStandardInput = $true
+  $Info.RedirectStandardOutput = $true
+  $Info.RedirectStandardError = $true
+  $Process = [Diagnostics.Process]::new()
+  $Process.StartInfo = $Info
+  [void]$Process.Start()
+  $Process.StandardInput.AutoFlush = $true
+  [pscustomobject]@{
+    Id = $Id
+    Process = $Process
+    Stdout = Start-HostLinkRead $Process.StandardOutput.BaseStream
+    Stderr = Start-HostLinkRead $Process.StandardError.BaseStream
+    StdoutClosed = $false
+    StderrClosed = $false
+  }
+}
+
+function Stop-HostLinkShellState($State) {
+  if (-not $State) { return }
+  try { $State.Process.StandardInput.Close() } catch {}
+  try { if (-not $State.Process.HasExited) { $State.Process.Kill() } } catch {}
+}
+
+function Pump-HostLinkRead([Net.WebSockets.ClientWebSocket]$Socket, [string]$Id, $State, [string]$Name) {
+  $Read = $State.$Name
+  $ClosedName = $Name + 'Closed'
+  if ($State.$ClosedName -or -not $Read.Task.IsCompleted) { return }
+  try { $Count = [int]$Read.Task.GetAwaiter().GetResult() } catch { $Count = 0 }
+  if ($Count -le 0) {
+    $State.$ClosedName = $true
+    return
+  }
+  $Bytes = [byte[]]::new($Count)
+  [Array]::Copy($Read.Buffer, $Bytes, $Count)
+  Send-HostLinkJson $Socket @{ type = 'stream.data'; id = $Id; data = [Convert]::ToBase64String($Bytes) }
+  $State.$Name = Start-HostLinkRead $Read.Stream
+}
+
+function Send-HostLinkFileResult([Net.WebSockets.ClientWebSocket]$Socket, [string]$Id, [int]$Status, [string]$ErrorText = '') {
+  $Message = @{ type = 'file.result'; id = $Id; status = $Status }
+  if ($ErrorText) { $Message.error = $ErrorText }
+  Send-HostLinkJson $Socket $Message
+}
+
+function New-HostLinkFileReadState([Net.WebSockets.ClientWebSocket]$Socket, [string]$Id, [string]$Path) {
+  try {
+    if (-not [IO.File]::Exists($Path)) {
+      Send-HostLinkFileResult $Socket $Id 44 'file not found'
+      return $null
+    }
+    $Stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $Buffer = [byte[]]::new(65536)
+    [pscustomobject]@{
+      Id = $Id
+      Stream = $Stream
+      Buffer = $Buffer
+      Task = $Stream.ReadAsync($Buffer, 0, $Buffer.Length)
+    }
+  } catch {
+    Send-HostLinkFileResult $Socket $Id 1 ([string]$_)
+    return $null
+  }
+}
+
+function Pump-HostLinkFileRead([Net.WebSockets.ClientWebSocket]$Socket, $State) {
+  if (-not $State.Task.IsCompleted) { return $false }
+  try { $Count = [int]$State.Task.GetAwaiter().GetResult() } catch {
+    try { $State.Stream.Dispose() } catch {}
+    Send-HostLinkFileResult $Socket $State.Id 1 ([string]$_)
+    return $true
+  }
+  if ($Count -le 0) {
+    try { $State.Stream.Dispose() } catch {}
+    Send-HostLinkFileResult $Socket $State.Id 0
+    return $true
+  }
+  $Bytes = [byte[]]::new($Count)
+  [Array]::Copy($State.Buffer, $Bytes, $Count)
+  Send-HostLinkJson $Socket @{ type = 'file.data'; id = $State.Id; data = [Convert]::ToBase64String($Bytes) }
+  $State.Buffer = [byte[]]::new(65536)
+  $State.Task = $State.Stream.ReadAsync($State.Buffer, 0, $State.Buffer.Length)
+  return $false
+}
+
+function New-HostLinkFileWriteState([Net.WebSockets.ClientWebSocket]$Socket, [string]$Id, [string]$Path) {
+  try {
+    $Directory = [IO.Path]::GetDirectoryName($Path)
+    if ($Directory) { [IO.Directory]::CreateDirectory($Directory) | Out-Null }
+    $Temp = $Path + '.hostlink.' + $PID + '.' + $Id
+    $Stream = [IO.File]::Open($Temp, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    [pscustomobject]@{ Id = $Id; Path = $Path; Temp = $Temp; Stream = $Stream }
+  } catch {
+    Send-HostLinkFileResult $Socket $Id 1 ([string]$_)
+    return $null
+  }
+}
+
+function Stop-HostLinkFileWriteState($State) {
+  if (-not $State) { return }
+  try { $State.Stream.Dispose() } catch {}
+  try { Remove-Item -LiteralPath $State.Temp -Force -ErrorAction SilentlyContinue } catch {}
 }
 
 while ($true) {
   $Socket = [Net.WebSockets.ClientWebSocket]::new()
+  $Streams = @{}
+  $FileReads = @{}
+  $FileWrites = @{}
   try {
-    $Socket.ConnectAsync($Uri, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
-    Send-HostLinkText $Socket ("HOSTLINK/1 CONNECT $Profile pwsh" + [char]10)
-    $Buffer = [byte[]]::new(65536)
+    [void]$Socket.ConnectAsync($Uri, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+    Send-HostLinkText $Socket ("HOSTLINK/1 SHELL $Profile pwsh files-v1" + [char]10)
+    $ReceiveBuffer = [byte[]]::new(65536)
+    $ReceiveTask = $Socket.ReceiveAsync([ArraySegment[byte]]::new($ReceiveBuffer), [Threading.CancellationToken]::None)
     $Pending = ""
     while ($Socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
-      $Chunk = [ArraySegment[byte]]::new($Buffer)
-      $Result = $Socket.ReceiveAsync($Chunk, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
-      if ($Result.MessageType -eq [Net.WebSockets.WebSocketMessageType]::Close) { break }
-      if ($Result.Count -gt 0) { $Pending += $Utf8.GetString($Buffer, 0, $Result.Count) }
-      while (($Nl = $Pending.IndexOf([char]10)) -ge 0) {
-        $Line = $Pending.Substring(0, $Nl).TrimEnd([char]13)
-        $Pending = $Pending.Substring($Nl + 1)
-        if ($Line.Length -eq 0) { continue }
-        try {
-          $Items = & ([ScriptBlock]::Create($Line)) *>&1
-          foreach ($Item in $Items) { Send-HostLinkText $Socket (([string]$Item) + [char]10) }
-        } catch {
-          Send-HostLinkText $Socket (([string]$_) + [char]10)
+      if ($ReceiveTask.IsCompleted) {
+        $Result = $ReceiveTask.GetAwaiter().GetResult()
+        if ($Result.MessageType -eq [Net.WebSockets.WebSocketMessageType]::Close) { break }
+        if ($Result.Count -gt 0) { $Pending += $Utf8.GetString($ReceiveBuffer, 0, $Result.Count) }
+        $ReceiveBuffer = [byte[]]::new(65536)
+        $ReceiveTask = $Socket.ReceiveAsync([ArraySegment[byte]]::new($ReceiveBuffer), [Threading.CancellationToken]::None)
+        while (($Nl = $Pending.IndexOf([char]10)) -ge 0) {
+          $Line = $Pending.Substring(0, $Nl).TrimEnd([char]13)
+          $Pending = $Pending.Substring($Nl + 1)
+          if ($Line.Length -eq 0) { continue }
+          try { $Message = $Line | ConvertFrom-Json } catch { continue }
+          $Id = [string]$Message.id
+          if ([string]::IsNullOrWhiteSpace($Id)) { continue }
+          if ($Message.type -eq 'file.read') {
+            if (-not $FileReads.ContainsKey($Id)) {
+              $State = New-HostLinkFileReadState $Socket $Id ([string]$Message.path)
+              if ($State) { $FileReads[$Id] = $State }
+            }
+            continue
+          }
+          if ($Message.type -eq 'file.write.open') {
+            if ($FileWrites.ContainsKey($Id)) {
+              Stop-HostLinkFileWriteState $FileWrites[$Id]
+              $FileWrites.Remove($Id)
+            }
+            $State = New-HostLinkFileWriteState $Socket $Id ([string]$Message.path)
+            if ($State) { $FileWrites[$Id] = $State }
+            continue
+          }
+          if ($Message.type -eq 'file.write.data') {
+            if ($FileWrites.ContainsKey($Id)) {
+              try {
+                $Bytes = [Convert]::FromBase64String([string]$Message.data)
+                $FileWrites[$Id].Stream.Write($Bytes, 0, $Bytes.Length)
+              } catch {
+                $State = $FileWrites[$Id]
+                $FileWrites.Remove($Id)
+                Stop-HostLinkFileWriteState $State
+                Send-HostLinkFileResult $Socket $Id 1 ([string]$_)
+              }
+            }
+            continue
+          }
+          if ($Message.type -eq 'file.write.commit') {
+            if (-not $FileWrites.ContainsKey($Id)) {
+              Send-HostLinkFileResult $Socket $Id 1 'file write is not open'
+              continue
+            }
+            $State = $FileWrites[$Id]
+            $FileWrites.Remove($Id)
+            try {
+              $State.Stream.Flush()
+              $State.Stream.Dispose()
+              Move-Item -LiteralPath $State.Temp -Destination $State.Path -Force
+              Send-HostLinkFileResult $Socket $Id 0
+            } catch {
+              Stop-HostLinkFileWriteState $State
+              Send-HostLinkFileResult $Socket $Id 1 ([string]$_)
+            }
+            continue
+          }
+          if ($Message.type -eq 'file.remove') {
+            try {
+              if (Test-Path -LiteralPath ([string]$Message.path)) { Remove-Item -LiteralPath ([string]$Message.path) -Force }
+              Send-HostLinkFileResult $Socket $Id 0
+            } catch {
+              Send-HostLinkFileResult $Socket $Id 1 ([string]$_)
+            }
+            continue
+          }
+          if ($Message.type -eq 'stream.open') {
+            if (-not $Streams.ContainsKey($Id)) { $Streams[$Id] = New-HostLinkShellState $Id }
+            continue
+          }
+          if ($Message.type -eq 'stream.end') {
+            if ($Streams.ContainsKey($Id)) {
+              Stop-HostLinkShellState $Streams[$Id]
+              $Streams.Remove($Id)
+            }
+            continue
+          }
+          if ($Message.type -eq 'stream.data' -and $Streams.ContainsKey($Id)) {
+            try {
+              $Bytes = [Convert]::FromBase64String([string]$Message.data)
+              $InputStream = $Streams[$Id].Process.StandardInput.BaseStream
+              $InputStream.Write($Bytes, 0, $Bytes.Length)
+              $InputStream.Flush()
+            } catch {
+              Send-HostLinkJson $Socket @{ type = 'stream.error'; id = $Id; message = [string]$_ }
+              Stop-HostLinkShellState $Streams[$Id]
+              $Streams.Remove($Id)
+            }
+          }
         }
       }
+
+      foreach ($Id in @($Streams.Keys)) {
+        if (-not $Streams.ContainsKey($Id)) { continue }
+        $State = $Streams[$Id]
+        Pump-HostLinkRead $Socket $Id $State 'Stdout'
+        Pump-HostLinkRead $Socket $Id $State 'Stderr'
+        if ($State.Process.HasExited -and $State.StdoutClosed -and $State.StderrClosed) {
+          Send-HostLinkJson $Socket @{ type = 'stream.exit'; id = $Id; status = [int]$State.Process.ExitCode }
+          $Streams.Remove($Id)
+          try { $State.Process.Dispose() } catch {}
+        }
+      }
+      foreach ($Id in @($FileReads.Keys)) {
+        if (-not $FileReads.ContainsKey($Id)) { continue }
+        if (Pump-HostLinkFileRead $Socket $FileReads[$Id]) { $FileReads.Remove($Id) }
+      }
+      Start-Sleep -Milliseconds 5
     }
   } catch {
     Start-Sleep -Seconds 1
   } finally {
+    foreach ($Id in @($Streams.Keys)) { Stop-HostLinkShellState $Streams[$Id] }
+    $Streams.Clear()
+    foreach ($Id in @($FileReads.Keys)) { try { $FileReads[$Id].Stream.Dispose() } catch {} }
+    $FileReads.Clear()
+    foreach ($Id in @($FileWrites.Keys)) { Stop-HostLinkFileWriteState $FileWrites[$Id] }
+    $FileWrites.Clear()
     $Socket.Dispose()
   }
 }

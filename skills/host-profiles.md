@@ -12,7 +12,7 @@ Profiles come from three lifetimes:
 - Flow-local profiles are created with `host.profiles.register(name, adapter)` and disappear with that Host flow.
 - HostLink-connected profiles are process-wide while their remote execution world remains connected; every flow can discover them with `host.profiles.list()`.
 
-Profile rows expose `capabilities`. Connected interactive profiles also expose `kind` and `language`; shell HostLink profiles expose their shell. `host.environments` remains a compatibility alias for the profile listing.
+Profile rows expose `capabilities`. Connected interactive profiles also expose `kind` and `language`; shell HostLink profiles expose their shell. A current message-shell client advertises `files-v1` in its handshake and then exposes `read`, `readBytes`, `write`, `writeBytes`, and `patch`; older SHELL clients remain usable for execution but only expose the legacy `write`/`patch` file lowering. `host.environments` remains a compatibility alias for the profile listing.
 
 ## Built-ins
 
@@ -45,9 +45,11 @@ Flow-local adapters do not automatically acquire file capabilities. Their execut
 
 A remote HostLink endpoint chooses its profile name. While connected it appears process-wide and cannot be shadowed by a flow-local registration of the same name.
 
-Shell HostLink profiles expose `run`, `console`, `write`, and `patch`; file mutation is lowered through that connected shell. Relative paths therefore belong to the remote shell's launch cwd unless a future remote workspace layer says otherwise. Prefer absolute paths when that distinction matters.
+HostLink transport is multiplexed rather than scheduler-owning. Independent logical operations may remain in flight concurrently on one connection; the link correlates messages by request/stream id and does not impose a global execution queue. Ordering is preserved where the logical operation itself requires it, such as bytes within one shell stream. A target runtime may still serialize work because of its own event loop, UI-thread rule, kernel scheduler, or explicit dispatcher.
 
-Interactive HostLink profiles expose `run` and `console` against an existing language/application execution world. Typical metadata is `kind: "interactive"` plus `language`. They intentionally do not imply shell/file capabilities.
+Shell HostLink profiles carry independent `stream.open` / `stream.data` / `stream.end` / `stream.exit` messages on one WebSocket. Current bootstraps register with `HOSTLINK/1 SHELL <profile> <shell> files-v1`; `files-v1` adds `read`, `readBytes`, `write`, `writeBytes`, and `patch` through a dedicated chunked file channel, with text APIs treated as UTF-8 views over exact bytes. A one-shot run and a retained console therefore occupy different logical streams instead of borrowing the entire connection, and file payloads do not become shell source. The server still accepts legacy `CONNECT` and older SHELL clients during migration; clients without `files-v1` retain legacy `write`/`patch` lowering. Relative paths belong to the remote shell's launch cwd unless a future remote workspace layer says otherwise. Prefer absolute paths when that distinction matters.
+
+Interactive HostLink profiles expose `run` and `console` against an existing language/application execution world. WebSocket execution uses independent `execute` / `result` messages correlated by id, so several requests can be outstanding and results may return out of order. Typical metadata is `kind: "interactive"` plus `language`. They intentionally do not imply shell/file capabilities.
 
 Interactive bootstrap endpoints are:
 
@@ -57,7 +59,7 @@ Interactive bootstrap endpoints are:
 
 ### JavaScript
 
-The JavaScript bootstrap creates its evaluator in the realm where it is pasted, so remote execution sees the objects and bindings visible there rather than a fresh Node process. Network reconnect retains that evaluator while the realm remains alive; destroying the realm, such as a page reload, removes the profile.
+The JavaScript bootstrap creates its evaluator in the realm where it is pasted, so remote execution sees the objects and bindings visible there rather than a fresh Node process. Incoming execute messages are dispatched independently instead of being chained behind a link-level Promise queue; asynchronous evaluations may therefore overlap while awaiting timers, network, or host APIs. The JavaScript event loop still determines actual execution interleaving. Network reconnect retains that evaluator while the realm remains alive; destroying the realm, such as a page reload, removes the profile.
 
 ## Cached profile helpers
 
@@ -71,13 +73,13 @@ Treat the state as a fast-path cache rather than the helper's source of truth. R
 
 ### Python and embedded applications
 
-The Python bootstrap captures the current `globals()`/`locals()` and exposes `__hostlink__` for diagnostics. Default receive/execution occurs on the bootstrap's daemon network thread. Embedded applications whose APIs require their UI/main thread may define `__hostlink_dispatch__(callback)` before bootstrap or install an equivalent dispatcher after entry. The dispatcher must synchronously complete the callback before returning; an asynchronous host queue can be wrapped with an event/barrier when necessary.
+The Python bootstrap captures the current `globals()`/`locals()` and exposes `__hostlink__` for diagnostics. The network receiver runs on one daemon thread, but each execute message is dispatched to its own worker thread by default (`execution_mode: "concurrent-worker-threads"`), so HostLink itself does not serialize independent requests. stdout/stderr capture is thread-local so concurrent runs do not steal each other's output. Embedded applications whose APIs require their UI/main thread may define `__hostlink_dispatch__(callback)` before bootstrap or install an equivalent dispatcher after entry. That dispatcher becomes the execution world's scheduler boundary and may deliberately serialize callbacks if the host requires it.
 
 This is the intended pattern for runtimes such as IDAPython, PyMOL, Blender, or Houdini: HostLink gets into the existing Python world first, then that world discovers and installs the host application's legal scheduler edge.
 
 ### Wolfram Language
 
-The Wolfram bootstrap captures `$Context` and `$ContextPath`, keeps assignments in the same kernel, and returns non-JSON exact/held results as tagged `InputForm` expressions rather than numerically lowering them for transport. Its diagnostic handle is `$HostLink`.
+The Wolfram bootstrap captures `$Context` and `$ContextPath`, keeps assignments in the same kernel, and returns non-JSON exact/held results as tagged `InputForm` expressions rather than numerically lowering them for transport. Its generic HTTP HostLink transport maintains four long-poll lanes by default, so more than one execute request can be delivered without a link-level queue. Wolfram's own callback/kernel scheduler still decides whether those evaluations actually overlap or execute serially. Its diagnostic handle is `$HostLink`; `$HostLink["state"][]` reports the current `pollLanes` count.
 
 For a long-lived profile, prefer a persistent Wolfram kernel/package execution context. In Mathematica, running the bootstrap as a package has proven more reliable than evaluating it as an ordinary Notebook cell because Notebook/FrontEnd asynchronous-task scheduling can stop advancing the transport lifecycle after cell evaluation. Treat direct Notebook-cell attachment as non-canonical unless the task specifically requires FrontEnd/Notebook state.
 

@@ -626,6 +626,29 @@ return {
   }
 });
 
+test("host.writeBytes and host.readBytes preserve exact binary data", async (t) => {
+  const dir = runtimeTempDir(t, "bytes");
+  const file = path.join(dir, "blob.bin");
+  const expected = [0, 1, 2, 10, 13, 127, 128, 255];
+  try {
+    const result = await runHostEdit(`
+const input = Uint8Array.from(${JSON.stringify(expected)});
+const write = await host.writeBytes(${JSON.stringify(file)}, input);
+const output = await host.readBytes(${JSON.stringify(file)});
+let textError = "";
+try { await host.write(${JSON.stringify(path.join(dir, "bad.bin"))}, input); }
+catch (error) { textError = error.message; }
+return { write, output: Array.from(output), textError };
+`);
+    assert.equal(result.value.write.bytes, expected.length);
+    assert.deepEqual(result.value.output, expected);
+    assert.deepEqual([...fs.readFileSync(file)], expected);
+    assert.match(result.value.textError, /body must be a string/i);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("seek validation errors retain the allocated Host flow id", async () => {
   let caught;
   try {

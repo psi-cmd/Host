@@ -79,6 +79,45 @@ def _host_wire(value, depth=0, seen=None):
     }
 
 
+class _HostThreadStream:
+    _hostlink_thread_router = True
+
+    def __init__(self, base):
+        self.base = base
+        self.local = _host_threading.local()
+
+    def write(self, text):
+        return getattr(self.local, "target", self.base).write(text)
+
+    def flush(self):
+        return getattr(self.local, "target", self.base).flush()
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+    @_host_contextlib.contextmanager
+    def capture(self, target):
+        had_previous = hasattr(self.local, "target")
+        previous = getattr(self.local, "target", None)
+        self.local.target = target
+        try:
+            yield
+        finally:
+            if had_previous:
+                self.local.target = previous
+            else:
+                try:
+                    del self.local.target
+                except AttributeError:
+                    pass
+
+
+_host_stdout_router = _host_sys.stdout if getattr(_host_sys.stdout, "_hostlink_thread_router", False) else _HostThreadStream(_host_sys.stdout)
+_host_stderr_router = _host_sys.stderr if getattr(_host_sys.stderr, "_hostlink_thread_router", False) else _HostThreadStream(_host_sys.stderr)
+_host_sys.stdout = _host_stdout_router
+_host_sys.stderr = _host_stderr_router
+
+
 def _host_eval_source(source):
     tree = _host_ast.parse(source, filename="<hostlink>", mode="exec")
     value = None
@@ -98,6 +137,7 @@ class _HostWebSocket:
         self.url = url
         self.sock = None
         self.buffer = bytearray()
+        self.send_lock = _host_threading.Lock()
 
     def connect(self):
         parsed = _host_urlparse.urlsplit(self.url)
@@ -189,7 +229,8 @@ class _HostWebSocket:
         else:
             header = bytes((0x80 | opcode, 0x80 | 127)) + _host_struct.pack("!Q", length)
         masked = bytes(byte ^ mask[index & 3] for index, byte in enumerate(payload))
-        self.sock.sendall(header + mask + masked)
+        with self.send_lock:
+            self.sock.sendall(header + mask + masked)
 
     def send_text(self, text):
         self.send_frame(0x1, text.encode("utf-8"))
@@ -229,7 +270,7 @@ class _HostLinkPythonHandle:
         self.locals = _host_locals
         self._socket = None
         self.last_error = None
-        self.execution_mode = "dispatcher" if callable(_host_dispatch) else "worker-thread"
+        self.execution_mode = "dispatcher" if callable(_host_dispatch) else "concurrent-worker-threads"
         self._stopped = _host_threading.Event()
         self._thread = _host_threading.Thread(target=self._run, name="HostLink-%s" % _host_profile, daemon=True)
         self._thread.start()
@@ -256,7 +297,7 @@ class _HostLinkPythonHandle:
         stdout = _host_io.StringIO()
         stderr = _host_io.StringIO()
         try:
-            with _host_contextlib.redirect_stdout(stdout), _host_contextlib.redirect_stderr(stderr):
+            with _host_stdout_router.capture(stdout), _host_stderr_router.capture(stderr):
                 value = _host_eval_source(source)
             text = stdout.getvalue()
             if value is not None and not text:
@@ -298,7 +339,12 @@ class _HostLinkPythonHandle:
                     if callable(_host_dispatch):
                         _host_dispatch(lambda s=socket, m=message: self._execute(s, m))
                     else:
-                        self._execute(socket, message)
+                        _host_threading.Thread(
+                            target=self._execute,
+                            args=(socket, message),
+                            name="HostLink-%s-exec-%s" % (_host_profile, message.get("id")),
+                            daemon=True,
+                        ).start()
 
     def _run(self):
         while not self._stopped.is_set():

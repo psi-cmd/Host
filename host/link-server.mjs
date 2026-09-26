@@ -14,6 +14,7 @@ import { renderHostLinkPythonExecBootstrap } from "./link-exec-python-bootstrap.
 import { renderHostLinkWolframExecBootstrap } from "./link-exec-wolfram-bootstrap.mjs";
 import { resolvePublicOrigin } from "../public-origin.mjs";
 import { createHostLinkProfileAdapter, normalizeHostLinkShell } from "./link-profile.mjs";
+import { createHostLinkMessageDecoder, decodeHostLinkBytes, encodeHostLinkBytes, encodeHostLinkMessage } from "./link-message.mjs";
 import { acceptWebSocketUpgrade, isWebSocketUpgrade } from "./websocket-stream.mjs";
 
 export const HOST_LINK_PROTOCOL_VERSION = 1;
@@ -25,6 +26,8 @@ export const HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}
 export const HOST_LINK_HTTP_EXEC_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec-http`;
 export const HOST_LINK_INTERNAL_OPEN_PATH = "/__host-link/open";
 export const HOST_LINK_NATIVE_TARGETS = Object.freeze(["darwin-arm64", "darwin-x86_64"]);
+export const HOST_LINK_NATIVE_PROTOCOL_VERSION = 3;
+const HOST_LINK_FILE_CHUNK_BYTES = 64 * 1024;
 
 const PROFILE_RE = /^[a-z][a-z0-9-]*$/;
 const LANGUAGE_RE = /^[a-z][a-z0-9+_.-]*$/;
@@ -89,13 +92,17 @@ function parseRemoteHandshake(line) {
   if (parts[0] !== "HOSTLINK/1") throw new Error("expected HOSTLINK/1 handshake");
   const name = String(parts[2] || "").toLowerCase();
   if (!PROFILE_RE.test(name)) throw new Error("HostLink profile name must be lowercase letters, digits, and hyphens");
-  if (parts[1] === "CONNECT") return { kind: "shell", name, shell: normalizeHostLinkShell(parts[3]) };
+  if (parts[1] === "CONNECT") return { kind: "legacy-shell", name, shell: normalizeHostLinkShell(parts[3]) };
+  if (parts[1] === "SHELL") {
+    const features = parts.slice(4).map((value) => String(value).trim().toLowerCase()).filter(Boolean);
+    return { kind: "shell", name, shell: normalizeHostLinkShell(parts[3]), features };
+  }
   if (parts[1] === "EXEC") {
     const language = String(parts[3] || "").trim().toLowerCase();
     if (!LANGUAGE_RE.test(language)) throw new Error("HostLink execution language is invalid");
     return { kind: "execution", name, language };
   }
-  throw new Error("expected HOSTLINK/1 CONNECT <profile> <shell> or HOSTLINK/1 EXEC <profile> <language>");
+  throw new Error("expected HOSTLINK/1 SHELL|CONNECT <profile> <shell> or HOSTLINK/1 EXEC <profile> <language>");
 }
 
 function publicRequestUrl(req, pathname, fallbackPort) {
@@ -156,9 +163,11 @@ async function loadNativeHelpers(nativeDir) {
   const helpers = new Map();
   for (const target of HOST_LINK_NATIVE_TARGETS) {
     try {
-      const bytes = await fsp.readFile(new URL(target, baseUrl));
+      const artifact = `${target}.v${HOST_LINK_NATIVE_PROTOCOL_VERSION}`;
+      const bytes = await fsp.readFile(new URL(artifact, baseUrl));
       helpers.set(target, {
         target,
+        artifact,
         bytes,
         sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
       });
@@ -186,6 +195,8 @@ export async function startHostLinkServer({
     if (endpoint.sessionId) httpSessions.delete(endpoint.sessionId);
     detachConnectedProfile(endpoint.name, endpoint.connectionId);
     endpoint.rejectPending?.(new Error(`HostLink profile ${endpoint.name} disconnected`));
+    for (const stream of endpoint.streams?.values?.() || []) stream.proxy?.destroy();
+    endpoint.streams?.clear?.();
     if (endpoint.proxy && !endpoint.proxy.destroyed) endpoint.proxy.destroy();
     endpoint.closeTransport?.();
     if (endpoint.socket && !endpoint.socket.destroyed) endpoint.socket.destroy();
@@ -198,6 +209,8 @@ export async function startHostLinkServer({
     if (previous.sessionId) httpSessions.delete(previous.sessionId);
     detachConnectedProfile(name, previous.connectionId);
     previous.rejectPending?.(new Error(`HostLink profile ${name} was replaced by a newer connection`));
+    for (const stream of previous.streams?.values?.() || []) stream.proxy?.destroy();
+    previous.streams?.clear?.();
     previous.proxy?.destroy();
     previous.closeTransport?.();
     previous.socket?.destroy?.();
@@ -212,10 +225,12 @@ export async function startHostLinkServer({
     endpoint.socket.resume();
   };
 
-  const acceptRemote = ({ name, shell }, socket, rest) => {
+  const acceptLegacyRemote = ({ name, shell }, socket, rest) => {
     replaceEndpoint(name);
 
     const endpoint = {
+      kind: "legacy-shell",
+      transport: "legacy-stream",
       name,
       shell,
       connectionId: newConnectionId(),
@@ -246,6 +261,151 @@ export async function startHostLinkServer({
     socket.once("error", () => removeEndpoint(endpoint));
   };
 
+  const acceptMessageShellRemote = ({ name, shell, features = [] }, socket, rest) => {
+    replaceEndpoint(name);
+    const supportsFileRpc = features.includes("files-v1");
+    const streams = new Map();
+    const fileRequests = new Map();
+    const endpoint = {
+      kind: "shell",
+      transport: "message",
+      name,
+      shell,
+      connectionId: newConnectionId(),
+      socket,
+      streams,
+      nextStreamId: 1,
+      fileRequests,
+      nextFileId: 1,
+      connectedAt: Date.now(),
+      send(message) {
+        if (socket.destroyed) throw new Error(`HostLink profile ${name} is disconnected`);
+        socket.write(encodeHostLinkMessage(message));
+      },
+      async sendAsync(message) {
+        if (socket.destroyed) throw new Error(`HostLink profile ${name} is disconnected`);
+        const payload = encodeHostLinkMessage(message);
+        if (socket.write(payload)) return;
+        await new Promise((resolve, reject) => {
+          const cleanup = () => {
+            socket.off("drain", onDrain);
+            socket.off("close", onClose);
+            socket.off("error", onError);
+          };
+          const onDrain = () => { cleanup(); resolve(); };
+          const onClose = () => { cleanup(); reject(new Error(`HostLink profile ${name} disconnected during file transfer`)); };
+          const onError = (error) => { cleanup(); reject(error); };
+          socket.once("drain", onDrain);
+          socket.once("close", onClose);
+          socket.once("error", onError);
+        });
+      },
+      rejectPending(error) {
+        for (const request of fileRequests.values()) {
+          clearTimeout(request.timer);
+          request.reject(error);
+        }
+        fileRequests.clear();
+      },
+    };
+
+    const openFileRequest = (kind, { missingOk = false, timeoutMs = 60_000 } = {}) => {
+      const id = `f${endpoint.nextFileId++}`;
+      const promise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          fileRequests.delete(id);
+          reject(new Error(`HostLink file ${kind} ${id} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        fileRequests.set(id, { id, kind, missingOk, chunks: [], resolve, reject, timer });
+      });
+      return { id, promise };
+    };
+
+    const fileOps = Object.freeze({
+      async readBytes(filePath, { missingOk = false } = {}) {
+        const request = openFileRequest("read", { missingOk });
+        await endpoint.sendAsync({ type: "file.read", id: request.id, path: String(filePath) });
+        return request.promise;
+      },
+      async writeBytes(filePath, value) {
+        const bytes = Buffer.from(value);
+        const request = openFileRequest("write");
+        await endpoint.sendAsync({ type: "file.write.open", id: request.id, path: String(filePath), size: bytes.length });
+        for (let offset = 0; offset < bytes.length; offset += HOST_LINK_FILE_CHUNK_BYTES) {
+          const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + HOST_LINK_FILE_CHUNK_BYTES));
+          await endpoint.sendAsync({ type: "file.write.data", id: request.id, data: encodeHostLinkBytes(chunk) });
+        }
+        await endpoint.sendAsync({ type: "file.write.commit", id: request.id });
+        await request.promise;
+      },
+      async remove(filePath) {
+        const request = openFileRequest("remove");
+        await endpoint.sendAsync({ type: "file.remove", id: request.id, path: String(filePath) });
+        await request.promise;
+      },
+    });
+
+    const decoder = createHostLinkMessageDecoder((message) => {
+      const id = message?.id == null ? "" : String(message.id);
+      if (id && message?.type === "file.data") {
+        const request = fileRequests.get(id);
+        if (request?.kind === "read") request.chunks.push(decodeHostLinkBytes(message.data));
+        return;
+      }
+      if (id && message?.type === "file.result") {
+        const request = fileRequests.get(id);
+        if (!request) return;
+        fileRequests.delete(id);
+        clearTimeout(request.timer);
+        const status = Number(message.status ?? 0);
+        if (status === 0) {
+          request.resolve(request.kind === "read" ? Buffer.concat(request.chunks) : undefined);
+        } else if (status === 44 && request.kind === "read" && request.missingOk) {
+          request.resolve(null);
+        } else {
+          request.reject(new Error(String(message.error || `HostLink file ${request.kind} failed with status ${status}`)));
+        }
+        return;
+      }
+      const stream = id ? streams.get(id) : null;
+      if (!stream) return;
+      if (message.type === "stream.data") {
+        const bytes = decodeHostLinkBytes(message.data);
+        if (bytes.length && !stream.proxy.destroyed) stream.proxy.write(bytes);
+        return;
+      }
+      if (message.type === "stream.exit" || message.type === "stream.error") {
+        stream.remoteClosed = true;
+        streams.delete(id);
+        if (!stream.proxy.destroyed) stream.proxy.end();
+      }
+    });
+
+    const adapter = createHostLinkProfileAdapter({ name, shell, host, port: boundPort });
+    attachConnectedProfile(name, adapter, {
+      connectionId: endpoint.connectionId,
+      shell,
+      files: true,
+      ...(supportsFileRpc ? { fileOps } : {}),
+      kind: "shell",
+      language: shell === "pwsh" ? "powershell" : "shell",
+      description: `connected HostLink ${shell} multiplexed profile`,
+    });
+    endpoints.set(name, endpoint);
+    socket.on("data", (chunk) => {
+      try { decoder.push(chunk); }
+      catch { removeEndpoint(endpoint); }
+    });
+    socket.resume();
+    if (rest?.length) {
+      try { decoder.push(rest); }
+      catch { removeEndpoint(endpoint); return; }
+    }
+    socket.once("end", () => removeEndpoint(endpoint));
+    socket.once("close", () => removeEndpoint(endpoint));
+    socket.once("error", () => removeEndpoint(endpoint));
+  };
+
   const acceptExecutionRemote = ({ name, language }, socket, rest) => {
     replaceEndpoint(name);
     const pending = new Map();
@@ -259,7 +419,6 @@ export async function startHostLinkServer({
       connectedAt: Date.now(),
       busy: false,
       nextRequestId: 1,
-      receiveBuffer: Buffer.from(rest || Buffer.alloc(0)),
       rejectPending(error) {
         for (const item of pending.values()) {
           clearTimeout(item.timer);
@@ -269,34 +428,21 @@ export async function startHostLinkServer({
       },
     };
 
-    const consume = () => {
-      while (true) {
-        const newline = endpoint.receiveBuffer.indexOf(0x0a);
-        if (newline < 0) return;
-        const line = endpoint.receiveBuffer.subarray(0, newline).toString("utf8").replace(/\r$/, "");
-        endpoint.receiveBuffer = endpoint.receiveBuffer.subarray(newline + 1);
-        if (!line.trim()) continue;
-        let message;
-        try {
-          message = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (message?.type !== "result" || message.id == null) continue;
-        const key = String(message.id);
-        const item = pending.get(key);
-        if (!item) continue;
-        pending.delete(key);
-        clearTimeout(item.timer);
-        item.resolve({
-          status: Number(message.status ?? (message.error ? 1 : 0)),
-          stdout: String(message.stdout ?? ""),
-          stderr: String(message.stderr ?? ""),
-          ...(Object.prototype.hasOwnProperty.call(message, "value") ? { value: message.value } : {}),
-          ...(message.error ? { error: message.error } : {}),
-        });
-      }
-    };
+    const decoder = createHostLinkMessageDecoder((message) => {
+      if (message?.type !== "result" || message.id == null) return;
+      const key = String(message.id);
+      const item = pending.get(key);
+      if (!item) return;
+      pending.delete(key);
+      clearTimeout(item.timer);
+      item.resolve({
+        status: Number(message.status ?? (message.error ? 1 : 0)),
+        stdout: String(message.stdout ?? ""),
+        stderr: String(message.stderr ?? ""),
+        ...(Object.prototype.hasOwnProperty.call(message, "value") ? { value: message.value } : {}),
+        ...(message.error ? { error: message.error } : {}),
+      });
+    });
 
     const execute = (source, { timeoutMs = 60_000 } = {}) => {
       if (socket.destroyed) return Promise.reject(new Error(`HostLink profile ${name} is disconnected`));
@@ -309,7 +455,7 @@ export async function startHostLinkServer({
         }, effectiveTimeout);
         pending.set(id, { resolve, reject, timer });
         try {
-          socket.write(Buffer.from(`${JSON.stringify({ type: "execute", id, source: String(source) })}\n`, "utf8"));
+          socket.write(encodeHostLinkMessage({ type: "execute", id, source: String(source) }));
         } catch (error) {
           pending.delete(id);
           clearTimeout(timer);
@@ -331,13 +477,14 @@ export async function startHostLinkServer({
     endpoints.set(name, endpoint);
 
     socket.on("data", (chunk) => {
-      endpoint.receiveBuffer = endpoint.receiveBuffer.length
-        ? Buffer.concat([endpoint.receiveBuffer, Buffer.from(chunk)])
-        : Buffer.from(chunk);
-      consume();
+      try { decoder.push(chunk); }
+      catch { removeEndpoint(endpoint); }
     });
     socket.resume();
-    consume();
+    if (rest?.length) {
+      try { decoder.push(rest); }
+      catch { removeEndpoint(endpoint); return; }
+    }
     socket.once("end", () => removeEndpoint(endpoint));
     socket.once("close", () => removeEndpoint(endpoint));
     socket.once("error", () => removeEndpoint(endpoint));
@@ -358,7 +505,7 @@ export async function startHostLinkServer({
       connectedAt: Date.now(),
       busy: false,
       nextRequestId: 1,
-      waitingPoll: null,
+      waitingPolls: new Set(),
       livenessTimer: null,
       rejectPending(error) {
         for (const item of pending.values()) {
@@ -369,12 +516,11 @@ export async function startHostLinkServer({
       },
       closeTransport() {
         clearTimeout(endpoint.livenessTimer);
-        if (endpoint.waitingPoll) {
-          const waiting = endpoint.waitingPoll;
-          endpoint.waitingPoll = null;
+        for (const waiting of endpoint.waitingPolls) {
           clearTimeout(waiting.timer);
           if (!waiting.res.writableEnded) sendJson(waiting.res, { sessionId: endpoint.sessionId, closed: true }, { status: 410 });
         }
+        endpoint.waitingPolls.clear();
       },
     };
 
@@ -384,13 +530,14 @@ export async function startHostLinkServer({
       endpoint.livenessTimer.unref?.();
     };
 
-    const flushPoll = () => {
-      if (!endpoint.waitingPoll || queue.length === 0) return;
-      const waiting = endpoint.waitingPoll;
-      endpoint.waitingPoll = null;
-      clearTimeout(waiting.timer);
-      const command = queue.shift();
-      if (!waiting.res.writableEnded) sendJson(waiting.res, { sessionId: endpoint.sessionId, command });
+    const flushPolls = () => {
+      while (endpoint.waitingPolls.size > 0 && queue.length > 0) {
+        const waiting = endpoint.waitingPolls.values().next().value;
+        endpoint.waitingPolls.delete(waiting);
+        clearTimeout(waiting.timer);
+        const command = queue.shift();
+        if (!waiting.res.writableEnded) sendJson(waiting.res, { sessionId: endpoint.sessionId, command });
+      }
     };
 
     endpoint.resolveResult = (message) => {
@@ -412,27 +559,21 @@ export async function startHostLinkServer({
 
     endpoint.holdPoll = (res) => {
       touch();
-      if (endpoint.waitingPoll) {
-        const previous = endpoint.waitingPoll;
-        endpoint.waitingPoll = null;
-        clearTimeout(previous.timer);
-        if (!previous.res.writableEnded) sendJson(previous.res, { sessionId: endpoint.sessionId, idle: true });
-      }
       if (queue.length) {
         sendJson(res, { sessionId: endpoint.sessionId, command: queue.shift() });
         return;
       }
+      const waiting = { res, timer: null };
       const timer = setTimeout(() => {
-        if (endpoint.waitingPoll?.res !== res) return;
-        endpoint.waitingPoll = null;
+        if (!endpoint.waitingPolls.delete(waiting)) return;
         if (!res.writableEnded) sendJson(res, { sessionId: endpoint.sessionId, idle: true });
       }, 15_000);
       timer.unref?.();
-      endpoint.waitingPoll = { res, timer };
+      waiting.timer = timer;
+      endpoint.waitingPolls.add(waiting);
       res.once("close", () => {
-        if (endpoint.waitingPoll?.res !== res) return;
-        clearTimeout(timer);
-        endpoint.waitingPoll = null;
+        if (!endpoint.waitingPolls.delete(waiting)) return;
+        clearTimeout(waiting.timer);
       });
     };
 
@@ -449,7 +590,7 @@ export async function startHostLinkServer({
         pending.set(id, { resolve, reject, timer });
         queue.push({ type: "execute", id, source: String(source) });
         touch();
-        flushPoll();
+        flushPolls();
       });
     };
 
@@ -507,7 +648,7 @@ export async function startHostLinkServer({
     endpoint.holdPoll(res);
   };
 
-  const acceptProxy = (endpoint, proxy, rest = Buffer.alloc(0)) => {
+  const acceptLegacyProxy = (endpoint, proxy, rest = Buffer.alloc(0)) => {
     endpoint.busy = true;
     endpoint.proxy = proxy;
     endpoint.socket.off("data", endpoint.onIdleData);
@@ -541,6 +682,38 @@ export async function startHostLinkServer({
     if (rest.length) endpoint.socket.write(rest);
     endpoint.socket.resume();
     proxy.resume();
+  };
+
+  const acceptMessageProxy = (endpoint, proxy, rest = Buffer.alloc(0)) => {
+    const id = `s${endpoint.nextStreamId++}`;
+    const stream = { id, proxy, remoteClosed: false };
+    endpoint.streams.set(id, stream);
+    proxy.write(`HOSTLINK/1 READY ${endpoint.shell}\n`);
+    endpoint.send({ type: "stream.open", id });
+
+    const sendData = (chunk) => {
+      if (!chunk?.length || endpoint.streams.get(id) !== stream) return;
+      endpoint.send({ type: "stream.data", id, data: encodeHostLinkBytes(chunk) });
+    };
+    const cleanup = () => {
+      if (endpoint.streams.get(id) !== stream) return;
+      endpoint.streams.delete(id);
+      if (!stream.remoteClosed && !endpoint.socket.destroyed) {
+        try { endpoint.send({ type: "stream.end", id }); } catch {}
+      }
+    };
+
+    proxy.on("data", sendData);
+    proxy.once("end", cleanup);
+    proxy.once("close", cleanup);
+    proxy.once("error", cleanup);
+    if (rest.length) sendData(rest);
+    proxy.resume();
+  };
+
+  const acceptProxy = (endpoint, proxy, rest = Buffer.alloc(0)) => {
+    if (endpoint.transport === "message") acceptMessageProxy(endpoint, proxy, rest);
+    else acceptLegacyProxy(endpoint, proxy, rest);
   };
 
   const server = http.createServer((req, res) => {
@@ -682,7 +855,8 @@ export async function startHostLinkServer({
         const { line, rest } = await readHandshakeLine(stream);
         const handshake = parseRemoteHandshake(line);
         if (handshake.kind === "execution") acceptExecutionRemote(handshake, stream, rest);
-        else acceptRemote(handshake, stream, rest);
+        else if (handshake.kind === "shell") acceptMessageShellRemote(handshake, stream, rest);
+        else acceptLegacyRemote(handshake, stream, rest);
       } catch {
         if (stream) stream.destroy();
         else socket.destroy();
@@ -711,7 +885,7 @@ export async function startHostLinkServer({
         writeHttpError(socket, "409 Conflict", "HostLink interactive profile does not expose a shell stream");
         return;
       }
-      if (endpoint.busy) {
+      if (endpoint.transport !== "message" && endpoint.busy) {
         writeHttpError(socket, "409 Conflict", "HostLink profile busy");
         return;
       }

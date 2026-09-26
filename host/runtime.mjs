@@ -874,18 +874,20 @@ export function attachConnectedProfile(name, adapter, metadata = {}) {
       throw new Error(`profile ${JSON.stringify(profile.on)} is already registered by a Host flow`);
     }
   }
-  const providesFiles = metadata.files === true || (metadata.files == null && String(metadata.shell || "").trim() !== "");
+  const fileOps = metadata.fileOps && typeof metadata.fileOps === "object" ? metadata.fileOps : null;
+  const providesFiles = Boolean(fileOps) || metadata.files === true || (metadata.files == null && String(metadata.shell || "").trim() !== "");
   const connected = Object.freeze({
     ...profile,
     capabilities: Object.freeze([
       ...profile.capabilities,
-      ...(providesFiles ? ["write", "patch"] : []),
+      ...(fileOps ? ["read", "readBytes", "write", "writeBytes", "patch"] : providesFiles ? ["write", "patch"] : []),
     ]),
     connected: true,
     connectionId: String(metadata.connectionId || ""),
     shell: String(metadata.shell || ""),
     language: String(metadata.language || ""),
     kind: String(metadata.kind || "execution"),
+    fileOps,
     description: metadata.description == null ? profile.description : String(metadata.description),
   });
   connectedProfiles.set(profile.on, connected);
@@ -2051,6 +2053,7 @@ export function createHostApi(
     if (!connected || !connected.capabilities.includes("write") || !connected.capabilities.includes("patch")) return null;
     return createHostLinkFileOps({
       shell: connected.shell,
+      fileOps: connected.fileOps,
       execute(command, options = {}) {
         return hostApi.run(
           { on: connected.on, maxOutputChars: options.maxOutputChars },
@@ -2169,12 +2172,30 @@ export function createHostApi(
       return fsFor().workspace;
     },
     read(...args) {
+      const remote = connectedFileOpsFor(args[0]);
+      if (remote && connectedProfiles.get(String(args[0]?.on || "").trim().toLowerCase())?.capabilities.includes("read")) {
+        return remote.read(args[1]);
+      }
       return fsFor().read(...args);
+    },
+    readBytes(...args) {
+      const remote = connectedFileOpsFor(args[0]);
+      if (remote && connectedProfiles.get(String(args[0]?.on || "").trim().toLowerCase())?.capabilities.includes("readBytes")) {
+        return remote.readBytes(args[1]);
+      }
+      return fsFor().readBytes(...args);
     },
     write(...args) {
       const remote = connectedFileOpsFor(args[0]);
       if (remote) return remote.write(args[1], args[2]);
       return fsFor().write(...args);
+    },
+    writeBytes(...args) {
+      const remote = connectedFileOpsFor(args[0]);
+      if (remote && connectedProfiles.get(String(args[0]?.on || "").trim().toLowerCase())?.capabilities.includes("writeBytes")) {
+        return remote.writeBytes(args[1], args[2]);
+      }
+      return fsFor().writeBytes(...args);
     },
     replace(...args) {
       return fsFor().replace(...args);

@@ -407,7 +407,8 @@ async function atomicWriteFile(record, contents) {
     `.${path.basename(targetPath)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`,
   );
   try {
-    await fs.writeFile(tmp, contents, "utf8");
+    if (typeof contents === "string") await fs.writeFile(tmp, contents, "utf8");
+    else await fs.writeFile(tmp, contents);
     if (!needsLinuxMeta(record) && existing && Number.isInteger(existing.mode)) {
       await fs.chmod(tmp, existing.mode & 0o777);
     }
@@ -427,6 +428,13 @@ async function atomicWriteFile(record, contents) {
     await fs.unlink(tmp).catch(() => {});
     throw error;
   }
+}
+
+function normalizeByteBody(value) {
+  if (Buffer.isBuffer(value)) return Buffer.from(value);
+  if (value instanceof ArrayBuffer) return Buffer.from(value);
+  if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  throw fileError("host.writeBytes body must be a Buffer, ArrayBuffer, or ArrayBuffer view.");
 }
 
 function splitFileLines(text) {
@@ -613,6 +621,15 @@ export function createHostFsApi(slot, { resolveProfile = null } = {}) {
       const stat = await inspectPath(resolved);
       if (!stat) throw fileError(`file not found: ${resolved.native}`);
       return fs.readFile(resolved.native);
+    },
+    async writeBytes(first, second, third, fourth) {
+      const { profile, filePath, body, opts } = writeArgs(first, second, third, fourth);
+      const bytes = normalizeByteBody(body);
+      const resolved = resolve(filePath, opts, profile);
+      return withPathLocks([resolved.native], async () => {
+        await atomicWriteFile(resolved, bytes);
+        return { path: resolved.native, bytes: bytes.length };
+      });
     },
     async write(first, second, third, fourth) {
       const { profile, filePath, body, opts } = writeArgs(first, second, third, fourth);

@@ -16,6 +16,13 @@ function byteLength(text) {
   return Buffer.byteLength(String(text), "utf8");
 }
 
+function normalizeBytes(value) {
+  if (Buffer.isBuffer(value)) return Buffer.from(value);
+  if (value instanceof ArrayBuffer) return Buffer.from(value);
+  if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  throw new TypeError("HostLink byte body must be a Buffer, ArrayBuffer, or ArrayBuffer view");
+}
+
 function normalizePath(filePath) {
   const value = String(filePath ?? "");
   if (!value) throw new Error("HostLink file path must be non-empty");
@@ -163,14 +170,14 @@ export async function applyHostLinkPatch(v4aText, backend) {
   return { added, modified, deleted };
 }
 
-export function createHostLinkFileOps({ shell, execute }) {
+export function createHostLinkFileOps({ shell, execute, fileOps = null }) {
   const normalized = normalizeHostLinkShell(shell);
-  if (typeof execute !== "function") throw new TypeError("HostLink file ops require execute(command, options)");
+  if (!fileOps && typeof execute !== "function") throw new TypeError("HostLink file ops require execute(command, options)");
   const run = async (command, label, { maxOutputChars = 20000 } = {}) => {
     const result = await execute(command, { maxOutputChars });
     return { result, label };
   };
-  const backend = {
+  const shellBackend = {
     async readOptional(filePath) {
       const { result } = await run(hostLinkReadTextCommand(normalized, filePath), `HostLink read failed for ${filePath}`, {
         maxOutputChars: REMOTE_IO_OUTPUT_CHARS,
@@ -188,12 +195,58 @@ export function createHostLinkFileOps({ shell, execute }) {
       if (result?.status !== 0 || result?.error) throw commandFailure(`HostLink delete failed for ${filePath}`, result);
     },
   };
+  const backend = fileOps ? {
+    async readBytesOptional(filePath) {
+      const value = await fileOps.readBytes(normalizePath(filePath), { missingOk: true });
+      return value == null ? null : normalizeBytes(value);
+    },
+    async readOptional(filePath) {
+      const bytes = await this.readBytesOptional(filePath);
+      return bytes == null ? null : bytes.toString("utf8");
+    },
+    async writeBytes(filePath, bytes) {
+      await fileOps.writeBytes(normalizePath(filePath), normalizeBytes(bytes));
+    },
+    async write(filePath, body) {
+      await this.writeBytes(filePath, Buffer.from(String(body), "utf8"));
+    },
+    async remove(filePath) {
+      await fileOps.remove(normalizePath(filePath));
+    },
+  } : {
+    ...shellBackend,
+    async readBytesOptional(filePath) {
+      const text = await shellBackend.readOptional(filePath);
+      return text == null ? null : Buffer.from(text, "utf8");
+    },
+    async writeBytes(filePath, bytes) {
+      await shellBackend.write(filePath, normalizeBytes(bytes).toString("utf8"));
+    },
+  };
   return Object.freeze({
+    async read(filePath) {
+      const path = normalizePath(filePath);
+      const text = await backend.readOptional(path);
+      if (text == null) throw new Error(`file not found: ${path}`);
+      return { path, text, bytes: byteLength(text) };
+    },
+    async readBytes(filePath) {
+      const path = normalizePath(filePath);
+      const bytes = await backend.readBytesOptional(path);
+      if (bytes == null) throw new Error(`file not found: ${path}`);
+      return bytes;
+    },
     async write(filePath, body) {
       if (typeof body !== "string") throw new TypeError("host.write body must be a string.");
       const path = normalizePath(filePath);
       await backend.write(path, body);
       return { path, bytes: byteLength(body) };
+    },
+    async writeBytes(filePath, body) {
+      const path = normalizePath(filePath);
+      const bytes = normalizeBytes(body);
+      await backend.writeBytes(path, bytes);
+      return { path, bytes: bytes.length };
     },
     patch(v4aText) {
       return applyHostLinkPatch(v4aText, backend);
