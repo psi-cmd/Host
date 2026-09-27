@@ -819,6 +819,29 @@ return { bash, pwsh, locked, catalog: host.environments };
   }
 });
 
+test("windows-bash raw bang preserves payloads beyond the Git Bash argv limit", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Git Bash argv truncation is Windows-specific");
+    return;
+  }
+  const body = "x".repeat(12_000);
+  try {
+    const result = await runHostEdit([
+      "! windows-bash run r",
+      "cat <<'HOST_LONG_PAYLOAD' | wc -c",
+      body,
+      "HOST_LONG_PAYLOAD",
+      "! <EOF>",
+      "return r;",
+    ].join("\n"));
+    assert.equal(result.value.status, 0);
+    assert.equal(result.value.stderr, "");
+    assert.equal(Number(result.value.stdout.trim()), body.length + 1);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("windows-pwsh-admin is built-in, console-only, and raw-bang-execution-only", async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");

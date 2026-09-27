@@ -952,11 +952,19 @@ function spawnPowerShellOneShot(profile, command) {
 }
 
 function spawnGitBashOneShot(profile, command) {
-  return spawn(profile.exe, ["--login", "-c", command], {
-    stdio: ["ignore", "pipe", "pipe"],
+  const proc = spawn(profile.exe, ["--login", "-s"], {
+    stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
     env: { ...process.env, AGENT_HARNESS: "host" },
   });
+  // Git for Windows truncates a sufficiently large `bash -c <command>` argv
+  // near 8 KiB while still allowing bash to exit successfully (for example,
+  // with an unterminated heredoc warning). Raw bang cells are specifically
+  // meant to preserve large literal shell payloads, so feed the one-shot
+  // script through stdin instead of the Windows process command line.
+  proc.stdin.on("error", () => {});
+  proc.stdin.end(command);
+  return proc;
 }
 
 function spawnWslBashOneShot(profile, command) {
