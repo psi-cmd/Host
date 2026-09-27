@@ -256,6 +256,11 @@ export async function loadElevatedCapability(name, host, opts) {
   return factory({ host, background, secrets, cacheDir }, opts);
 }
 
+/**
+ * @deprecated Host no longer exposes this destructive helper. Runtime refreshes
+ * should call loadElevatedCapability() again; permanent removal is a direct
+ * deletion of the registered capability directory.
+ */
 export function removeElevatedCapability(name) {
   const key = normalizeElevatedName(name);
   const dir = itemDir(key);

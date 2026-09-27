@@ -175,9 +175,11 @@ return host.ns.paths;
 `);
   assert.equal(first.value.cacheDir, elevatedCapabilityCacheDir("path-lab"));
   fs.writeFileSync(path.join(first.value.cacheDir, "keep.txt"), "keep");
-  const removed = await runHostEdit('return host.elevated.remove("path-lab");', { id: first.id });
-  assert.equal(removed.value.removed, true);
-  assert.equal(fs.existsSync(path.join(libraryDir, "path-lab")), false);
+  await assert.rejects(
+    () => runHostEdit('return host.elevated.remove("path-lab");', { id: first.id }),
+    /elevated\.remove\(name\) is deprecated and does not delete anything.*elevated\.load\(name, opts\) again.*newly returned object.*delete its capability folder directly/i,
+  );
+  assert.equal(fs.existsSync(path.join(libraryDir, "path-lab")), true, "deprecated remove must be non-destructive");
   assert.equal(fs.readFileSync(path.join(first.value.cacheDir, "keep.txt"), "utf8"), "keep");
 });
 

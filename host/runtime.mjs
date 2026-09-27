@@ -59,7 +59,6 @@ import {
   readElevatedDoc,
   readElevatedSource,
   registerElevatedCapability,
-  removeElevatedCapability,
 } from "./elevated.mjs";
 
 export const HOST_DISTRO = process.platform === "win32" ? "Windows" : process.env.WSL_DISTRO_NAME || "WSL";
@@ -2397,11 +2396,10 @@ export function createHostApi(
         if (!applyGate.active) {
           throw new HostEditError("host.elevated.remove is only valid during this apply", flowId);
         }
-        try {
-          return removeElevatedCapability(name);
-        } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-        }
+        throw new HostEditError(
+          "host.elevated.remove(name) is deprecated and does not delete anything. To reload/refresh a capability, call host.elevated.load(name, opts) again and use the newly returned object. To permanently delete a registered capability, delete its capability folder directly.",
+          flowId,
+        );
       },
     },
     async run(profile, line, diagnostics = null) {
