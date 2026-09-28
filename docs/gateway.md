@@ -8,7 +8,6 @@
 - `oauth/` contains provider storage and discovery helpers.
 - `logging/` contains HTTP access and page-bridge JSONL logging.
 - `article/` contains article PDF and structured-content tool handlers.
-- `wsl-tools.mjs` owns WSL/Windows shell and PTY sessions.
 - `http-forward.mjs` provides generic configured HTTP/Upgrade forwarding to loopback services. It has no HostLink-specific behavior.
 
 ## HostLink reverse profiles
@@ -67,9 +66,6 @@ The bootstrap scripts derive their HostLink URLs inside Host from the incoming r
 
 Builtin OAuth scopes are:
 
-- `wsl.shell` for session discovery, creation, reads, close, resize, and interrupt.
-- `wsl.shell.control` for `run_wsl_shell_command` and `write_wsl_pty`.
-- `read` for the unified session-output reader.
 - `article_pdf` for PDF job start, wait, and cancel.
 - `article_content` for structured article start, wait, get, and cancel.
 
@@ -125,8 +121,8 @@ curl -sS -X POST "http://127.0.0.1:10820/v1/local-mcp/reload?scope=host"
 
 The gateway also provides `GET_FUNCTION_SCHEMA` for fetching real schemas on demand. A source may expose its own upstream `README_FIRST` instead of using the synthetic mechanism; Host does this.
 
-## Shell and article tools
+## Article tools
 
-WSL shell and PTY sessions persist while the gateway process is alive, but are not restored after restart. Shell IDs start at `101`; PTY IDs start at `201`. `MCP_WSL_DISTRO=Windows` selects native PowerShell/ConPTY while retaining the public WSL tool names.
+The former `wsl.shell`, `wsl.shell.control`, and `read` shell/PTY tools were retired in favour of the Host console (`scope=host`).
 
 Article PDF and structured-content tools share one `zotero-pdf-downloader` runtime and browser session. Start a job, poll its wait tool, and page completed structured content with `article_content_get` rather than requesting an entire paper in one response.

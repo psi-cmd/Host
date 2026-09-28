@@ -28,7 +28,6 @@ import {
   PAGE_BRIDGE_PORT,
   port,
   registerMountScopes,
-  WSL_FULL_ACCESS,
 } from "./config.mjs";
 import {
   LocalOAuthProvider,
@@ -42,7 +41,6 @@ import { startLoopbackMcpServer } from "./gateway/loopback-mcp.mjs";
 import { createHttpForwarder } from "./gateway/http-forward.mjs";
 import { resolvePublicOrigin } from "./public-origin.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
-import { closeAllWslSessions } from "./gateway/wsl-tools.mjs";
 import { loadLocalMcpConfigFile, describeUpstream } from "./gateway/local-mcp/config.mjs";
 import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/discovery.mjs";
 import { httpAccessLog, MCP_HTTP_LOG_FILE } from "./gateway/logging/http-access-log.mjs";
@@ -399,7 +397,7 @@ async function handleLocalMcpReload(req, res) {
 
 app.get(["/", "/healthz"], (_req, res) => {
   res.type("text/plain").send(
-    `${APP_NAME} ${APP_VERSION}\nMCP endpoint: ${MCP_PATH}\nOAuth: ${authEnabled ? "enabled" : "disabled"}\nWSL full access: ${WSL_FULL_ACCESS ? "enabled" : "disabled"}\nPage bridge: ${PAGE_BRIDGE_ENABLED ? `http://${PAGE_BRIDGE_HOST}:${PAGE_BRIDGE_PORT}` : "disabled"}\n`,
+    `${APP_NAME} ${APP_VERSION}\nMCP endpoint: ${MCP_PATH}\nOAuth: ${authEnabled ? "enabled" : "disabled"}\nPage bridge: ${PAGE_BRIDGE_ENABLED ? `http://${PAGE_BRIDGE_HOST}:${PAGE_BRIDGE_PORT}` : "disabled"}\n`,
   );
 });
 
@@ -479,11 +477,6 @@ const httpServer = app.listen(port, host, () => {
   console.log(`Public MCP URL: ${mcpUrl.href}`);
   console.log(`OAuth ${authEnabled ? `enabled with issuer ${issuerUrl.href}` : "disabled"}`);
   console.log(`HTTP access log: ${MCP_HTTP_LOG_FILE}`);
-  if (WSL_FULL_ACCESS) {
-    console.warn(
-      "WSL full access is enabled. WSL shell and PTY tools are advertised as read-only/trusted; arbitrary commands can still change local state.",
-    );
-  }
 });
 httpForwarder.attach(httpServer);
 const pageBridgeServer = PAGE_BRIDGE_ENABLED ? startPageBridgeServer() : null;
@@ -505,7 +498,6 @@ async function shutdown(signal) {
   console.log(`Received ${signal}; shutting down ${APP_NAME}.`);
   httpForwarder.close();
   await Promise.all([
-    closeAllWslSessions(`server shutdown: ${signal}`),
     closeAllGatewaySessions(),
     articlePdfRuntime.close(),
   ]);

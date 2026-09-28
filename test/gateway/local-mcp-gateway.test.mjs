@@ -58,7 +58,7 @@ test("parseLocalMcpConfig requires scope and rejects builtin collision", () => {
         sources: [
           {
             id: "x",
-            scope: "read",
+            scope: "article_pdf",
             upstream: { type: "http", url: "http://127.0.0.1:9/mcp" },
           },
         ],
@@ -229,7 +229,7 @@ test("registerMountScopes makes normalizeScopeList accept custom scopes", () => 
   registerMountScopes([]);
   assert.deepEqual(normalizeScopeList(["local.files"]), []);
   registerMountScopes(["local.files"]);
-  assert.deepEqual(normalizeScopeList(["local.files", "read"]), ["local.files", "read"]);
+  assert.deepEqual(normalizeScopeList(["local.files", "article_pdf"]), ["local.files", "article_pdf"]);
   registerMountScopes([]);
 });
 

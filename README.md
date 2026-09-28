@@ -22,7 +22,7 @@ The repository root is intentionally limited to entrypoints, operator configurat
 - `load-secrets.mjs` — shared `secrets.env` loader.
 - `local_mcp.json` — loopback HTTP/stdio MCP mounts exposed by scope.
 - `host_mcp.json` — optional MCP servers mounted inside `host.ns.mcp`.
-- `gateway/` — gateway assembly, OAuth, logging, article tools, WSL tools, and page bridge.
+- `gateway/` — gateway assembly, OAuth, logging, article tools, and the page write bridge.
 - `host/` — Host MCP runtime, files, consoles, browser/CDP, observations, and tests.
 - `host-elevated/` — capability-owned implementation, tests, documentation, and resources.
 - `scripts/` — operator scripts and standalone prototypes.
@@ -64,10 +64,9 @@ npm test
 
 ## MCP surfaces
 
-Builtin scopes are `wsl.shell`, `wsl.shell.control`, `read`, `article_pdf`, and `article_content`. Additional scopes come from `local_mcp.json`. A client chooses exposed tools with the endpoint query, for example:
+Builtin scopes are `article_pdf` and `article_content`; shell and file work goes through the `host` scope. Additional scopes come from `local_mcp.json`. A client chooses exposed tools with the endpoint query, for example:
 
 ```text
-/mcp?scope=wsl.shell,wsl.shell.control
 /mcp?scope=host
 /mcp?scope=article_content
 ```

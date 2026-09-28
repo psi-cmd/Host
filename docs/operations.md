@@ -15,7 +15,7 @@ npm install
 ./run_server.sh
 ```
 
-The wrappers retain deployment defaults for port `10820`, public origin `https://home.example.com/`, WSL distro `Ubuntu`, and log redirection. Set `MCP_PUBLIC_ORIGIN` to move the deployment to another public hostname; MCP, OAuth, and HostLink public URLs are derived from that one origin. Plain `npm start` uses the configuration defaults from `config.mjs`, including port `8787`.
+The wrappers retain deployment defaults for port `10820`, public origin `https://home.example.com/`, and log redirection. Set `MCP_PUBLIC_ORIGIN` to move the deployment to another public hostname; MCP, OAuth, and HostLink public URLs are derived from that one origin. Plain `npm start` uses the configuration defaults from `config.mjs`, including port `8787`.
 
 ## OAuth
 
@@ -44,13 +44,9 @@ ChatGPT connector testing requires a reachable HTTPS endpoint. Point `MCP_PUBLIC
 
 Gateway data remains anchored by root `config.mjs`; Host cache paths above are anchored to the project root.
 
-## Shell backend
+## Host defaults
 
-`MCP_WSL_DISTRO` normally names a WSL distro. Values `Windows`, `win32`, `powershell`, or `pwsh` select native Windows PowerShell; `MCP_POWERSHELL_EXE` may select `powershell.exe` or `pwsh.exe`. Public tool names remain unchanged.
-
-Session limits, command deadlines, output caps, and PTY sizes use the existing `MCP_WSL_*` variables. A zero PTY or bridge buffer cap means the gateway does not deliberately discard old unread output. `MCP_WSL_FULL_ACCESS=true` changes MCP impact annotations for trusted private use; it is not a sandbox.
-
-Timed-out shell commands close their session so the server is not left behind a busy command. OAuth state persists across restart; shell and PTY sessions do not.
+`MCP_WSL_USER`, `MCP_WSL_COMMAND_TIMEOUT_MS`, `MCP_WSL_MAX_COMMAND_TIMEOUT_MS`, and `MCP_WSL_MAX_OUTPUT_CHARS` still set the Host console's default WSL user, command deadline, deadline ceiling, and output cap. The gateway no longer runs its own shell or PTY sessions.
 
 ## Verification
 

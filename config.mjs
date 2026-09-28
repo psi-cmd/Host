@@ -14,23 +14,14 @@ export const port = Number(process.env.PORT ?? 8787);
 export const host = process.env.HOST ?? "0.0.0.0";
 export const authEnabled = process.env.MCP_REQUIRE_AUTH !== "false";
 
-export const WSL_SHELL_SCOPE = "wsl.shell";
-export const WSL_SHELL_CONTROL_SCOPE = "wsl.shell.control";
-export const READ_SCOPE = "read";
 /** Builtin scopes only; local_mcp mount scopes are registered separately at runtime. */
 export const BUILTIN_OAUTH_SCOPES = [
-  WSL_SHELL_SCOPE,
-  WSL_SHELL_CONTROL_SCOPE,
-  READ_SCOPE,
   ARTICLE_PDF_SCOPE,
   ARTICLE_CONTENT_SCOPE,
 ];
 /** @deprecated Prefer BUILTIN_OAUTH_SCOPES or getKnownScopes(); kept as builtin list for compatibility. */
 export const OAUTH_SCOPES = BUILTIN_OAUTH_SCOPES;
 export const ACCEPTED_SCOPE_ALIASES = {
-  [WSL_SHELL_SCOPE]: [WSL_SHELL_SCOPE],
-  [WSL_SHELL_CONTROL_SCOPE]: [WSL_SHELL_CONTROL_SCOPE],
-  [READ_SCOPE]: [READ_SCOPE],
   [ARTICLE_PDF_SCOPE]: [ARTICLE_PDF_SCOPE],
   [ARTICLE_CONTENT_SCOPE]: [ARTICLE_CONTENT_SCOPE],
 };
@@ -94,32 +85,11 @@ export const NON_EXPIRING_TOKEN_EXPIRES_AT = 253402300799;
 export const OAUTH_STORE_FILE =
   process.env.MCP_OAUTH_STORE_FILE ?? fileURLToPath(new URL("./data/oauth-store.json", import.meta.url));
 
-export const WSL_DISTRO = process.env.MCP_WSL_DISTRO ?? "debian";
-/** True when MCP_WSL_DISTRO selects the native Windows PowerShell backend instead of WSL. */
-export const IS_WINDOWS_SHELL_BACKEND = /^(windows|win32|powershell|pwsh)$/i.test(
-  String(WSL_DISTRO).trim(),
-);
-export const POWERSHELL_EXE = process.env.MCP_POWERSHELL_EXE ?? "powershell.exe";
-export const WSL_USER =
-  process.env.MCP_WSL_USER ??
-  (IS_WINDOWS_SHELL_BACKEND ? process.env.USERNAME || process.env.USER || "Windows" : "psi-cmd");
+// Defaults the Host runtime still reads (names kept for existing MCP_WSL_* settings).
+export const WSL_USER = process.env.MCP_WSL_USER ?? "psi-cmd";
 export const WSL_COMMAND_TIMEOUT_MS = Number(process.env.MCP_WSL_COMMAND_TIMEOUT_MS ?? 30000);
 export const WSL_MAX_COMMAND_TIMEOUT_MS = Number(process.env.MCP_WSL_MAX_COMMAND_TIMEOUT_MS ?? 300000);
 export const WSL_MAX_OUTPUT_CHARS = Number(process.env.MCP_WSL_MAX_OUTPUT_CHARS ?? 20000);
-export const WSL_MAX_SHELL_SESSIONS = Number(
-  process.env.MCP_WSL_MAX_SHELL_SESSIONS ?? process.env.MCP_WSL_MAX_SESSIONS ?? 10,
-);
-export const WSL_MAX_PTY_SESSIONS = Number(
-  process.env.MCP_WSL_MAX_PTY_SESSIONS ?? process.env.MCP_WSL_MAX_SESSIONS ?? 10,
-);
-export const WSL_PTY_DEFAULT_COLS = Number(process.env.MCP_WSL_PTY_COLS ?? 100);
-export const WSL_PTY_DEFAULT_ROWS = Number(process.env.MCP_WSL_PTY_ROWS ?? 30);
-export const WSL_PTY_READ_TIMEOUT_MS = Number(process.env.MCP_WSL_PTY_READ_TIMEOUT_MS ?? 3000);
-export const WSL_PTY_IDLE_MS = Number(process.env.MCP_WSL_PTY_IDLE_MS ?? 300);
-export const WSL_PTY_MAX_BUFFER_CHARS = Number(process.env.MCP_WSL_PTY_MAX_BUFFER_CHARS ?? 0);
-export const WSL_FULL_ACCESS =
-  envFlagEnabled("MCP_WSL_FULL_ACCESS") ||
-  process.argv.slice(2).some((arg) => arg === "--wsl-full-access" || arg === "--full-access");
 
 export const PAGE_BRIDGE_ENABLED = process.env.MCP_PAGE_BRIDGE_ENABLED !== "false";
 export const PAGE_BRIDGE_HOST = process.env.MCP_PAGE_BRIDGE_HOST ?? "127.0.0.1";
@@ -140,7 +110,6 @@ export const MCP_HTTP_LOG_FILE =
 export const MCP_LOOPBACK_ENABLED = process.env.MCP_LOOPBACK_ENABLED !== "false";
 export const MCP_LOOPBACK_HOST = process.env.MCP_LOOPBACK_HOST ?? "127.0.0.1";
 export const MCP_LOOPBACK_PORT = Number(process.env.MCP_LOOPBACK_PORT ?? 8790);
-export const WSL_SHELL_BRIDGE_MAX_BUFFER_CHARS = Number(process.env.MCP_WSL_SHELL_BRIDGE_MAX_BUFFER_CHARS ?? 0);
 
 export function describeError(error) {
   if (!(error instanceof Error)) return String(error);
@@ -162,6 +131,3 @@ export function toolMetaForScopes(scopes) {
   };
 }
 
-export function wslToolAnnotations({ readOnly = false } = {}) {
-  return { readOnlyHint: WSL_FULL_ACCESS || readOnly };
-}
