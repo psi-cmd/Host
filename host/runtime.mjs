@@ -36,6 +36,7 @@ import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFr
 import { storeHostMedia } from "./media-store.mjs";
 import { encodePowerShellCommand, psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
 import { FLOW_ID_RULE, isValidFlowId } from "./flow-id.mjs";
+import { errorCodeOf, GENERIC_ERROR_CODE, HostError } from "./errors.mjs";
 import { BangSyntaxError, transformBangCells } from "./bang.mjs";
 import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi } from "./apply-trace.mjs";
 import { createHostLinkFileOps } from "./link-files.mjs";
@@ -118,11 +119,21 @@ const RAW_BANG_RUN_HINT =
   "This shell parse failure may be genuine shell syntax, but an inline command passed through JavaScript can also be changed by string/template escaping. " +
   "Inspect the exact command; if escaping is plausible, retry with a first-column raw bang run/console cell so the command reaches the shell literally.";
 
-export class HostEditError extends Error {
-  constructor(message, sessionId = "") {
-    super(message);
+export class HostEditError extends HostError {
+  constructor(message, sessionId = "", { code, cause, details } = {}) {
+    super(code || GENERIC_ERROR_CODE, message, { cause, details, flowId: sessionId || undefined });
     this.name = "HostEditError";
     this.sessionId = sessionId || "";
+  }
+
+  /** Bind any error to a flow while keeping its code, details and cause. */
+  static wrap(error, sessionId = "") {
+    // structure-allow: lossy-error-rewrap — this is the wrapper; code, details and cause are kept below
+    return new HostEditError(error instanceof Error ? error.message : String(error), sessionId, {
+      code: errorCodeOf(error) || undefined,
+      cause: error,
+      details: error?.details,
+    });
   }
 }
 
@@ -1245,14 +1256,14 @@ function createTailBuffer(maxChars = HOST_MAX_OUTPUT_CHARS) {
 function commandTimeoutError(timeoutMs) {
   const error = new Error(`Command timed out after ${timeoutMs}ms`);
   error.name = "TimeoutError";
-  error.code = "ERR_HOST_COMMAND_TIMEOUT";
+  error.code = "HOST_COMMAND_TIMEOUT";
   error.timeoutMs = timeoutMs;
   return error;
 }
 
 function consoleExitError(reason) {
   const error = new Error(`Host console closed before the command completed: ${reason}`);
-  error.code = "ERR_HOST_CONSOLE_CLOSED";
+  error.code = "HOST_CONSOLE_CLOSED";
   return error;
 }
 
@@ -1292,7 +1303,7 @@ function shellParseBangHint(result, { rawBang = false } = {}) {
 }
 
 function publicRunResult(result, env = {}, diagnostics = {}) {
-  const helperHint = result?.error?.code === "ERR_PROFILE_HELPER_AUTO_INJECT" ? result.error.hint : null;
+  const helperHint = result?.error?.code === "PROFILE_HELPER_AUTO_INJECT" ? result.error.hint : null;
   const hint = helperHint || shellParseBangHint(result, diagnostics);
   return {
     id: result.id,
@@ -2022,7 +2033,7 @@ function namespaceConsoleHandle(flowId) {
       try {
         parsed = requireProfileLine(first, second, "host.ns.console.run");
       } catch (error) {
-        throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        throw HostEditError.wrap(error, flowId);
       }
       const prepared = withWorkspaceCwd(flowId, parsed.profile);
       if (resolveFlowProfile(flowId, prepared).runtime === "windows-pwsh-admin") {
@@ -2184,7 +2195,7 @@ async function withHostEditError(flowId, fn) {
   try {
     return await fn();
   } catch (error) {
-    throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+    throw HostEditError.wrap(error, flowId);
   }
 }
 
@@ -2225,7 +2236,7 @@ function createHostInboxApi(flowId, applyGate) {
       try {
         return readHostMailHistory(flowId, options);
       } catch (error) {
-        throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        throw HostEditError.wrap(error, flowId);
       }
     },
     pendingCount(options = {}) {
@@ -2341,7 +2352,7 @@ export function createHostApi(
       decoded = decode(input);
       if (decoded.path) decoded = decode(await fsFor().readBytes(decoded.path, opts));
     } catch (error) {
-      throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+      throw HostEditError.wrap(error, flowId);
     }
     const observation = { observe: kind, mimeType: decoded.mimeType, bytes: decoded.bytes };
     if (applyGate.mediaMode !== "handle") {
@@ -2392,7 +2403,7 @@ export function createHostApi(
             capabilities: [...profile.capabilities],
           };
         } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          throw HostEditError.wrap(error, flowId);
         }
       },
       async inject(name, options = {}) {
@@ -2419,7 +2430,7 @@ export function createHostApi(
           }
           return injected;
         } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          throw HostEditError.wrap(error, flowId);
         }
       },
       get(name) {
@@ -2566,7 +2577,7 @@ export function createHostApi(
         try {
           return await listHostFridaProcesses();
         } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          throw HostEditError.wrap(error, flowId);
         }
       },
       async attach(target) {
@@ -2578,7 +2589,7 @@ export function createHostApi(
           applyGate.extraIds.add(handle.id);
           return handle;
         } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          throw HostEditError.wrap(error, flowId);
         }
       },
     },
@@ -2596,7 +2607,7 @@ export function createHostApi(
         try {
           return readElevatedDoc(name);
         } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          throw HostEditError.wrap(error, flowId);
         }
       },
       source(name) {
@@ -2606,7 +2617,7 @@ export function createHostApi(
         try {
           return readElevatedSource(name);
         } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          throw HostEditError.wrap(error, flowId);
         }
       },
       async register(input) {
@@ -2616,7 +2627,7 @@ export function createHostApi(
         try {
           return await registerElevatedCapability(input);
         } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          throw HostEditError.wrap(error, flowId);
         }
       },
       async load(name, opts) {
@@ -2626,7 +2637,7 @@ export function createHostApi(
         try {
           return await loadElevatedCapability(name, hostApi, opts);
         } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          throw HostEditError.wrap(error, flowId);
         }
       },
       remove(name) {
@@ -2653,7 +2664,7 @@ export function createHostApi(
           { rawBang: diagnostics === RAW_BANG_RUN },
         );
       } catch (error) {
-        throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+        throw HostEditError.wrap(error, flowId);
       }
     },
     message(targetId, message) {
@@ -3112,7 +3123,7 @@ function failWithSession(sessionId, error, traceback = "") {
     if (traceback && !error.hostTraceback) error.hostTraceback = traceback;
     throw error;
   }
-  const wrapped = new HostEditError(error instanceof Error ? error.message : String(error), sessionId);
+  const wrapped = HostEditError.wrap(error, sessionId);
   if (traceback) wrapped.hostTraceback = traceback;
   throw wrapped;
 }

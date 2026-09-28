@@ -1,3 +1,5 @@
+import { HostError } from "./errors.mjs";
+
 /**
  * Codex apply-patch (V4A) parser and in-memory chunk apply.
  * Ported from openai/codex `codex-rs/apply-patch` (parser.rs, streaming_parser.rs,
@@ -15,23 +17,25 @@ const CHANGE_CONTEXT_MARKER = "@@ ";
 const EMPTY_CHANGE_CONTEXT_MARKER = "@@";
 const ENVIRONMENT_ID_MARKER = "*** Environment ID:";
 
-export class PatchParseError extends Error {
+export class PatchParseError extends HostError {
   constructor(message, lineNumber) {
     super(
+      "PATCH_PARSE_ERROR",
       lineNumber != null
         ? `invalid hunk at line ${lineNumber}, ${message}`
         : `invalid patch: ${message}`,
+      { details: lineNumber != null ? { lineNumber } : undefined },
     );
     this.name = "PatchParseError";
     this.lineNumber = lineNumber;
   }
 }
 
-export class PatchApplyError extends Error {
+export class PatchApplyError extends HostError {
   constructor(message, details = {}) {
-    super(message);
+    const { code, ...rest } = details;
+    super(code || "PATCH_APPLY_ERROR", message, { details: rest });
     this.name = "PatchApplyError";
-    this.code = details.code || "PATCH_APPLY_ERROR";
     if (details.filePath != null) this.filePath = details.filePath;
     if (details.hunkIndex != null) this.hunkIndex = details.hunkIndex;
     if (details.matchMode != null) this.matchMode = details.matchMode;
@@ -448,7 +452,7 @@ function computeReplacements(originalLines, filePath, chunks) {
       const idx = seekSequence(originalLines, [chunk.changeContext], lineIndex, false);
       if (idx < 0) {
         throw new PatchApplyError(
-          `PATCH_NO_CONTEXT_MATCH: update hunk ${chunkIndex + 1} in ${filePath} found 0 matches for change context ${JSON.stringify(chunk.changeContext)}`,
+          `update hunk ${chunkIndex + 1} in ${filePath} found 0 matches for change context ${JSON.stringify(chunk.changeContext)}`,
           { code: "PATCH_NO_CONTEXT_MATCH", filePath, hunkIndex: chunkIndex + 1 },
         );
       }
@@ -472,13 +476,13 @@ function computeReplacements(originalLines, filePath, chunks) {
     }
     if (found < 0) {
       throw new PatchApplyError(
-        `PATCH_NO_HUNK_MATCH: Failed to find expected lines for update hunk ${chunkIndex + 1} in ${filePath}; found 0 matches after line ${lineIndex + 1}; expected ${pattern.length} line(s) ${patchLinesPreview(pattern)}${closestPartialMatch(originalLines, pattern, lineIndex)}`,
+        `Failed to find expected lines for update hunk ${chunkIndex + 1} in ${filePath}; found 0 matches after line ${lineIndex + 1}; expected ${pattern.length} line(s) ${patchLinesPreview(pattern)}${closestPartialMatch(originalLines, pattern, lineIndex)}`,
         { code: "PATCH_NO_HUNK_MATCH", filePath, hunkIndex: chunkIndex + 1 },
       );
     }
     if (match.secondIndex >= 0) {
       throw new PatchApplyError(
-        `PATCH_AMBIGUOUS_HUNK_MATCH: update hunk ${chunkIndex + 1} in ${filePath} matched multiple locations at lines ${formatLineList(match.matches.map((index) => index + 1))}${match.matches.length >= MAX_REPORTED_MATCHES ? " (and possibly more)" : ""} using ${match.mode} matching. Add leading context that is unique to the target, or start the hunk with "@@ <line>" naming a unique line above it. Candidates:\n${ambiguousCandidates(originalLines, match.matches).join("\n")}`,
+        `update hunk ${chunkIndex + 1} in ${filePath} matched multiple locations at lines ${formatLineList(match.matches.map((index) => index + 1))}${match.matches.length >= MAX_REPORTED_MATCHES ? " (and possibly more)" : ""} using ${match.mode} matching. Add leading context that is unique to the target, or start the hunk with "@@ <line>" naming a unique line above it. Candidates:\n${ambiguousCandidates(originalLines, match.matches).join("\n")}`,
         {
           code: "PATCH_AMBIGUOUS_HUNK_MATCH",
           filePath,

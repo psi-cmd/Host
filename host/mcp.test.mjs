@@ -248,7 +248,8 @@ test("raw bang patch failures return the exact hunk diagnosis and bang referent"
     });
     assert.equal(result.isError, true);
     const payload = JSON.parse(result.content[0].text);
-    assert.match(payload.error, /^PATCH_NO_HUNK_MATCH:/);
+    assert.equal(payload.code, "PATCH_NO_HUNK_MATCH");
+    assert.doesNotMatch(payload.error, /^PATCH_NO_HUNK_MATCH:/, "the code lives in payload.code, not in the message");
     assert.match(payload.error, /found 0 matches/);
     assert.match(payload.traceback, /bang\[1\]@L2 patch windows-bash/);
     assert.match(payload.traceback, /PATCH_NO_HUNK_MATCH/);

@@ -155,6 +155,7 @@ export function buildHostApplyEntry({
     ms: Number(ms) || 0,
     ok,
     error: ok ? null : error instanceof Error ? error.message : String(error),
+    errorCode: ok ? null : typeof error?.code === "string" && error.code ? error.code : "HOST_ERROR",
     source: text,
     sourceChars: text.length,
     sourceSha256: sourceSha256(text),

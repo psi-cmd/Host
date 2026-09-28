@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveHostEnvironment, wslEnvironmentOn } from "./environments.mjs";
 import { shSingleQuote } from "./shell-quote.mjs";
+import { HostError } from "./errors.mjs";
 import { applyChunksToText, parsePatch } from "./v4a.mjs";
 
 export const DEFAULT_FILE_WSL_USER = process.env.MCP_WSL_USER || (process.platform === "win32" ? "psi-cmd" : process.env.USER || "psi-cmd");
@@ -16,8 +17,8 @@ const MNT_DRIVE_RE = /^\/mnt\/([A-Za-z])(?:\/(.*))?$/;
 const GIT_BASH_DRIVE_RE = /^\/([A-Za-z])(?:\/(.*))?$/;
 const OTHER_UNC_RE = /^\\\\[^\\]/;
 
-function fileError(message) {
-  const error = new Error(message);
+function fileError(message, code = "HOST_FILE_ERROR", details) {
+  const error = new HostError(code, message, { details });
   error.name = "HostFileError";
   return error;
 }
@@ -648,12 +649,14 @@ export function createHostFsApi(slot, { resolveProfile = null } = {}) {
         const { text } = await loadFileText(resolved);
         const matches = countExact(text, oldText);
         if (matches === 0) {
-          throw fileError(`HOST_REPLACE_NO_MATCH: host.replace found 0 matches in ${resolved.native}`);
+          throw fileError(`host.replace found 0 matches in ${resolved.native}`, "HOST_REPLACE_NO_MATCH");
         }
         const replaceAll = Boolean(opts.replaceAll);
         if (matches > 1 && !replaceAll) {
           throw fileError(
-            `HOST_REPLACE_AMBIGUOUS_MATCH: host.replace found ${matches} matches in ${resolved.native}; pass { replaceAll: true } to replace every occurrence`,
+            `host.replace found ${matches} matches in ${resolved.native}; pass { replaceAll: true } to replace every occurrence`,
+            "HOST_REPLACE_AMBIGUOUS_MATCH",
+            { matches },
           );
         }
         const next = replaceAll

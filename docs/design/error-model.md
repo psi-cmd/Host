@@ -1,6 +1,11 @@
 # Design: structured Host errors
 
-Status: proposed.
+Status: accepted; steps 1–4 implemented, step 5 (capability error classes) pending.
+
+Decisions: the `CODE: ` message prefix is removed (the code travels only in
+`code`), and codes use `<AREA>_<CONDITION>` without an `ERR_` prefix:
+`HOST_COMMAND_TIMEOUT`, `HOST_CONSOLE_CLOSED`, `HOST_LINK_BODY_TOO_LARGE`,
+`PROFILE_HELPER_AUTO_INJECT`.
 
 ## Problem
 
@@ -44,11 +49,10 @@ Status: proposed.
 
 ## Compatibility
 
-- Existing codes keep their spelling; agents and the manual already use them.
-  New codes use `<AREA>_<CONDITION>` (for example `PROFILE_NOT_CONNECTED`).
-- During the transition the `error` string keeps its `CODE: ` prefix, so
-  current tests and audits continue to work; it can be dropped once they
-  read `code`.
+Existing `PATCH_*` and `HOST_REPLACE_*` codes keep their spelling. The four
+`ERR_`-prefixed codes were renamed once, together with the manual. Messages no
+longer start with the code; readers use the `code` property / payload field,
+and tracebacks render errors as `Name[CODE]: message`.
 
 ## Rollout
 
@@ -58,11 +62,3 @@ Status: proposed.
 3. Move patch/replace/run codes onto the `code` property.
 4. Add `code`/`details` to the MCP payload and `errorCode` to the apply history.
 5. Migrate capability error classes one capability at a time.
-
-## Open questions
-
-- Should the `CODE: ` message prefix be removed after step 4, or kept for
-  human readability in chat transcripts?
-- Should the `ERR_` prefix of `ERR_HOST_COMMAND_TIMEOUT` and
-  `ERR_HOST_CONSOLE_CLOSED` be normalized to the `<AREA>_<CONDITION>` style,
-  accepting a one-time manual change?

@@ -107,7 +107,7 @@ export function profileHelperRepairError(profileName, options = {}, cause = null
     + `or explicitly run host.profiles.inject(${JSON.stringify(info.on)}).`,
   );
   error.name = "ProfileHelperInjectionError";
-  error.code = "ERR_PROFILE_HELPER_AUTO_INJECT";
+  error.code = "PROFILE_HELPER_AUTO_INJECT";
   error.hint = `Inspect ${info.cacheDir}/${info.entry} and ${info.cacheDir}/${info.state}; preserve working locator knowledge, update the failing locator/validator, then retry.`;
   error.helper = info.helper;
   error.cacheDir = info.cacheDir;

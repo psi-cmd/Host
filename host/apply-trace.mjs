@@ -80,7 +80,8 @@ function errorText(error, stringLimit = DEFAULT_STRING_LIMIT) {
   if (error instanceof Error) {
     const message = String(error.message || "");
     const rendered = message.length > stringLimit ? `<string ${message.length} chars>` : message;
-    return `${error.name || "Error"}: ${rendered}`;
+    const code = typeof error.code === "string" && error.code ? `[${error.code}]` : "";
+    return `${error.name || "Error"}${code}: ${rendered}`;
   }
   const text = String(error);
   return text.length > stringLimit ? `<string ${text.length} chars>` : text;

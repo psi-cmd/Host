@@ -805,7 +805,7 @@ test("Windows PowerShell bootstrap connects with ClientWebSocket", { skip: proce
     { on: "win-ws", timeoutMs: 2000, maxOutputChars: 4000 },
     `$child = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoLogo','-NoProfile','-Command','Start-Sleep -Seconds 30'; Set-Content -LiteralPath '${escapedTreePidPath}' -NoNewline -Value $child.Id; Wait-Process -Id $child.Id`,
   );
-  assert.equal(treeResult.error?.code, "ERR_HOST_COMMAND_TIMEOUT", childStderr);
+  assert.equal(treeResult.error?.code, "HOST_COMMAND_TIMEOUT", childStderr);
   await waitFor(async () => {
     try { return (await fsp.readFile(treePidPath, "utf8")).trim(); }
     catch { return ""; }
@@ -878,7 +878,7 @@ test("POSIX HostLink bootstrap kills the whole stream process group on cancellat
     { on: "posix-tree", timeoutMs: 1000, maxOutputChars: 4000 },
     `sleep 30 & child=$!; printf '%s' "$child" > ${quotedTreePidPath}; wait "$child"`,
   );
-  assert.equal(result.error?.code, "ERR_HOST_COMMAND_TIMEOUT", childStderr);
+  assert.equal(result.error?.code, "HOST_COMMAND_TIMEOUT", childStderr);
   await waitFor(async () => {
     try { return (await fsp.readFile(treePidPath, "utf8")).trim(); }
     catch { return ""; }

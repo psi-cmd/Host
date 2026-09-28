@@ -27,7 +27,7 @@ export function readJsonRequest(req, maxBytes = 1024 * 1024) {
     req.on("data", (chunk) => {
       bytes += chunk.length;
       if (bytes > maxBytes) {
-        reject(Object.assign(new Error("HostLink HTTP execution request is too large"), { code: "ERR_HOST_LINK_BODY_TOO_LARGE" }));
+        reject(Object.assign(new Error("HostLink HTTP execution request is too large"), { code: "HOST_LINK_BODY_TOO_LARGE" }));
         req.destroy();
         return;
       }
@@ -143,7 +143,7 @@ export async function handleHttpExecutionRequest(req, res, { findSession, regist
   try {
     message = await readJsonRequest(req);
   } catch (error) {
-    sendJson(res, { error: String(error?.message || error) }, { status: error?.code === "ERR_HOST_LINK_BODY_TOO_LARGE" ? 413 : 400 });
+    sendJson(res, { error: String(error?.message || error) }, { status: error?.code === "HOST_LINK_BODY_TOO_LARGE" ? 413 : 400 });
     return;
   }
   if (!message || typeof message !== "object" || Array.isArray(message)) {

@@ -71,8 +71,8 @@ These deviate from the target above. Do not copy them; shrink them.
    `host/desktop.mjs` should become capabilities.
 2. Profiles are dispatched by kind in `host/runtime.mjs` (separate shell and
    direct sessions, fileOps routing) instead of through one interface.
-3. Errors are flat: `HostEditError` has no code and is rebuilt from messages;
-   codes such as `PATCH_NO_HUNK_MATCH` live only in message text.
+3. Capability error classes (`ChatGPTCapabilityError`, `PluginAdapterError`,
+   `HostGuiTargetError`) do not yet extend `HostError` (`host/errors.mjs`).
 4. Process-global slots in `host/runtime.mjs` and the ChatGPT capability
    (`wake-state.mjs` and others).
 5. About eight independent JSON/JSONL stores, each with its own versioning.

@@ -719,7 +719,7 @@ return { normal, large, timeout, spawnError };
     assert.equal(result.value.large.error, null);
     assert.equal(result.value.timeout.status, null);
     assert.equal(result.value.timeout.error.name, "TimeoutError");
-    assert.equal(result.value.timeout.error.code, "ERR_HOST_COMMAND_TIMEOUT");
+    assert.equal(result.value.timeout.error.code, "HOST_COMMAND_TIMEOUT");
     assert.equal(result.value.timeout.error.timeoutMs, 20);
     assert.equal(result.value.timeout.timedOut, undefined);
     assert.equal(result.value.spawnError.status, null);
@@ -779,7 +779,7 @@ test("persistent console exposes its terminal result across applies", async (t) 
     );
     assert.equal(timeout.value.status, null);
     assert.equal(timeout.value.error.name, "TimeoutError");
-    assert.equal(timeout.value.error.code, "ERR_HOST_COMMAND_TIMEOUT");
+    assert.equal(timeout.value.error.code, "HOST_COMMAND_TIMEOUT");
     assert.equal(timeout.value.timedOut, undefined);
 
     const terminal = await runHostEdit(`return host.ns.console.lastResult;`, { id: flowId });
@@ -1064,7 +1064,7 @@ test("auto-inject failure blocks the user command and gives the agent a repair t
   }, { connectionId, kind: "interactive", language: "javascript" });
   try {
     const result = await runHostEdit(`return await host.run({ on: "${on}" }, "globalThis.userCommandRan = true");`);
-    assert.equal(result.value.error.code, "ERR_PROFILE_HELPER_AUTO_INJECT");
+    assert.equal(result.value.error.code, "PROFILE_HELPER_AUTO_INJECT");
     assert.match(result.value.error.message, /previous helper implementation/i);
     assert.match(result.value.error.message, /608830/);
     assert.match(result.value.hint, /preserve working locator knowledge/i);

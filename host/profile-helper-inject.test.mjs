@@ -59,7 +59,7 @@ test("helper cache presence and repair error point back to previous implementati
   fs.writeFileSync(new URL("state.json", dir), JSON.stringify({ bindings: { service: { moduleId: "7", confidence: 0.72 } } }), "utf8");
   assert.equal(cachedProfileHelperExists("inject-test-js", { helper }), true);
   const error = profileHelperRepairError("inject-test-js", { helper }, new Error("locator drift"));
-  assert.equal(error.code, "ERR_PROFILE_HELPER_AUTO_INJECT");
+  assert.equal(error.code, "PROFILE_HELPER_AUTO_INJECT");
   assert.match(error.message, /previous helper implementation/i);
   assert.match(error.message, /helper\.js/);
   assert.match(error.message, /moduleId/);

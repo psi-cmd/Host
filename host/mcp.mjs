@@ -22,6 +22,7 @@ import {
   takeHostMail,
 } from "./runtime.mjs";
 import { getReadmeReceipt, setReadmeReceipt } from "./readme-receipts.mjs";
+import { errorCodeOf, GENERIC_ERROR_CODE } from "./errors.mjs";
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
@@ -213,6 +214,8 @@ export async function handleHostEvalTool({ code, timeout, id }, { mediaMode = "i
             {
               id: sessionId,
               error: error instanceof Error ? error.message : String(error),
+              code: errorCodeOf(error) ?? GENERIC_ERROR_CODE,
+              ...(error?.details ? { details: error.details } : {}),
               ...(error?.hostTraceback ? { traceback: String(error.hostTraceback) } : {}),
               ...(hint ? { hint } : {}),
               ...(mail.length ? { mail } : {}),
