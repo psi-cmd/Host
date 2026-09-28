@@ -23,8 +23,8 @@ the shared part to `host-elevated/shared/` instead.
 
 ## Where new code goes
 
-- A new way to run commands or reach a machine → a Host profile transport in
-  `host/` (see "Host kernel" below).
+- A new way to run commands or reach a machine → a profile driver in
+  `host/profiles/` (see "Host kernel" below).
 - A feature for one website, application or domain (ChatGPT, YouTube,
   REAPER, a browser workflow) → a capability in `host-elevated/<name>/`.
 - Something two capabilities need → `host-elevated/shared/`.
@@ -40,10 +40,15 @@ browser (with its Turnstile helper), GUI/desktop automation and Frida.
 Domain-specific features (one website, application or workflow) are elevated
 capabilities.
 
-Every profile, whatever its transport (local shell, WSL, HostLink, SSH helper,
-interactive executor), should implement one interface — `run`, `open`,
-`readBytes`, `writeBytes` and a declared capability list — so the runtime
-dispatches on capabilities instead of on profile kinds.
+Every profile, whatever its transport, resolves to a driver in
+`host/profiles/` (`registry.mjs` documents the shape): `local.mjs` for the
+built-in Windows and WSL shells, `adapter.mjs` for adapter profiles
+registered by a flow (including the SSH helpers in `ssh.mjs`), and
+`hostlink.mjs` for connected HostLink machines and interactive worlds. A
+driver declares its capabilities and provides `bind`, `run`, `open` and
+`files`; `runtime.mjs` dispatches only on those declarations, and a missing
+capability is a `PROFILE_CAPABILITY_MISSING` error. A new transport is a new
+driver (or an adapter), not a branch in the runtime.
 
 ## Conventions
 
@@ -79,13 +84,11 @@ match the target above, so new code need not imitate it. It is not a work
 list: do not change code because it appears here, and re-examine each item
 rather than trust it — a later reviewer may well conclude it is fine.
 
-1. Profiles are dispatched by kind in `host/runtime.mjs` (separate shell and
-   direct sessions, fileOps routing) instead of through one interface.
-2. Two MCP aggregation layers: the gateway mounts `local_mcp.json`, and Host
+1. Two MCP aggregation layers: the gateway mounts `local_mcp.json`, and Host
    mounts `host_mcp.json`, which includes the gateway itself.
-3. Tests that read module source text (ChatGPT, YouTube and Bilibili
+2. Tests that read module source text (ChatGPT, YouTube and Bilibili
    definitions).
-4. `windows-elevated-pwsh.mjs` uses "elevated" for administrator privilege.
+3. `windows-elevated-pwsh.mjs` uses "elevated" for administrator privilege.
 
 ## Review
 

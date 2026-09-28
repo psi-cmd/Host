@@ -383,7 +383,7 @@ function bindProfile(opts = {}, flowProfiles = null) {
   try {
     return resolveProfile(opts, flowProfiles);
   } catch (error) {
-    throw new HostEditError(error instanceof Error ? error.message : String(error));
+    throw new HostEditError(error instanceof Error ? error.message : String(error), "", { cause: error });
   }
 }
 
