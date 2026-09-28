@@ -1,16 +1,9 @@
 import { applyChunksToText, parsePatch } from "./v4a.mjs";
 import { normalizeHostLinkShell } from "./link-profile.mjs";
+import { psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
 
 const REMOTE_MISSING_STATUS = 44;
 const REMOTE_IO_OUTPUT_CHARS = 12_000_000;
-
-function shQuote(value) {
-  return `'${String(value).replaceAll("'", "'\"'\"'")}'`;
-}
-
-function psQuote(value) {
-  return `'${String(value).replaceAll("'", "''")}'`;
-}
 
 function byteLength(text) {
   return Buffer.byteLength(String(text), "utf8");
@@ -39,12 +32,12 @@ export function hostLinkReadTextCommand(shell, filePath) {
   const p = normalizePath(filePath);
   if (normalized === "pwsh") {
     return [
-      `$p = ${psQuote(p)}`,
+      `$p = ${psSingleQuote(p)}`,
       `if (-not [IO.File]::Exists($p)) { exit ${REMOTE_MISSING_STATUS} }`,
       `[Console]::Write([Convert]::ToBase64String([IO.File]::ReadAllBytes($p)))`,
     ].join("; ");
   }
-  const qp = shQuote(p);
+  const qp = shSingleQuote(p);
   return `p=${qp}; if [ ! -f "$p" ]; then exit ${REMOTE_MISSING_STATUS}; fi; base64 < "$p" | tr -d '\\r\\n'`;
 }
 
@@ -54,15 +47,15 @@ export function hostLinkWriteTextCommand(shell, filePath, body) {
   const b64 = encodedBody(body);
   if (normalized === "pwsh") {
     return [
-      `$p = ${psQuote(p)}`,
+      `$p = ${psSingleQuote(p)}`,
       `$dir = [IO.Path]::GetDirectoryName($p)`,
       `if ($dir) { [IO.Directory]::CreateDirectory($dir) | Out-Null }`,
       `$tmp = $p + '.hostlink.' + $PID`,
       `try { [IO.File]::WriteAllBytes($tmp, [Convert]::FromBase64String('${b64}')); Move-Item -LiteralPath $tmp -Destination $p -Force } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } }`,
     ].join("; ");
   }
-  const qp = shQuote(p);
-  const qdata = shQuote(b64);
+  const qp = shSingleQuote(p);
+  const qdata = shSingleQuote(b64);
   return [
     `p=${qp}`,
     `d=${'${p%/*}'}`,
@@ -79,9 +72,9 @@ export function hostLinkDeleteCommand(shell, filePath) {
   const normalized = normalizeHostLinkShell(shell);
   const p = normalizePath(filePath);
   if (normalized === "pwsh") {
-    return `$p = ${psQuote(p)}; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }`;
+    return `$p = ${psSingleQuote(p)}; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }`;
   }
-  return `p=${shQuote(p)}; if [ -e "$p" ] || [ -L "$p" ]; then rm -f "$p"; fi`;
+  return `p=${shSingleQuote(p)}; if [ -e "$p" ] || [ -L "$p" ]; then rm -f "$p"; fi`;
 }
 
 function commandFailure(label, result) {

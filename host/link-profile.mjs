@@ -1,14 +1,7 @@
 import { fileURLToPath } from "node:url";
+import { psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
 
 const LINK_PROXY = fileURLToPath(new URL("./link-proxy.mjs", import.meta.url));
-
-function shQuote(value) {
-  return `'${String(value).replaceAll("'", "'\"'\"'")}'`;
-}
-
-function psQuote(value) {
-  return `'${String(value).replaceAll("'", "''")}'`;
-}
 
 function defaultEnd(marker) {
   return new RegExp(`\\n?${marker}:(\\d+)\\r?\\n?`);
@@ -16,7 +9,7 @@ function defaultEnd(marker) {
 
 function shFrame(command, marker) {
   return [
-    `__host_link_command=${shQuote(command)}`,
+    `__host_link_command=${shSingleQuote(command)}`,
     'eval "$__host_link_command"',
     "__host_link_status=$?",
     `printf '\\n${marker}:%s\\n' "$__host_link_status"`,
@@ -26,7 +19,7 @@ function shFrame(command, marker) {
 
 function pwshFrame(command, marker) {
   const b64 = Buffer.from(String(command), "utf8").toString("base64");
-  const markerText = psQuote(marker);
+  const markerText = psSingleQuote(marker);
   return `$__hostLinkCommand = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')); ` +
     `$__hostLinkStatus = 0; ` +
     `try { Remove-Variable LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue; ` +
@@ -42,18 +35,18 @@ function wrapOneShot(shell, command, cwd) {
   const text = String(cwd ?? "").trim();
   if (shell === "pwsh") {
     if (!text) return `& { ${command} }`;
-    return `& { Push-Location -LiteralPath ${psQuote(text)}; try { ${command} } finally { Pop-Location } }`;
+    return `& { Push-Location -LiteralPath ${psSingleQuote(text)}; try { ${command} } finally { Pop-Location } }`;
   }
   if (!text) return `(${command})`;
-  return `(cd ${shQuote(text)} && ${command})`;
+  return `(cd ${shSingleQuote(text)} && ${command})`;
 }
 
 function initForCwd(shell, cwd) {
   const text = String(cwd ?? "").trim();
   if (shell === "pwsh") {
-    return text ? `Set-Location -LiteralPath ${psQuote(text)}; (Get-Location).Path` : "Set-Location $HOME; (Get-Location).Path";
+    return text ? `Set-Location -LiteralPath ${psSingleQuote(text)}; (Get-Location).Path` : "Set-Location $HOME; (Get-Location).Path";
   }
-  return text ? `cd ${shQuote(text)} && pwd` : "cd ~ && pwd";
+  return text ? `cd ${shSingleQuote(text)} && pwd` : "cd ~ && pwd";
 }
 
 export function normalizeHostLinkShell(shell) {

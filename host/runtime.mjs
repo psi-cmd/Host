@@ -38,6 +38,7 @@ import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
 import { storeHostMedia } from "./media-store.mjs";
+import { encodePowerShellCommand, psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
 import { BangSyntaxError, transformBangCells } from "./bang.mjs";
 import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi } from "./apply-trace.mjs";
 import { createHostLinkFileOps } from "./link-files.mjs";
@@ -429,38 +430,26 @@ export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
 function wrapBashCommandWithCwd(command, cwd) {
   const cwdText = String(cwd ?? "").trim();
   if (!cwdText) return command;
-  return `cd ${bashSingleQuote(cwdText)} && ${command}`;
+  return `cd ${shSingleQuote(cwdText)} && ${command}`;
 }
 
 function wrapPowerShellCommandWithCwd(command, cwd) {
   const cwdText = String(cwd ?? "").trim();
   if (!cwdText) return command;
-  return `Set-Location -LiteralPath ${powershellSingleQuote(cwdText)}; ${command}`;
-}
-
-function bashSingleQuote(value) {
-  return `'${String(value).replaceAll("'", "'\"'\"'")}'`;
-}
-
-function powershellSingleQuote(value) {
-  return `'${String(value).replaceAll("'", "''")}'`;
+  return `Set-Location -LiteralPath ${psSingleQuote(cwdText)}; ${command}`;
 }
 
 function buildBashInitCwdCommand(cwd = "") {
   const cwdText = String(cwd ?? "").trim();
-  return cwdText ? `cd ${bashSingleQuote(cwdText)} && pwd` : "cd ~ && pwd";
+  return cwdText ? `cd ${shSingleQuote(cwdText)} && pwd` : "cd ~ && pwd";
 }
 
 function buildPowerShellInitCwdCommand(cwd = "") {
   const cwdText = String(cwd ?? "").trim();
   if (cwdText) {
-    return `Set-Location -LiteralPath ${powershellSingleQuote(cwdText)}; (Get-Location).Path`;
+    return `Set-Location -LiteralPath ${psSingleQuote(cwdText)}; (Get-Location).Path`;
   }
   return "Set-Location $HOME; (Get-Location).Path";
-}
-
-function encodePowerShellCommand(script) {
-  return Buffer.from(String(script), "utf16le").toString("base64");
 }
 
 function buildPowerShellStdinOneShotCommand() {
@@ -533,7 +522,7 @@ function spawnWindowsPowerShellHost(exe) {
 
 function buildBashRunScript(command, marker) {
   return [
-    `__mcp_command=${bashSingleQuote(command)}`,
+    `__mcp_command=${shSingleQuote(command)}`,
     'eval "$__mcp_command"',
     "__mcp_status=$?",
     `printf '\\n${marker}:%s\\n' "$__mcp_status"`,
@@ -620,14 +609,14 @@ function buildPythonRunScript(command, marker) {
 
 const PROFILE_PROTOCOLS = Object.freeze({
   bash: Object.freeze({
-    quote: bashSingleQuote,
+    quote: shSingleQuote,
     wrap: wrapBashCommandWithCwd,
     init: buildBashInitCwdCommand,
     frame: buildBashRunScript,
     end: defaultEndRegex,
   }),
   pwsh: Object.freeze({
-    quote: powershellSingleQuote,
+    quote: psSingleQuote,
     wrap: wrapPowerShellCommandWithCwd,
     init: buildPowerShellInitCwdCommand,
     frame: buildPowerShellRunScript,

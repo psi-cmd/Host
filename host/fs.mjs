@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveHostEnvironment, wslEnvironmentOn } from "./environments.mjs";
+import { shSingleQuote } from "./shell-quote.mjs";
 import { applyChunksToText, parsePatch } from "./v4a.mjs";
 
 export const DEFAULT_FILE_WSL_USER = process.env.MCP_WSL_USER || (process.platform === "win32" ? "psi-cmd" : process.env.USER || "psi-cmd");
@@ -301,10 +302,6 @@ export function pathMutexSize() {
   return pathMutexes.size;
 }
 
-function bashSingleQuote(value) {
-  return `'${String(value).replaceAll("'", "'\"'\"'")}'`;
-}
-
 function needsLinuxMeta(record) {
   return process.platform === "win32" && record?.kind === "wsl";
 }
@@ -349,7 +346,7 @@ function runWslScript(record, script, timeoutMs = 8_000) {
 async function inspectLinux(record) {
   // Feed bash via stdin (`-s`). Windows spawn would wrap `bash -c` in double
   // quotes and break inner `"$p"`. Keep this script free of `"` anyway.
-  const p = bashSingleQuote(record.posix);
+  const p = shSingleQuote(record.posix);
   const script = [
     `if [ -L ${p} ]; then printf symlink; exit 0; fi`,
     `if [ ! -e ${p} ]; then printf missing; exit 0; fi`,
@@ -373,7 +370,7 @@ async function inspectLinux(record) {
 
 async function chmodLinux(record, mode) {
   const octal = (mode & 0o777).toString(8).padStart(3, "0");
-  const script = `chmod ${octal} -- ${bashSingleQuote(record.posix)}`;
+  const script = `chmod ${octal} -- ${shSingleQuote(record.posix)}`;
   const result = await runWslScript(record, script);
   if (result.status !== 0) {
     throw fileError(

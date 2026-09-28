@@ -3,14 +3,7 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import net from "node:net";
 import { PassThrough } from "node:stream";
-
-function encodePowerShellCommand(script) {
-  return Buffer.from(String(script), "utf16le").toString("base64");
-}
-
-function psQuote(value) {
-  return "'" + String(value).replaceAll("'", "''") + "'";
-}
+import { encodePowerShellCommand, psSingleQuote } from "./shell-quote.mjs";
 
 function pipePath(token, channel) {
   return "\\\\.\\pipe\\chatgpt-host-admin-" + token + "-" + channel;
@@ -19,15 +12,15 @@ function pipePath(token, channel) {
 function helperScript({ exe, stdinPipe, stdoutPipe, stderrPipe, hostCommandEncoded }) {
   return [
     "$ErrorActionPreference = 'Stop'",
-    "$in = [IO.Pipes.NamedPipeClientStream]::new('.', " + psQuote(stdinPipe.slice(9)) + ", [IO.Pipes.PipeDirection]::In)",
-    "$out = [IO.Pipes.NamedPipeClientStream]::new('.', " + psQuote(stdoutPipe.slice(9)) + ", [IO.Pipes.PipeDirection]::Out)",
-    "$err = [IO.Pipes.NamedPipeClientStream]::new('.', " + psQuote(stderrPipe.slice(9)) + ", [IO.Pipes.PipeDirection]::Out)",
+    "$in = [IO.Pipes.NamedPipeClientStream]::new('.', " + psSingleQuote(stdinPipe.slice(9)) + ", [IO.Pipes.PipeDirection]::In)",
+    "$out = [IO.Pipes.NamedPipeClientStream]::new('.', " + psSingleQuote(stdoutPipe.slice(9)) + ", [IO.Pipes.PipeDirection]::Out)",
+    "$err = [IO.Pipes.NamedPipeClientStream]::new('.', " + psSingleQuote(stderrPipe.slice(9)) + ", [IO.Pipes.PipeDirection]::Out)",
     "$in.Connect(15000); $out.Connect(15000); $err.Connect(15000)",
     "$psi = [Diagnostics.ProcessStartInfo]::new()",
-    "$psi.FileName = " + psQuote(exe),
+    "$psi.FileName = " + psSingleQuote(exe),
     "$psi.UseShellExecute = $false; $psi.CreateNoWindow = $true",
     "$psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true",
-    "$psi.ArgumentList.Add('-NoLogo'); $psi.ArgumentList.Add('-NoProfile'); $psi.ArgumentList.Add('-ExecutionPolicy'); $psi.ArgumentList.Add('Bypass'); $psi.ArgumentList.Add('-EncodedCommand'); $psi.ArgumentList.Add(" + psQuote(hostCommandEncoded) + ")",
+    "$psi.ArgumentList.Add('-NoLogo'); $psi.ArgumentList.Add('-NoProfile'); $psi.ArgumentList.Add('-ExecutionPolicy'); $psi.ArgumentList.Add('Bypass'); $psi.ArgumentList.Add('-EncodedCommand'); $psi.ArgumentList.Add(" + psSingleQuote(hostCommandEncoded) + ")",
     "$p = [Diagnostics.Process]::new(); $p.StartInfo = $psi; [void]$p.Start()",
     "$a = $in.CopyToAsync($p.StandardInput.BaseStream)",
     "$b = $p.StandardOutput.BaseStream.CopyToAsync($out)",
@@ -44,8 +37,8 @@ function helperScript({ exe, stdinPipe, stdoutPipe, stderrPipe, hostCommandEncod
 function launcherScript(exe, encodedHelper) {
   return [
     "$ErrorActionPreference = 'Stop'",
-    "$args = @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand'," + psQuote(encodedHelper) + ")",
-    "$p = Start-Process -FilePath " + psQuote(exe) + " -Verb RunAs -ArgumentList $args -PassThru -Wait",
+    "$args = @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand'," + psSingleQuote(encodedHelper) + ")",
+    "$p = Start-Process -FilePath " + psSingleQuote(exe) + " -Verb RunAs -ArgumentList $args -PassThru -Wait",
     "exit $p.ExitCode"
   ].join("\n");
 }

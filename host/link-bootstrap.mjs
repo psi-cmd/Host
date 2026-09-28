@@ -1,10 +1,4 @@
-function shSingleQuote(value) {
-  return `'${String(value).replaceAll("'", "'\"'\"'")}'`;
-}
-
-function psSingleQuote(value) {
-  return `'${String(value).replaceAll("'", "''")}'`;
-}
+import { psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
 
 function normalizeWebSocketUrl(value) {
   const url = new URL(String(value));
