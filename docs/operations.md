@@ -37,7 +37,7 @@ ChatGPT connector testing requires a reachable HTTPS endpoint. Point `MCP_PUBLIC
 - `data/oauth-store.json` — persistent OAuth clients and tokens.
 - `data/page-bridge.log.jsonl` — page-bridge events and bounded previews.
 - `data/mcp-http.log.jsonl` — MCP HTTP access summaries without authorization values.
-- `.cache/host-apply/history.jsonl` — Host apply history.
+- `.cache/host-apply/history.jsonl` — Host apply history (rotated into `history-<UTC>.jsonl` archives at `HOST_APPLY_LOG_MAX_BYTES`, default 64 MiB).
 - `.cache/host-mail/history.jsonl` — persistent Host receive-mail history.
 - `.cache/host-elevated/<name>/` — ignored project capability runtime data.
 - `secrets.env` — ignored credentials and local tokens.

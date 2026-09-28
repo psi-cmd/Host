@@ -9,9 +9,11 @@ import {
   buildHostReadmeEntry,
   flushHostApplyLog,
   listHostApis,
+  listHostApplyLogArchives,
   logHostApply,
   logHostReadme,
   previewText,
+  readLastHostApplyAt,
   sourceSha256,
 } from "./apply-log.mjs";
 import { handleHostEvalTool, handleReadmeFirstTool, resolveReadmeFirst } from "./mcp.mjs";
@@ -331,4 +333,30 @@ test("handleHostEvalTool still reports an invalid caller id instead of failing w
   assert.equal(failed.isError, true);
   const payload = JSON.parse(failed.content[0].text);
   assert.match(payload.error, /host id must be/);
+});
+
+test("the live log rotates into archives and last-apply lookup still finds idle flows", async () => {
+  const previous = process.env.HOST_APPLY_LOG_MAX_BYTES;
+  process.env.HOST_APPLY_LOG_MAX_BYTES = "700";
+  try {
+    await logHostApply({ source: "return 1", result: { id: "flow-idle", value: 1 } });
+    for (let i = 0; i < 6; i += 1) {
+      await logHostApply({ source: "x".repeat(200), result: { id: "flow-busy", value: i } });
+    }
+    await flushHostApplyLog();
+    const archives = await listHostApplyLogArchives(logFile);
+    assert.ok(archives.length >= 1, "expected at least one archive");
+    assert.ok(fs.statSync(logFile).size <= 700);
+    const rows = [...archives, logFile].flatMap(readJsonl);
+    assert.equal(rows.filter((row) => row.id === "flow-busy").length, 6, "rotation must not lose rows");
+    const lastBusy = rows.filter((row) => row.id === "flow-busy").at(-1);
+    assert.equal(await readLastHostApplyAt("flow-busy"), Date.parse(lastBusy.at));
+    const idleRow = rows.find((row) => row.id === "flow-idle");
+    const idleInNewestArchive = readJsonl(archives.at(-1)).some((row) => row.id === "flow-idle");
+    assert.equal(await readLastHostApplyAt("flow-idle"), idleInNewestArchive ? Date.parse(idleRow.at) : 0);
+    assert.equal(await readLastHostApplyAt("flow-missing"), 0);
+  } finally {
+    if (previous === undefined) delete process.env.HOST_APPLY_LOG_MAX_BYTES;
+    else process.env.HOST_APPLY_LOG_MAX_BYTES = previous;
+  }
 });
