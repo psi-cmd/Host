@@ -84,7 +84,6 @@ The Host console is a stdio MCP mounted by the sample `local_mcp.json`. Call `RE
 - [Host console](docs/host-console.md)
 - [Local page bridge](docs/page-bridge.md)
 - [Operations, OAuth, state, and environment](docs/operations.md)
-- [CDP REPL prototype](docs/cdp-repl.md)
 - [Historical protocols](docs/legacy/)
 
 ## Repository rules
