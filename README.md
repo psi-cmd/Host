@@ -56,7 +56,7 @@ The deployment wrappers load `secrets.env` and retain their existing defaults:
 ./run_server.sh
 ```
 
-Repository workflow for agents and humans (trunk, task branches, worktrees, handoff): [docs/repo-workflow.md](docs/repo-workflow.md).
+Repository workflow for agents and humans (trunk, task branches, worktrees, handoff): [docs/repo-workflow.md](docs/repo-workflow.md). Code layout and conventions: [docs/architecture.md](docs/architecture.md).
 
 Run the test suite with:
 
