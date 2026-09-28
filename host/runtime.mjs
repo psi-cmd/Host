@@ -365,28 +365,58 @@ function queueHostMessage(fromFlowId, targetId, message) {
   return { from: String(fromFlowId), to: targetFlowId, queued: true };
 }
 
-export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
+// Every profile name resolves to a driver, and the kernel dispatches only on
+// what the driver declares:
+//   { on, info, capabilities, rawBangOnly, consoleScope,
+//     bind(bag) -> target, run(target, line, opts, id), open(id, target),
+//     files(context) -> fileOps | null, inject?(options) }
+// `info` is the public host.profiles.list()/get() row. `capabilities` is what
+// the kernel may use, which can exceed the public list (windows-pwsh-admin
+// lists only "console" but has always accepted file access).
+// Resolution keeps its historical precedence: flow-local, HostLink, built-in.
+// Registration rejects colliding names, so the order only matters for a
+// built-in that was unavailable when a same-named profile was registered.
+
+function profileOnOf(opts) {
+  const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
+  return String(bag.on ?? "").trim().toLowerCase();
+}
+
+/** The flow-local or HostLink driver for a name, or null for built-in/unknown names. */
+function registeredProfileDriver(on, flowProfiles = null) {
+  const flowLocal = flowProfiles?.get?.(on);
+  if (flowLocal) return adapterProfileDriver(flowLocal);
+  const connected = connectedProfiles.get(on);
+  return connected ? connectedProfileDriver(connected) : null;
+}
+
+function lookupProfileDriver(on, flowProfiles = null) {
+  return registeredProfileDriver(on, flowProfiles) || localProfileDriver(on);
+}
+
+function capabilityMissing(on, capability) {
+  return new HostError("PROFILE_CAPABILITY_MISSING", `profile ${JSON.stringify(on)} does not provide ${capability}`, {
+    details: { on, capability },
+  });
+}
+
+function bindProfile(opts = {}, flowProfiles = null) {
   try {
     const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
-    const on = String(bag.on ?? "").trim().toLowerCase();
-    const dynamic = dynamicProfiles?.get?.(on) || connectedProfiles.get(on);
-    if (dynamic) {
-      const allowed = new Set(["on", "cwd", "timeoutMs", "maxOutputChars"]);
-      for (const field of Object.keys(bag)) {
-        if (!allowed.has(field)) throw new Error(`profile ${JSON.stringify(on)} locks ${field}; change the registered profile instead.`);
-      }
-      return { ...dynamic, cwd: String(bag.cwd ?? "").trim() };
-    }
-    const env = resolveHostEnvironment(bag);
-    return { ...env, cwd: String(bag.cwd ?? "").trim() };
+    const driver = lookupProfileDriver(profileOnOf(bag), flowProfiles);
+    return { driver, target: driver.bind(bag) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!/is not an environment|unknown environment/.test(message)) throw new HostEditError(message);
-    const live = [...new Set([...(dynamicProfiles?.keys?.() ?? []), ...connectedProfiles.keys()])].sort();
+    const live = [...new Set([...(flowProfiles?.keys?.() ?? []), ...connectedProfiles.keys()])].sort();
     throw new HostEditError(
       `${message}. Connected HostLink and flow-local profiles right now: ${live.length ? live.join(", ") : "none"}; a HostLink machine appears only while its client is connected (check host.profiles.list()).`,
     );
   }
+}
+
+export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
+  return bindProfile(opts, dynamicProfiles).target;
 }
 
 function wrapBashCommandWithCwd(command, cwd) {
@@ -1014,16 +1044,7 @@ export function detachConnectedProfile(name, connectionId = "") {
 }
 
 export function listConnectedProfiles() {
-  return [...connectedProfiles.values()].map((profile) => ({
-    on: profile.on,
-    dynamic: false,
-    connected: true,
-    description: profile.description,
-    capabilities: [...profile.capabilities],
-    shell: profile.shell,
-    language: profile.language,
-    kind: profile.kind,
-  }));
+  return [...connectedProfiles.values()].map(connectedProfileInfo);
 }
 
 function spawnGitBashHost(profile) {
@@ -1112,54 +1133,284 @@ const RUNTIME_PROFILE_STRATEGIES = Object.freeze({
   }),
 });
 
-function runtimeStrategyFor(profile) {
-  if (profile?.runtime === "dynamic-profile") {
-    const adapter = profile.adapter;
-    return {
-      wrapCommandWithCwd(command) {
-        return command;
-      },
-      buildInitCwdCommand(cwd, runtimeProfile) {
-        const init = adapter.console?.init;
-        return init ? init(String(cwd ?? ""), profileContext(runtimeProfile, "console-init")) : null;
-      },
-      buildRunScript(command, marker, runtimeProfile) {
-        if (!adapter.console) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide console`);
-        const framed = adapter.console.frame(String(command), String(marker), profileContext(runtimeProfile, "console-run"));
-        if (framed == null || String(framed) === "") {
-          throw new Error(`profile ${JSON.stringify(profile.on)} console.frame returned an empty payload`);
-        }
-        return String(framed);
-      },
-      endRegex(marker, runtimeProfile) {
-        if (!adapter.console) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide console`);
-        const value = adapter.console.end(String(marker), profileContext(runtimeProfile, "console-end"));
-        if (value instanceof RegExp || Object.prototype.toString.call(value) === "[object RegExp]") {
-          return new RegExp(value.source, value.flags);
-        }
-        if (typeof value === "string" && value) return new RegExp(value);
-        throw new Error(`profile ${JSON.stringify(profile.on)} console.end must return RegExp or regex source`);
-      },
-      spawnPersistent(runtimeProfile) {
-        if (!adapter.console) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide console`);
-        return spawnProfileProcess(
-          adapter.console.spawn(profileContext(runtimeProfile, "console-spawn")),
-          `profile ${JSON.stringify(profile.on)} console.spawn`,
-          { persistent: true },
-        );
-      },
-      spawnOneShot(runtimeProfile, command) {
-        if (!adapter.oneShot) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide run`);
-        return spawnProfileProcess(
-          adapter.oneShot(String(command), profileContext(runtimeProfile, "run")),
-          `profile ${JSON.stringify(profile.on)} oneShot`,
-        );
-      },
-    };
-  }
-  const strategy = RUNTIME_PROFILE_STRATEGIES[profile?.runtime];
-  if (!strategy) throw new Error(`profile ${JSON.stringify(profile?.on || "")} has no runtime strategy`);
+function adapterStrategy(profile) {
+  const adapter = profile.adapter;
+  return {
+    wrapCommandWithCwd(command) {
+      return command;
+    },
+    buildInitCwdCommand(cwd, runtimeProfile) {
+      const init = adapter.console?.init;
+      return init ? init(String(cwd ?? ""), profileContext(runtimeProfile, "console-init")) : null;
+    },
+    buildRunScript(command, marker, runtimeProfile) {
+      if (!adapter.console) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide console`);
+      const framed = adapter.console.frame(String(command), String(marker), profileContext(runtimeProfile, "console-run"));
+      if (framed == null || String(framed) === "") {
+        throw new Error(`profile ${JSON.stringify(profile.on)} console.frame returned an empty payload`);
+      }
+      return String(framed);
+    },
+    endRegex(marker, runtimeProfile) {
+      if (!adapter.console) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide console`);
+      const value = adapter.console.end(String(marker), profileContext(runtimeProfile, "console-end"));
+      if (value instanceof RegExp || Object.prototype.toString.call(value) === "[object RegExp]") {
+        return new RegExp(value.source, value.flags);
+      }
+      if (typeof value === "string" && value) return new RegExp(value);
+      throw new Error(`profile ${JSON.stringify(profile.on)} console.end must return RegExp or regex source`);
+    },
+    spawnPersistent(runtimeProfile) {
+      if (!adapter.console) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide console`);
+      return spawnProfileProcess(
+        adapter.console.spawn(profileContext(runtimeProfile, "console-spawn")),
+        `profile ${JSON.stringify(profile.on)} console.spawn`,
+        { persistent: true },
+      );
+    },
+    spawnOneShot(runtimeProfile, command) {
+      if (!adapter.oneShot) throw new Error(`profile ${JSON.stringify(profile.on)} does not provide run`);
+      return spawnProfileProcess(
+        adapter.oneShot(String(command), profileContext(runtimeProfile, "run")),
+        `profile ${JSON.stringify(profile.on)} oneShot`,
+      );
+    },
+  };
+}
+
+function localStrategy(target) {
+  const strategy = RUNTIME_PROFILE_STRATEGIES[target?.runtime];
+  if (!strategy) throw new Error(`profile ${JSON.stringify(target?.on || "")} has no runtime strategy`);
   return { ...strategy, endRegex: defaultEndRegex };
+}
+
+// Run one spawned process to completion, keeping tails of its output.
+function runSpawnedLine(spawnProcess, { timeoutMs, maxOutputChars } = {}, id = "run") {
+  const startedAt = Date.now();
+  const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
+  const outputLimit = normalizeOutputChars(maxOutputChars);
+  const stdout = createTailBuffer(outputLimit);
+  const stderr = createTailBuffer(outputLimit);
+  const record = (exitCode, error = null) => ({
+    id,
+    stdout: stdout.text,
+    stderr: stderr.text,
+    exitCode,
+    error,
+    durationMs: Date.now() - startedAt,
+    stdoutTruncated: stdout.truncated,
+    stderrTruncated: stderr.truncated,
+  });
+  let proc;
+  try {
+    proc = spawnProcess();
+    proc.stdout.setEncoding("utf8");
+    proc.stderr.setEncoding("utf8");
+  } catch (error) {
+    return Promise.resolve(record(null, error));
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer;
+    const cleanup = () => {
+      clearTimeout(timer);
+      proc.stdout.off("data", onStdout);
+      proc.stderr.off("data", onStderr);
+    };
+    const finish = (exitCode, error = null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(record(exitCode, error));
+    };
+    const fail = (error) => {
+      if (settled) return;
+      try {
+        proc.kill();
+      } catch {
+        // Preserve the original execution error.
+      }
+      finish(null, error);
+    };
+    const onStdout = (chunk) => {
+      try {
+        stdout.append(chunk);
+      } catch (error) {
+        fail(error);
+      }
+    };
+    const onStderr = (chunk) => {
+      try {
+        stderr.append(chunk);
+      } catch (error) {
+        fail(error);
+      }
+    };
+    const onError = (error) => fail(error);
+    const onClose = (code) => finish(Number.isInteger(code) ? code : null);
+
+    proc.stdout.on("data", onStdout);
+    proc.stderr.on("data", onStderr);
+    proc.stdin?.once("error", onError);
+    proc.once("error", onError);
+    proc.once("close", onClose);
+    timer = setTimeout(() => fail(commandTimeoutError(effectiveTimeoutMs)), effectiveTimeoutMs);
+  });
+}
+
+function failedRunRecord(id, error) {
+  return {
+    id,
+    stdout: "",
+    stderr: "",
+    exitCode: null,
+    error,
+    durationMs: 0,
+    stdoutTruncated: false,
+    stderrTruncated: false,
+  };
+}
+
+const LOCAL_PUBLIC_CAPABILITIES = Object.freeze(["run", "console", "files", "workspace"]);
+const ADMIN_PROFILE = "windows-pwsh-admin";
+
+function localProfileInfo(item) {
+  return {
+    ...item,
+    dynamic: false,
+    capabilities: item.on === ADMIN_PROFILE ? ["console"] : [...LOCAL_PUBLIC_CAPABILITIES],
+  };
+}
+
+// Built-in Windows and WSL shells. windows-pwsh-admin is console-only, runs
+// commands only from raw bang cells, and keeps one console per flow so a
+// pending UAC prompt can be reclaimed.
+function localProfileDriver(on) {
+  const admin = on === ADMIN_PROFILE;
+  return Object.freeze({
+    on,
+    get info() {
+      const item = listHostEnvironments().find((row) => row.on === on);
+      return item ? localProfileInfo(item) : null;
+    },
+    capabilities: new Set(admin ? ["console", "files", "workspace"] : LOCAL_PUBLIC_CAPABILITIES),
+    rawBangOnly: admin,
+    consoleScope: admin ? "flow" : "call",
+    bind(bag) {
+      return { ...resolveHostEnvironment(bag), cwd: String(bag.cwd ?? "").trim() };
+    },
+    run(target, line, opts = {}, id = "run") {
+      const strategy = localStrategy(target);
+      return runSpawnedLine(() => strategy.spawnOneShot(target, strategy.wrapCommandWithCwd(line, target.cwd)), opts, id);
+    },
+    open(id, target) {
+      return new HostShellSession({ id, ...target }, localStrategy(target));
+    },
+    files() {
+      return null;
+    },
+  });
+}
+
+const ADAPTER_CALL_FIELDS = new Set(["on", "cwd", "timeoutMs", "maxOutputChars"]);
+
+function bindAdapterProfile(profile, bag) {
+  for (const field of Object.keys(bag)) {
+    if (!ADAPTER_CALL_FIELDS.has(field)) {
+      throw new Error(`profile ${JSON.stringify(profile.on)} locks ${field}; change the registered profile instead.`);
+    }
+  }
+  return { ...profile, cwd: String(bag.cwd ?? "").trim() };
+}
+
+// A registered adapter: an interactive `execute` world, or spawned `oneShot`
+// and `console` processes, plus optional `fileOps`.
+function adapterProfileDriver(profile, { resolveCurrent = (target) => target } = {}) {
+  const on = profile.on;
+  const strategy = adapterStrategy(profile);
+  const interactive = typeof profile.adapter?.execute === "function";
+  return Object.freeze({
+    on,
+    info: { on, dynamic: true, description: profile.description, capabilities: [...profile.capabilities] },
+    capabilities: new Set(profile.capabilities),
+    rawBangOnly: false,
+    consoleScope: "call",
+    bind(bag) {
+      return bindAdapterProfile(profile, bag);
+    },
+    run(target, line, opts = {}, id = "run") {
+      if (interactive) return executeDirectProfile(target, line, opts, id);
+      return runSpawnedLine(() => strategy.spawnOneShot(target, strategy.wrapCommandWithCwd(line, target.cwd)), opts, id);
+    },
+    open(id, target) {
+      if (interactive) {
+        return new HostDirectSession({ id, ...target }, (line, opts, sessionId) =>
+          executeDirectProfile(resolveCurrent(target), line, opts, sessionId));
+      }
+      return new HostShellSession({ id, ...target }, strategy);
+    },
+    files() {
+      return profile.fileOps || null;
+    },
+    ...(interactive
+      ? {
+          inject(options) {
+            return injectCachedProfileHelper(
+              on,
+              options,
+              (source) => executeDirectProfileRaw(profile, source, {}, `profile-helper:${on}`),
+            );
+          },
+        }
+      : {}),
+  });
+}
+
+function connectedProfileInfo(profile) {
+  return {
+    on: profile.on,
+    dynamic: false,
+    connected: true,
+    description: profile.description,
+    capabilities: [...profile.capabilities],
+    shell: profile.shell,
+    language: profile.language,
+    kind: profile.kind,
+  };
+}
+
+// An open console on a HostLink profile always talks to the connection that
+// currently owns the name, so a reconnect does not strand it.
+function currentConnectedTarget(target) {
+  const current = connectedProfiles.get(target.on);
+  if (!current) throw new Error(`connected profile ${JSON.stringify(target.on)} is currently offline.`);
+  if (!current.adapter?.execute) {
+    throw new Error(`connected profile ${JSON.stringify(target.on)} no longer exposes interactive execution.`);
+  }
+  return { ...current, cwd: target.cwd || "" };
+}
+
+// A HostLink machine: an adapter whose files may be served over its own shell.
+function connectedProfileDriver(profile) {
+  const base = adapterProfileDriver(profile, { resolveCurrent: currentConnectedTarget });
+  return Object.freeze({
+    ...base,
+    info: connectedProfileInfo(profile),
+    files({ execute } = {}) {
+      if (!base.capabilities.has("write") || !base.capabilities.has("patch")) return null;
+      return createHostLinkFileOps({ shell: profile.shell, fileOps: profile.fileOps, execute });
+    },
+    ...(base.inject
+      ? {
+          async inject(options) {
+            const injected = await base.inject(options);
+            connectedProfileHelperInjections.set(connectedHelperInjectionKey(profile), Promise.resolve(injected));
+            return injected;
+          },
+        }
+      : {}),
+  });
 }
 
 function truncateText(value, maxChars = HOST_MAX_OUTPUT_CHARS) {
@@ -1376,7 +1627,7 @@ function appendSessionOutput(session, text) {
 }
 
 class HostShellSession {
-  constructor({ id, cwd = "", ...profile }) {
+  constructor({ id, cwd = "", ...profile }, strategy) {
     const runtimeProfile = { ...profile, cwd };
     this.id = String(id);
     this.on = profile.on;
@@ -1387,7 +1638,7 @@ class HostShellSession {
     this.distro = profile.distro;
     this.user = profile.user;
     this.runtimeProfile = runtimeProfile;
-    this.strategy = runtimeStrategyFor(runtimeProfile);
+    this.strategy = strategy;
     this.startedAt = new Date();
     this.lastUsedAt = this.startedAt;
     this.closed = false;
@@ -1434,7 +1685,7 @@ class HostShellSession {
   }
 
   get waitingForUac() {
-    return this.runtimeProfile.runtime === "windows-pwsh-admin" && Boolean(this.proc?.waitingForUac);
+    return Boolean(this.proc?.waitingForUac);
   }
 
   appendOutput(text) {
@@ -1634,8 +1885,10 @@ class HostShellSession {
   }
 }
 
+// A console over an interactive execution world: each line is one execute call.
 class HostDirectSession {
-  constructor({ id, cwd = "", ...profile }) {
+  constructor({ id, cwd = "", ...profile }, execute) {
+    this.execute = execute;
     this.id = String(id);
     this.on = profile.on;
     this.profile = profile.profile;
@@ -1665,16 +1918,7 @@ class HostDirectSession {
   async run(line, opts = {}) {
     const next = this.queue.then(async () => {
       if (this.closed) throw new Error(`host session ${this.id} is closed${this.closeReason ? `: ${this.closeReason}` : ""}.`);
-      let activeProfile = this.runtimeProfile;
-      if (this.runtimeProfile.connected) {
-        const current = connectedProfiles.get(this.on);
-        if (!current) throw new Error(`connected profile ${JSON.stringify(this.on)} is currently offline.`);
-        if (!current.adapter?.execute) {
-          throw new Error(`connected profile ${JSON.stringify(this.on)} no longer exposes interactive execution.`);
-        }
-        activeProfile = { ...current, cwd: this.runtimeProfile.cwd || "" };
-      }
-      const result = await executeDirectProfile(activeProfile, line, opts, this.id);
+      const result = await this.execute(line, opts, this.id);
       this.lastUsedAt = new Date();
       this.lastResult = result;
       this.appendOutput(result.stdout);
@@ -1737,7 +1981,7 @@ function sessionHandle(session) {
     },
     run: async (line, opts = {}) => {
       const rawBang = Boolean(opts?.[RAW_BANG_RUN]);
-      if (session.runtimeProfile.runtime === "windows-pwsh-admin" && !rawBang) {
+      if (session.rawBangOnly && !rawBang) {
         throw new Error(ADMIN_PWSH_BANG_HINT);
       }
       return publicRunResult(await session.run(line, opts), session, { rawBang });
@@ -1767,12 +2011,12 @@ function namespaceConsoleId(flowId) {
   return `c${flowId}`;
 }
 
-function adminConsoleId(flowId) {
+function flowScopedConsoleId(flowId) {
   return `a${flowId}`;
 }
 
 function waitingForUacSession(flowId) {
-  const session = sessions.get(adminConsoleId(flowId));
+  const session = sessions.get(flowScopedConsoleId(flowId));
   return session && !session.closed && session.waitingForUac ? session : null;
 }
 
@@ -1800,20 +2044,25 @@ function resolveFlowProfile(flowId, opts = {}) {
   return normalizeSpawnProfile(opts, profileRegistryFor(flowId));
 }
 
+function resolveFlowDriver(flowId, opts = {}) {
+  return bindProfile(opts, profileRegistryFor(flowId));
+}
+
+// Listing order: built-ins, HostLink machines, then this flow's profiles.
 function listFlowProfiles(flowId) {
-  const builtins = listHostEnvironments().map((item) => ({
-    ...item,
-    dynamic: false,
-    capabilities: item.on === "windows-pwsh-admin" ? ["console"] : ["run", "console", "files", "workspace"],
-  }));
-  const dynamic = [...profileRegistryFor(flowId).values()].map((profile) => ({
-    on: profile.on,
-    dynamic: true,
-    description: profile.description,
-    capabilities: [...profile.capabilities],
-  }));
-  const connected = listConnectedProfiles();
-  return [...builtins, ...connected, ...dynamic];
+  return [
+    ...listHostEnvironments().map(localProfileInfo),
+    ...[...connectedProfiles.values()].map((profile) => connectedProfileDriver(profile).info),
+    ...[...profileRegistryFor(flowId).values()].map((profile) => adapterProfileDriver(profile).info),
+  ];
+}
+
+function getFlowProfileInfo(flowId, name) {
+  const on = String(name ?? "").trim().toLowerCase();
+  const registered = registeredProfileDriver(on, profileRegistryFor(flowId));
+  if (registered) return registered.info;
+  const builtin = listHostEnvironments().find((item) => item.on === on);
+  return builtin ? localProfileInfo(builtin) : null;
 }
 
 function detachConsoleFromNamespaces(session) {
@@ -1830,10 +2079,11 @@ async function ensureSession(id, opts = {}, dynamicProfiles = null) {
     return existing;
   }
   if (existing?.closed) sessions.delete(key);
-  const profile = normalizeSpawnProfile(opts, dynamicProfiles);
-  const session = profile.runtime === "dynamic-profile" && profile.adapter?.execute
-    ? new HostDirectSession({ id: key, ...profile })
-    : new HostShellSession({ id: key, ...profile });
+  const { driver, target } = bindProfile(opts, dynamicProfiles);
+  if (!driver.capabilities.has("console")) throw capabilityMissing(driver.on, "console");
+  const session = driver.open(key, target);
+  session.rawBangOnly = driver.rawBangOnly;
+  session.consoleScope = driver.consoleScope;
   sessions.set(key, session);
   await session.ready;
   return session;
@@ -1860,7 +2110,8 @@ async function closeUnretainedExtras(extraIds, bag) {
       .filter((id) => !retained.has(id))
       .filter((id) => {
         const session = sessions.get(String(id));
-        return !(session?.runtimeProfile?.runtime === "windows-pwsh-admin" && session.readyPending);
+        // A flow-scoped console still starting (e.g. awaiting UAC) is reclaimed by a later apply.
+        return !(session?.consoleScope === "flow" && session.readyPending);
       })
       .map((id) => closeSessionById(id).catch(() => {})),
   );
@@ -1881,7 +2132,7 @@ async function clearNamespace(flowId) {
   const ids = collectRetainedSessionIds(slot.bag);
   if (slot.consoleSession?.id) ids.add(slot.consoleSession.id);
   else ids.add(namespaceConsoleId(flowId));
-  ids.add(adminConsoleId(flowId));
+  ids.add(flowScopedConsoleId(flowId));
   namespaces.delete(String(flowId));
   forgetFlowApplyActivity(flowId);
   pendingMessages.delete(String(flowId));
@@ -1894,23 +2145,20 @@ async function clearNamespace(flowId) {
 }
 
 function withWorkspaceCwd(flowId, opts = {}) {
-  const profile = resolveFlowProfile(flowId, opts);
-  if (profile.cwd) return opts;
+  const { driver, target } = resolveFlowDriver(flowId, opts);
+  if (target.cwd) return opts;
   const workspace = ensureNamespace(flowId).workspace;
   if (!workspace) return opts;
-  if (profile.runtime === "dynamic-profile") return opts;
-  return { ...opts, cwd: cwdForProfile(workspace, profile) };
+  if (!driver.capabilities.has("workspace")) return opts;
+  return { ...opts, cwd: cwdForProfile(workspace, target) };
 }
 
 function hostFs(flowId) {
   return createHostFsApi(ensureNamespace(flowId), {
     resolveProfile(profile) {
-      const on = String(profile?.on ?? "").trim().toLowerCase();
-      if (profileRegistryFor(flowId).has(on) || connectedProfiles.has(on)) {
-        throw new Error(`profile ${JSON.stringify(on)} does not provide files`);
-      }
-      const resolved = resolveFlowProfile(flowId, profile);
-      return resolved;
+      const on = profileOnOf(profile);
+      if (!lookupProfileDriver(on, profileRegistryFor(flowId)).capabilities.has("files")) throw capabilityMissing(on, "files");
+      return resolveFlowProfile(flowId, profile);
     },
   });
 }
@@ -1968,7 +2216,7 @@ function namespaceConsoleHandle(flowId) {
     async run(first, second) {
       const slot = ensureNamespace(flowId);
       if (slot.consoleSession && !slot.consoleSession.closed) {
-        if (slot.consoleSession.runtimeProfile.runtime === "windows-pwsh-admin") {
+        if (slot.consoleSession.rawBangOnly) {
           throw new HostEditError(ADMIN_PWSH_BANG_HINT, flowId);
         }
         if (typeof first !== "string") {
@@ -1986,7 +2234,7 @@ function namespaceConsoleHandle(flowId) {
         throw HostEditError.wrap(error, flowId);
       }
       const prepared = withWorkspaceCwd(flowId, parsed.profile);
-      if (resolveFlowProfile(flowId, prepared).runtime === "windows-pwsh-admin") {
+      if (resolveFlowDriver(flowId, prepared).driver.rawBangOnly) {
         throw new HostEditError(ADMIN_PWSH_BANG_HINT, flowId);
       }
       const session = await ensureSession(
@@ -2039,105 +2287,13 @@ function createNamespaceApi(flowId) {
   });
 }
 
-function runOneShot(line, opts = {}, dynamicProfiles = null, diagnostics = {}) {
+function runProfileLine(driver, target, line, opts = {}, diagnostics = {}) {
   const command = String(line ?? "");
   if (!command) throw new Error("host.run requires a non-empty line.");
-  const profile = normalizeSpawnProfile(opts, dynamicProfiles);
-  if (profile.runtime === "dynamic-profile" && profile.adapter?.execute) {
-    return executeDirectProfile(profile, command, opts).then((result) => publicRunResult(result, profile, diagnostics));
-  }
-  const strategy = runtimeStrategyFor(profile);
-  const startedAt = Date.now();
-  const effectiveTimeoutMs = normalizeTimeoutMs(opts.timeoutMs);
-  const outputLimit = normalizeOutputChars(opts.maxOutputChars);
-  const stdout = createTailBuffer(outputLimit);
-  const stderr = createTailBuffer(outputLimit);
-  let proc;
-  try {
-    proc = strategy.spawnOneShot(profile, strategy.wrapCommandWithCwd(command, profile.cwd));
-    proc.stdout.setEncoding("utf8");
-    proc.stderr.setEncoding("utf8");
-  } catch (error) {
-    return Promise.resolve(
-      publicRunResult(
-        {
-          id: "run",
-          stdout: stdout.text,
-          stderr: stderr.text,
-          exitCode: null,
-          error,
-          durationMs: Date.now() - startedAt,
-          stdoutTruncated: stdout.truncated,
-          stderrTruncated: stderr.truncated,
-        },
-        profile,
-        diagnostics,
-      ),
-    );
-  }
-
-  return new Promise((resolve) => {
-    let settled = false;
-    let timer;
-    const cleanup = () => {
-      clearTimeout(timer);
-      proc.stdout.off("data", onStdout);
-      proc.stderr.off("data", onStderr);
-    };
-    const finish = (exitCode, error = null) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(
-        publicRunResult(
-          {
-            id: "run",
-            stdout: stdout.text,
-            stderr: stderr.text,
-            exitCode,
-            error,
-            durationMs: Date.now() - startedAt,
-            stdoutTruncated: stdout.truncated,
-            stderrTruncated: stderr.truncated,
-          },
-          profile,
-          diagnostics,
-        ),
-      );
-    };
-    const fail = (error) => {
-      if (settled) return;
-      try {
-        proc.kill();
-      } catch {
-        // Preserve the original execution error.
-      }
-      finish(null, error);
-    };
-    const onStdout = (chunk) => {
-      try {
-        stdout.append(chunk);
-      } catch (error) {
-        fail(error);
-      }
-    };
-    const onStderr = (chunk) => {
-      try {
-        stderr.append(chunk);
-      } catch (error) {
-        fail(error);
-      }
-    };
-    const onError = (error) => fail(error);
-    const onClose = (code) => finish(Number.isInteger(code) ? code : null);
-
-    proc.stdout.on("data", onStdout);
-    proc.stderr.on("data", onStderr);
-    proc.stdin?.once("error", onError);
-    proc.once("error", onError);
-    proc.once("close", onClose);
-    timer = setTimeout(() => fail(commandTimeoutError(effectiveTimeoutMs)), effectiveTimeoutMs);
-  });
+  const result = driver.capabilities.has("run")
+    ? driver.run(target, command, opts, "run")
+    : Promise.resolve(failedRunRecord("run", capabilityMissing(driver.on, "run")));
+  return result.then((raw) => publicRunResult(raw, target, diagnostics));
 }
 
 // Run fn and surface any failure as a HostEditError bound to this flow.
@@ -2269,22 +2425,15 @@ export function createHostApi(
   if (!flowId) throw new HostEditError("flow id is required");
   if (!applyGate.observations) applyGate.observations = [];
   const fsFor = () => hostFs(flowId);
-  const profileFileOpsFor = (value) => {
+  // File operations a registered profile serves itself, or null to use the
+  // Host filesystem (which then requires the "files" capability).
+  const remoteFilesFor = (value, capability) => {
     if (!value || typeof value !== "object" || Array.isArray(value) || value.on == null) return null;
-    const on = String(value.on).trim().toLowerCase();
-    const dynamic = profileRegistryFor(flowId).get(on);
-    if (dynamic?.fileOps) return dynamic.fileOps;
-    const connected = connectedProfiles.get(on);
-    if (!connected || !connected.capabilities.includes("write") || !connected.capabilities.includes("patch")) return null;
-    return createHostLinkFileOps({
-      shell: connected.shell,
-      fileOps: connected.fileOps,
+    const driver = registeredProfileDriver(profileOnOf(value), profileRegistryFor(flowId));
+    if (!driver?.capabilities.has(capability)) return null;
+    return driver.files({
       execute(command, options = {}) {
-        return hostApi.run(
-          { on: connected.on, maxOutputChars: options.maxOutputChars },
-          command,
-          RAW_BANG_RUN,
-        );
+        return hostApi.run({ on: driver.on, maxOutputChars: options.maxOutputChars }, command, RAW_BANG_RUN);
       },
     });
   };
@@ -2342,16 +2491,11 @@ export function createHostApi(
           if (listHostEnvironments().some((item) => item.on === profile.on)) {
             throw new Error(`profile ${JSON.stringify(profile.on)} is built in and cannot be replaced`);
           }
-          if (connectedProfiles.has(profile.on)) {
+          if (registeredProfileDriver(profile.on)) {
             throw new Error(`profile ${JSON.stringify(profile.on)} is connected through HostLink and cannot be shadowed by a flow-local profile`);
           }
           profileRegistryFor(flowId).set(profile.on, profile);
-          return {
-            on: profile.on,
-            dynamic: true,
-            description: profile.description,
-            capabilities: [...profile.capabilities],
-          };
+          return adapterProfileDriver(profile).info;
         } catch (error) {
           throw HostEditError.wrap(error, flowId);
         }
@@ -2361,54 +2505,21 @@ export function createHostApi(
           throw new HostEditError("host.profiles.inject is only valid during this apply", flowId);
         }
         const on = String(name ?? "").trim().toLowerCase();
-        const profile = profileRegistryFor(flowId).get(on) || connectedProfiles.get(on);
-        if (!profile) {
+        const driver = registeredProfileDriver(on, profileRegistryFor(flowId));
+        if (!driver) {
           throw new HostEditError(`profile ${JSON.stringify(on)} is not a flow-local or connected injectable profile`, flowId);
         }
-        if (typeof profile.adapter?.execute !== "function") {
+        if (!driver.inject) {
           throw new HostEditError(`profile ${JSON.stringify(on)} does not expose an interactive execution world for injection`, flowId);
         }
         try {
-          const activeProfile = connectedProfiles.get(on) || profileRegistryFor(flowId).get(on) || profile;
-          const injected = await injectCachedProfileHelper(
-            on,
-            options,
-            (source) => executeDirectProfileRaw(activeProfile, source, {}, `profile-helper:${on}`),
-          );
-          if (activeProfile.connected) {
-            connectedProfileHelperInjections.set(connectedHelperInjectionKey(activeProfile), Promise.resolve(injected));
-          }
-          return injected;
+          return await driver.inject(options);
         } catch (error) {
           throw HostEditError.wrap(error, flowId);
         }
       },
       get(name) {
-        const on = String(name ?? "").trim().toLowerCase();
-        const dynamic = profileRegistryFor(flowId).get(on);
-        if (dynamic) {
-          return {
-            on: dynamic.on,
-            dynamic: true,
-            description: dynamic.description,
-            capabilities: [...dynamic.capabilities],
-          };
-        }
-        const connected = connectedProfiles.get(on);
-        if (connected) {
-          return {
-            on: connected.on,
-            dynamic: false,
-            connected: true,
-            description: connected.description,
-            capabilities: [...connected.capabilities],
-            shell: connected.shell,
-            language: connected.language,
-            kind: connected.kind,
-          };
-        }
-        const builtin = listFlowProfiles(flowId).find((item) => item.on === on && !item.dynamic);
-        return builtin || null;
+        return getFlowProfileInfo(flowId, name);
       },
       remove(name) {
         if (!applyGate.active) {
@@ -2423,44 +2534,27 @@ export function createHostApi(
       return fsFor().workspace;
     },
     read(...args) {
-      const remote = profileFileOpsFor(args[0]);
-      const on = String(args[0]?.on || "").trim().toLowerCase();
-      const profile = profileRegistryFor(flowId).get(on) || connectedProfiles.get(on);
-      if (remote && profile?.capabilities.includes("read")) {
-        return remote.read(args[1]);
-      }
-      return fsFor().read(...args);
+      const remote = remoteFilesFor(args[0], "read");
+      return remote ? remote.read(args[1]) : fsFor().read(...args);
     },
     readBytes(...args) {
-      const remote = profileFileOpsFor(args[0]);
-      const on = String(args[0]?.on || "").trim().toLowerCase();
-      const profile = profileRegistryFor(flowId).get(on) || connectedProfiles.get(on);
-      if (remote && profile?.capabilities.includes("readBytes")) {
-        return remote.readBytes(args[1]);
-      }
-      return fsFor().readBytes(...args);
+      const remote = remoteFilesFor(args[0], "readBytes");
+      return remote ? remote.readBytes(args[1]) : fsFor().readBytes(...args);
     },
     write(...args) {
-      const remote = profileFileOpsFor(args[0]);
-      if (remote) return remote.write(args[1], args[2]);
-      return fsFor().write(...args);
+      const remote = remoteFilesFor(args[0], "write");
+      return remote ? remote.write(args[1], args[2]) : fsFor().write(...args);
     },
     writeBytes(...args) {
-      const remote = profileFileOpsFor(args[0]);
-      const on = String(args[0]?.on || "").trim().toLowerCase();
-      const profile = profileRegistryFor(flowId).get(on) || connectedProfiles.get(on);
-      if (remote && profile?.capabilities.includes("writeBytes")) {
-        return remote.writeBytes(args[1], args[2]);
-      }
-      return fsFor().writeBytes(...args);
+      const remote = remoteFilesFor(args[0], "writeBytes");
+      return remote ? remote.writeBytes(args[1], args[2]) : fsFor().writeBytes(...args);
     },
     replace(...args) {
       return fsFor().replace(...args);
     },
     patch(...args) {
-      const remote = profileFileOpsFor(args[0]);
-      if (remote) return remote.patch(args[1]);
-      return fsFor().patch(...args);
+      const remote = remoteFilesFor(args[0], "patch");
+      return remote ? remote.patch(args[1]) : fsFor().patch(...args);
     },
     observe: {
       image(input, opts = {}) {
@@ -2476,8 +2570,8 @@ export function createHostApi(
       }
       const requested = requireOpenProfile(opts, "host.open");
       const prepared = withWorkspaceCwd(flowId, requested);
-      const resolved = resolveFlowProfile(flowId, prepared);
-      const id = resolved.runtime === "windows-pwsh-admin" ? adminConsoleId(flowId) : allocateInternalSessionId();
+      const { driver } = resolveFlowDriver(flowId, prepared);
+      const id = driver.consoleScope === "flow" ? flowScopedConsoleId(flowId) : allocateInternalSessionId();
       applyGate.extraIds.add(id);
       const session = await ensureSession(
         id,
@@ -2604,15 +2698,11 @@ export function createHostApi(
       try {
         const parsed = requireProfileLine(profile, line, "host.run");
         const prepared = withWorkspaceCwd(flowId, parsed.profile);
-        if (resolveFlowProfile(flowId, prepared).runtime === "windows-pwsh-admin") {
+        const { driver, target } = resolveFlowDriver(flowId, prepared);
+        if (driver.rawBangOnly) {
           throw new HostEditError(ADMIN_PWSH_BANG_HINT, flowId);
         }
-        return await runOneShot(
-          parsed.line,
-          prepared,
-          profileRegistryFor(flowId),
-          { rawBang: diagnostics === RAW_BANG_RUN },
-        );
+        return await runProfileLine(driver, target, parsed.line, prepared, { rawBang: diagnostics === RAW_BANG_RUN });
       } catch (error) {
         throw HostEditError.wrap(error, flowId);
       }

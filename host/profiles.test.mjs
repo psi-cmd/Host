@@ -146,6 +146,7 @@ test("profile resolution and registration errors keep their messages", async () 
     const noRun = await runHostEdit(`return await host.run({ on: "tp-console-only" }, "x");`, { id: first.id });
     assert.equal(noRun.value.status, null);
     assert.equal(noRun.value.error.message, 'profile "tp-console-only" does not provide run');
+    assert.equal(noRun.value.error.code, "PROFILE_CAPABILITY_MISSING");
   } finally {
     cleanup();
   }
@@ -156,6 +157,7 @@ test("a console on a run-only connected profile fails to open", async () => {
   try {
     const failed = await runHostEdit(`return await host.open({ on: "tp-conn-sh" });`).catch((e) => e);
     assert.equal(failed.message, 'profile "tp-conn-sh" does not provide console');
+    assert.equal(failed.code, "PROFILE_CAPABILITY_MISSING");
   } finally {
     cleanup();
   }
