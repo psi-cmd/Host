@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
-import { HOST_COMMAND_TIMEOUT_MS, HOST_MAX_COMMAND_TIMEOUT_MS, HOST_MAX_OUTPUT_CHARS } from "./defaults.mjs";
+import { HOST_MAX_OUTPUT_CHARS } from "./defaults.mjs";
 import { listHostEnvironments, requireProfileLine, resolveHostEnvironment, wslEnvironmentOn } from "./environments.mjs";
 import {
   closeAllHostBrowserSessions,
@@ -35,6 +35,18 @@ import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
 import { storeHostMedia } from "./media-store.mjs";
 import { encodePowerShellCommand, psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
+import {
+  buildBashInitCwdCommand,
+  buildBashRunScript,
+  buildPowerShellInitCwdCommand,
+  buildPowerShellRunScript,
+  buildPowerShellStdinOneShotCommand,
+  buildWindowsPowerShellHostCommand,
+  defaultEndRegex,
+  PROFILE_PROTOCOLS,
+  wrapBashCommandWithCwd,
+  wrapPowerShellCommandWithCwd,
+} from "./profiles/protocols.mjs";
 import { FLOW_ID_RULE, isValidFlowId } from "./flow-id.mjs";
 import { errorCodeOf, GENERIC_ERROR_CODE, HostError } from "./errors.mjs";
 import {
@@ -69,6 +81,16 @@ import {
   readElevatedSource,
   registerElevatedCapability,
 } from "./elevated.mjs";
+import {
+  commandTimeoutError,
+  failedRunRecord,
+  HostDirectSession,
+  HostShellSession,
+  normalizeOutputChars,
+  normalizeTimeoutMs,
+  runSpawnedLine,
+  truncateText,
+} from "./profiles/session.mjs";
 
 export const HOST_DISTRO = process.platform === "win32" ? "Windows" : process.env.WSL_DISTRO_NAME || "WSL";
 export const HOST_PROFILE = process.platform === "win32" ? "windows-bash" : wslEnvironmentOn(HOST_DISTRO);
@@ -419,77 +441,6 @@ export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
   return bindProfile(opts, dynamicProfiles).target;
 }
 
-function wrapBashCommandWithCwd(command, cwd) {
-  const cwdText = String(cwd ?? "").trim();
-  if (!cwdText) return command;
-  return `cd ${shSingleQuote(cwdText)} && ${command}`;
-}
-
-function wrapPowerShellCommandWithCwd(command, cwd) {
-  const cwdText = String(cwd ?? "").trim();
-  if (!cwdText) return command;
-  return `Set-Location -LiteralPath ${psSingleQuote(cwdText)}; ${command}`;
-}
-
-function buildBashInitCwdCommand(cwd = "") {
-  const cwdText = String(cwd ?? "").trim();
-  return cwdText ? `cd ${shSingleQuote(cwdText)} && pwd` : "cd ~ && pwd";
-}
-
-function buildPowerShellInitCwdCommand(cwd = "") {
-  const cwdText = String(cwd ?? "").trim();
-  if (cwdText) {
-    return `Set-Location -LiteralPath ${psSingleQuote(cwdText)}; (Get-Location).Path`;
-  }
-  return "Set-Location $HOME; (Get-Location).Path";
-}
-
-function buildPowerShellStdinOneShotCommand() {
-  return [
-    "$source = [Console]::In.ReadToEnd()",
-    "$status = 0",
-    "try {",
-    "  Remove-Variable LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue",
-    "  & ([ScriptBlock]::Create($source))",
-    "  $scriptSucceeded = $?",
-    "  if (Test-Path variable:global:LASTEXITCODE) { $status = [int]$global:LASTEXITCODE }",
-    "  elseif (-not $scriptSucceeded) { $status = 1 }",
-    "} catch {",
-    "  [Console]::Error.WriteLine($_)",
-    "  $status = 1",
-    "}",
-    "exit $status",
-  ].join("\n");
-}
-
-function buildWindowsPowerShellHostCommand() {
-  return [
-    "$ErrorActionPreference = 'Continue'",
-    "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)",
-    "while ($true) {",
-    "  $line = [Console]::In.ReadLine()",
-    "  if ($null -eq $line) { break }",
-    "  if (-not $line.StartsWith('MCPB64:')) { continue }",
-    "  $payload = $line.Substring(7)",
-    "  $sep = $payload.IndexOf([char]0x1e)",
-    "  if ($sep -lt 1) { continue }",
-    "  $marker = $payload.Substring(0, $sep)",
-    "  $command = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload.Substring($sep + 1)))",
-    "  $status = 0",
-    "  try {",
-    "    Remove-Variable LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue",
-    "    Invoke-Expression -Command $command | ForEach-Object { [Console]::Out.WriteLine([string]$_) }",
-    "    if (Test-Path variable:global:LASTEXITCODE) { $status = [int]$global:LASTEXITCODE }",
-    "    elseif (-not $?) { $status = 1 }",
-    "  } catch {",
-    "    [Console]::Error.WriteLine($_)",
-    "    $status = 1",
-    "  }",
-    "  [Console]::Out.Write([string]::Format([char]10 + '{0}:{1}' + [char]10, $marker, $status))",
-    "}",
-  ].join("\n");
-}
-
 function spawnWindowsPowerShellHost(exe) {
   return spawn(
     exe,
@@ -511,127 +462,6 @@ function spawnWindowsPowerShellHost(exe) {
     },
   );
 }
-
-function buildBashRunScript(command, marker) {
-  return [
-    `__mcp_command=${shSingleQuote(command)}`,
-    'eval "$__mcp_command"',
-    "__mcp_status=$?",
-    `printf '\\n${marker}:%s\\n' "$__mcp_status"`,
-    "unset __mcp_command __mcp_status",
-  ].join("\n");
-}
-
-function buildPowerShellRunScript(command, marker) {
-  const b64 = Buffer.from(String(command), "utf8").toString("base64");
-  return `MCPB64:${marker}\u001e${b64}`;
-}
-
-function defaultEndRegex(marker) {
-  return new RegExp(`\\n?${marker}:(\\d+)\\r?\\n?`);
-}
-
-function jsonStringLiteral(value) {
-  return JSON.stringify(String(value));
-}
-
-function wrapNodeCommandWithCwd(command, cwd) {
-  const cwdText = String(cwd ?? "").trim();
-  if (!cwdText) return String(command);
-  return `process.chdir(${jsonStringLiteral(cwdText)});\n${String(command)}`;
-}
-
-function buildNodeInitCwdCommand(cwd = "") {
-  const cwdText = String(cwd ?? "").trim();
-  return cwdText ? `process.chdir(${jsonStringLiteral(cwdText)})` : null;
-}
-
-function buildNodeRunScript(command, marker) {
-  const payload = Buffer.from(String(command), "utf8").toString("base64");
-  const markerText = jsonStringLiteral(String(marker));
-  return [
-    "(() => {",
-    "let __hostStatus = 0;",
-    "try {",
-    `const __hostValue = (0, eval)(Buffer.from(${jsonStringLiteral(payload)}, "base64").toString("utf8"));`,
-    "if (__hostValue !== undefined) console.log(__hostValue);",
-    "} catch (__hostError) {",
-    "console.error(__hostError);",
-    "__hostStatus = 1;",
-    "}",
-    `console.log(${markerText} + ":" + __hostStatus);`,
-    "})()",
-  ].join(" ");
-}
-
-function wrapPythonCommandWithCwd(command, cwd) {
-  const cwdText = String(cwd ?? "").trim();
-  if (!cwdText) return String(command);
-  return `import os\nos.chdir(${jsonStringLiteral(cwdText)})\n${String(command)}`;
-}
-
-function buildPythonInitCwdCommand(cwd = "") {
-  const cwdText = String(cwd ?? "").trim();
-  return cwdText ? `import os; os.chdir(${jsonStringLiteral(cwdText)})` : null;
-}
-
-function buildPythonRunScript(command, marker) {
-  const commandB64 = Buffer.from(String(command), "utf8").toString("base64");
-  const wrapper = [
-    "import base64, traceback",
-    "def __host_exec():",
-    "    __host_status = 0",
-    `    __host_source = base64.b64decode(${jsonStringLiteral(commandB64)}).decode("utf-8")`,
-    "    try:",
-    "        try:",
-    "            __host_code = compile(__host_source, '<host>', 'single')",
-    "        except SyntaxError:",
-    "            __host_code = compile(__host_source, '<host>', 'exec')",
-    "        exec(__host_code, globals(), globals())",
-    "    except BaseException:",
-    "        traceback.print_exc()",
-    "        __host_status = 1",
-    `    print(${jsonStringLiteral(String(marker))} + ':' + str(__host_status))`,
-    "__host_exec()",
-    "del __host_exec",
-  ].join("\n");
-  const wrapperB64 = Buffer.from(wrapper, "utf8").toString("base64");
-  return `exec(compile(__import__("base64").b64decode(${jsonStringLiteral(wrapperB64)}), "<host-frame>", "exec"))`;
-}
-
-const PROFILE_PROTOCOLS = Object.freeze({
-  bash: Object.freeze({
-    quote: shSingleQuote,
-    wrap: wrapBashCommandWithCwd,
-    init: buildBashInitCwdCommand,
-    frame: buildBashRunScript,
-    end: defaultEndRegex,
-  }),
-  pwsh: Object.freeze({
-    quote: psSingleQuote,
-    wrap: wrapPowerShellCommandWithCwd,
-    init: buildPowerShellInitCwdCommand,
-    frame: buildPowerShellRunScript,
-    end: defaultEndRegex,
-    encodeCommand: encodePowerShellCommand,
-    hostCommand: buildWindowsPowerShellHostCommand(),
-    hostCommandEncoded: encodePowerShellCommand(buildWindowsPowerShellHostCommand()),
-  }),
-  node: Object.freeze({
-    quote: jsonStringLiteral,
-    wrap: wrapNodeCommandWithCwd,
-    init: buildNodeInitCwdCommand,
-    frame: buildNodeRunScript,
-    end: defaultEndRegex,
-  }),
-  python: Object.freeze({
-    quote: jsonStringLiteral,
-    wrap: wrapPythonCommandWithCwd,
-    init: buildPythonInitCwdCommand,
-    frame: buildPythonRunScript,
-    end: defaultEndRegex,
-  }),
-});
 
 function normalizeSshHelperInput(input = {}) {
   const bag = typeof input === "string" ? { target: input } : input;
@@ -1184,94 +1014,6 @@ function localStrategy(target) {
   return { ...strategy, endRegex: defaultEndRegex };
 }
 
-// Run one spawned process to completion, keeping tails of its output.
-function runSpawnedLine(spawnProcess, { timeoutMs, maxOutputChars } = {}, id = "run") {
-  const startedAt = Date.now();
-  const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
-  const outputLimit = normalizeOutputChars(maxOutputChars);
-  const stdout = createTailBuffer(outputLimit);
-  const stderr = createTailBuffer(outputLimit);
-  const record = (exitCode, error = null) => ({
-    id,
-    stdout: stdout.text,
-    stderr: stderr.text,
-    exitCode,
-    error,
-    durationMs: Date.now() - startedAt,
-    stdoutTruncated: stdout.truncated,
-    stderrTruncated: stderr.truncated,
-  });
-  let proc;
-  try {
-    proc = spawnProcess();
-    proc.stdout.setEncoding("utf8");
-    proc.stderr.setEncoding("utf8");
-  } catch (error) {
-    return Promise.resolve(record(null, error));
-  }
-
-  return new Promise((resolve) => {
-    let settled = false;
-    let timer;
-    const cleanup = () => {
-      clearTimeout(timer);
-      proc.stdout.off("data", onStdout);
-      proc.stderr.off("data", onStderr);
-    };
-    const finish = (exitCode, error = null) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(record(exitCode, error));
-    };
-    const fail = (error) => {
-      if (settled) return;
-      try {
-        proc.kill();
-      } catch {
-        // Preserve the original execution error.
-      }
-      finish(null, error);
-    };
-    const onStdout = (chunk) => {
-      try {
-        stdout.append(chunk);
-      } catch (error) {
-        fail(error);
-      }
-    };
-    const onStderr = (chunk) => {
-      try {
-        stderr.append(chunk);
-      } catch (error) {
-        fail(error);
-      }
-    };
-    const onError = (error) => fail(error);
-    const onClose = (code) => finish(Number.isInteger(code) ? code : null);
-
-    proc.stdout.on("data", onStdout);
-    proc.stderr.on("data", onStderr);
-    proc.stdin?.once("error", onError);
-    proc.once("error", onError);
-    proc.once("close", onClose);
-    timer = setTimeout(() => fail(commandTimeoutError(effectiveTimeoutMs)), effectiveTimeoutMs);
-  });
-}
-
-function failedRunRecord(id, error) {
-  return {
-    id,
-    stdout: "",
-    stderr: "",
-    exitCode: null,
-    error,
-    durationMs: 0,
-    stdoutTruncated: false,
-    stderrTruncated: false,
-  };
-}
-
 const LOCAL_PUBLIC_CAPABILITIES = Object.freeze(["run", "console", "files", "workspace"]);
 const ADMIN_PROFILE = "windows-pwsh-admin";
 
@@ -1413,61 +1155,6 @@ function connectedProfileDriver(profile) {
   });
 }
 
-function truncateText(value, maxChars = HOST_MAX_OUTPUT_CHARS) {
-  const text = String(value);
-  if (text.length <= maxChars) return { text, truncated: false };
-  return { text: text.slice(Math.max(0, text.length - maxChars)), truncated: true };
-}
-
-function normalizeOutputChars(maxChars) {
-  const value = Number(maxChars ?? HOST_MAX_OUTPUT_CHARS);
-  if (!Number.isFinite(value) || value <= 0) return HOST_MAX_OUTPUT_CHARS;
-  return Math.max(1, Math.floor(value));
-}
-
-function createTailBuffer(maxChars = HOST_MAX_OUTPUT_CHARS) {
-  const limit = normalizeOutputChars(maxChars);
-  let text = "";
-  let truncated = false;
-  return {
-    get text() {
-      return text;
-    },
-    get truncated() {
-      return truncated;
-    },
-    append(value) {
-      const chunk = String(value ?? "");
-      if (!chunk) return;
-      if (chunk.length >= limit) {
-        truncated ||= text.length > 0 || chunk.length > limit;
-        text = chunk.slice(chunk.length - limit);
-        return;
-      }
-      const overflow = text.length + chunk.length - limit;
-      if (overflow > 0) {
-        text = text.slice(overflow);
-        truncated = true;
-      }
-      text += chunk;
-    },
-  };
-}
-
-function commandTimeoutError(timeoutMs) {
-  const error = new Error(`Command timed out after ${timeoutMs}ms`);
-  error.name = "TimeoutError";
-  error.code = "HOST_COMMAND_TIMEOUT";
-  error.timeoutMs = timeoutMs;
-  return error;
-}
-
-function consoleExitError(reason) {
-  const error = new Error(`Host console closed before the command completed: ${reason}`);
-  error.code = "HOST_CONSOLE_CLOSED";
-  return error;
-}
-
 function publicJsError(value) {
   if (value == null) return null;
   const source = value && (typeof value === "object" || typeof value === "function") ? value : new Error(String(value));
@@ -1482,12 +1169,6 @@ function publicJsError(value) {
   }
   if (source.stack) error.stack = truncateText(String(source.stack), HOST_MAX_OUTPUT_CHARS).text;
   return error;
-}
-
-function normalizeTimeoutMs(timeoutMs) {
-  const value = Number(timeoutMs ?? HOST_COMMAND_TIMEOUT_MS);
-  if (!Number.isFinite(value) || value <= 0) return HOST_COMMAND_TIMEOUT_MS;
-  return Math.min(Math.floor(value), HOST_MAX_COMMAND_TIMEOUT_MS);
 }
 
 function shellParseBangHint(result, { rawBang = false } = {}) {
@@ -1613,342 +1294,6 @@ async function executeDirectProfile(profile, line, opts = {}, id = "run") {
   const result = await executeDirectProfileRaw(profile, line, opts, id);
   result.durationMs = Date.now() - startedAt;
   return result;
-}
-
-// Keep a console's accumulated output bounded, remembering that it was clipped.
-function appendSessionOutput(session, text) {
-  const chunk = String(text ?? "");
-  if (!chunk) return;
-  session.outputLog += chunk;
-  if (session.outputLog.length > HOST_MAX_OUTPUT_CHARS) {
-    session.outputLog = session.outputLog.slice(session.outputLog.length - HOST_MAX_OUTPUT_CHARS);
-    session.outputTruncated = true;
-  }
-}
-
-class HostShellSession {
-  constructor({ id, cwd = "", ...profile }, strategy) {
-    const runtimeProfile = { ...profile, cwd };
-    this.id = String(id);
-    this.on = profile.on;
-    this.profile = profile.profile;
-    this.via = profile.via;
-    this.shell = profile.shell;
-    this.exe = profile.exe || "";
-    this.distro = profile.distro;
-    this.user = profile.user;
-    this.runtimeProfile = runtimeProfile;
-    this.strategy = strategy;
-    this.startedAt = new Date();
-    this.lastUsedAt = this.startedAt;
-    this.closed = false;
-    this.closeReason = "";
-    this.queue = Promise.resolve();
-    this.proc = this.strategy.spawnPersistent(runtimeProfile);
-    this.currentRun = null;
-    this.lastResult = null;
-    this.outputLog = "";
-    this.outputTruncated = false;
-    this.readyPending = true;
-
-    this.proc.stdout.setEncoding("utf8");
-    this.proc.stderr.setEncoding("utf8");
-    this.proc.stdout.on("data", (chunk) => {
-      try {
-        this.handleStdout(chunk);
-      } catch (error) {
-        this.handleCallbackError(error);
-      }
-    });
-    this.proc.stderr.on("data", (chunk) => {
-      try {
-        this.handleStderr(chunk);
-      } catch (error) {
-        this.handleCallbackError(error);
-      }
-    });
-    this.proc.stdin.on("error", (error) => this.handleCallbackError(error));
-    this.proc.on("error", (error) => this.handleExit(`spawn error: ${error.message}`, error));
-    this.proc.on("exit", (code, signal) =>
-      this.handleExit(`exit code=${code ?? ""} signal=${signal ?? ""}`.trim()),
-    );
-
-    const initCommand = this.strategy.buildInitCwdCommand(cwd, runtimeProfile);
-    const startInit = () => initCommand
-      ? this.runNow(initCommand, { timeoutMs: 10_000, maxOutputChars: 2000 })
-      : Promise.resolve({ id: this.id, stdout: "", stderr: "", exitCode: 0, error: null, durationMs: 0 });
-    const startup = this.proc.ready ? Promise.resolve(this.proc.ready).then(startInit) : startInit();
-    this.ready = Promise.resolve(startup).then(
-      (result) => { this.readyPending = false; return result; },
-      (error) => { this.readyPending = false; throw error; },
-    );
-  }
-
-  get waitingForUac() {
-    return Boolean(this.proc?.waitingForUac);
-  }
-
-  appendOutput(text) {
-    appendSessionOutput(this, text);
-  }
-
-  handleStdout(chunk) {
-    if (!this.currentRun) {
-      this.appendOutput(chunk);
-      return;
-    }
-    this.currentRun.stdout.append(chunk);
-    this.tryCompleteCurrentRun();
-  }
-
-  handleStderr(chunk) {
-    if (!this.currentRun) {
-      this.appendOutput(chunk);
-      return;
-    }
-    this.currentRun.stderr.append(chunk);
-  }
-
-  finishRun(run, result) {
-    if (run.settled) return;
-    run.settled = true;
-    if (this.currentRun === run) this.currentRun = null;
-    clearTimeout(run.timer);
-    const maxOutputChars = run.maxOutputChars;
-    const stdout = truncateText(result.stdout, maxOutputChars);
-    const stderr = truncateText(result.stderr, maxOutputChars);
-    const finalResult = {
-      ...result,
-      error: result.error ?? null,
-      stdout: stdout.text,
-      stderr: stderr.text,
-      stdoutTruncated: Boolean(result.stdoutTruncated || stdout.truncated),
-      stderrTruncated: Boolean(result.stderrTruncated || stderr.truncated),
-    };
-    this.lastResult = finalResult;
-    this.appendOutput(finalResult.stdout);
-    this.appendOutput(finalResult.stderr);
-    run.resolve(finalResult);
-  }
-
-  handleCallbackError(error) {
-    if (this.closed && !this.currentRun) return;
-    const run = this.currentRun;
-    if (run) {
-      this.finishRun(run, {
-        id: this.id,
-        stdout: run.stdout.text,
-        stderr: run.stderr.text,
-        exitCode: null,
-        error,
-        durationMs: Date.now() - run.startedAt,
-        stdoutTruncated: run.stdout.truncated,
-        stderrTruncated: run.stderr.truncated,
-      });
-    } else {
-      this.lastResult = {
-        id: this.id,
-        stdout: "",
-        stderr: "",
-        exitCode: null,
-        error,
-        durationMs: 0,
-        stdoutTruncated: false,
-        stderrTruncated: false,
-      };
-    }
-    void this.close(`console callback failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-
-  handleExit(reason, error = null) {
-    this.closed = true;
-    this.closeReason ||= reason;
-    if (this.currentRun) {
-      const run = this.currentRun;
-      this.finishRun(run, {
-        id: this.id,
-        stdout: run.stdout.text,
-        stderr: run.stderr.text,
-        exitCode: null,
-        error: error || consoleExitError(reason),
-        durationMs: Date.now() - run.startedAt,
-        stdoutTruncated: run.stdout.truncated,
-        stderrTruncated: run.stderr.truncated,
-      });
-    }
-  }
-
-  tryCompleteCurrentRun() {
-    const run = this.currentRun;
-    if (!run) return;
-    const match = run.stdout.text.match(run.endRegex);
-    if (!match) return;
-
-    const stdout = run.stdout.text.slice(0, match.index).replace(/\r\n/g, "\n");
-    const stderr = run.stderr.text.replace(/\r\n/g, "\n");
-    const exitCode = Number(match[1]);
-    this.lastUsedAt = new Date();
-    this.finishRun(run, {
-      id: this.id,
-      stdout,
-      stderr,
-      exitCode: Number.isFinite(exitCode) ? exitCode : null,
-      error: null,
-      durationMs: Date.now() - run.startedAt,
-      stdoutTruncated: run.stdout.truncated,
-      stderrTruncated: run.stderr.truncated,
-    });
-  }
-
-  async run(line, { timeoutMs, maxOutputChars } = {}) {
-    await this.ready?.catch(() => {});
-    const next = this.queue.then(() => this.runNow(line, { timeoutMs, maxOutputChars }));
-    this.queue = next.catch(() => {});
-    return next;
-  }
-
-  runNow(line, { timeoutMs, maxOutputChars } = {}) {
-    if (this.closed || !this.proc || this.proc.killed) {
-      throw new Error(`host session ${this.id} is closed${this.closeReason ? `: ${this.closeReason}` : ""}.`);
-    }
-    if (this.currentRun) throw new Error(`host session ${this.id} is busy.`);
-
-    const command = String(line ?? "");
-    if (!command) throw new Error("host.run requires a non-empty line.");
-
-    const marker = `__MCP_HOST_END_${crypto.randomUUID().replaceAll("-", "")}__`;
-    const startedAt = Date.now();
-    const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
-    const outputLimit = normalizeOutputChars(maxOutputChars);
-    const script = this.strategy.buildRunScript(command, marker, this.runtimeProfile);
-
-    return new Promise((resolve) => {
-      const run = {
-        stdout: createTailBuffer(Math.max(outputLimit, 512)),
-        stderr: createTailBuffer(outputLimit),
-        endRegex: this.strategy.endRegex(marker, this.runtimeProfile),
-        startedAt,
-        maxOutputChars: outputLimit,
-        resolve,
-        settled: false,
-        timer: setTimeout(() => {
-          if (this.currentRun !== run) return;
-          this.finishRun(run, {
-            id: this.id,
-            stdout: run.stdout.text,
-            stderr: run.stderr.text,
-            exitCode: null,
-            error: commandTimeoutError(effectiveTimeoutMs),
-            durationMs: Date.now() - startedAt,
-            stdoutTruncated: run.stdout.truncated,
-            stderrTruncated: run.stderr.truncated,
-          });
-          void this.close(`line timed out after ${effectiveTimeoutMs}ms`);
-        }, effectiveTimeoutMs),
-      };
-
-      this.currentRun = run;
-      try {
-        this.proc.stdin.write(`${script}\n`);
-      } catch (error) {
-        this.handleCallbackError(error);
-      }
-    });
-  }
-
-  async close(reason = "closed by request") {
-    if (this.closed) return;
-    this.closed = true;
-    this.closeReason = reason;
-    try {
-      this.proc.stdin.end();
-    } catch {
-      // ignore
-    }
-    this.proc.kill();
-  }
-
-  info() {
-    return {
-      id: this.id,
-      on: this.on,
-      via: this.via,
-      profile: this.profile,
-      distro: this.distro,
-      shell: this.shell,
-      user: this.user,
-      running: !this.closed,
-      busy: Boolean(this.currentRun),
-      waitingForUac: this.waitingForUac,
-      closeReason: this.closeReason,
-    };
-  }
-}
-
-// A console over an interactive execution world: each line is one execute call.
-class HostDirectSession {
-  constructor({ id, cwd = "", ...profile }, execute) {
-    this.execute = execute;
-    this.id = String(id);
-    this.on = profile.on;
-    this.profile = profile.profile;
-    this.via = profile.via;
-    this.shell = profile.shell;
-    this.distro = profile.distro;
-    this.user = profile.user;
-    this.runtimeProfile = { ...profile, cwd };
-    this.startedAt = new Date();
-    this.lastUsedAt = this.startedAt;
-    this.closed = false;
-    this.closeReason = "";
-    this.queue = Promise.resolve();
-    this.lastResult = null;
-    this.outputLog = "";
-    this.outputTruncated = false;
-    this.readyPending = false;
-    this.ready = Promise.resolve();
-  }
-
-  get waitingForUac() { return false; }
-
-  appendOutput(text) {
-    appendSessionOutput(this, text);
-  }
-
-  async run(line, opts = {}) {
-    const next = this.queue.then(async () => {
-      if (this.closed) throw new Error(`host session ${this.id} is closed${this.closeReason ? `: ${this.closeReason}` : ""}.`);
-      const result = await this.execute(line, opts, this.id);
-      this.lastUsedAt = new Date();
-      this.lastResult = result;
-      this.appendOutput(result.stdout);
-      this.appendOutput(result.stderr);
-      return result;
-    });
-    this.queue = next.catch(() => {});
-    return next;
-  }
-
-  async close(reason = "closed by request") {
-    this.closed = true;
-    this.closeReason = reason;
-  }
-
-  info() {
-    return {
-      id: this.id,
-      on: this.on,
-      via: this.via,
-      profile: this.profile,
-      distro: this.distro,
-      shell: this.shell,
-      user: this.user,
-      running: !this.closed,
-      busy: false,
-      waitingForUac: false,
-      closeReason: this.closeReason,
-    };
-  }
 }
 
 function sessionHandle(session) {
