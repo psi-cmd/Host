@@ -3,7 +3,7 @@ import {
   choosePrimaryCaptionTrack,
   json3ToSegments,
   segmentsToTimestampedText,
-} from "../../host/youtube-captions.mjs";
+} from "./captions.mjs";
 import { audioOutputMetadata, normalizeAudioClipRange } from "../shared/audio-profile.mjs";
 import { clipSegmentsToRange, normalizeTranscriptRange } from "../shared/transcript-range.mjs";
 
