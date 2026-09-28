@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { HOST_MAX_OUTPUT_CHARS } from "./defaults.mjs";
-import { listHostEnvironments, requireProfileLine, wslEnvironmentOn } from "./environments.mjs";
+import { requireProfileLine, wslEnvironmentOn } from "./environments.mjs";
 import {
   closeAllHostBrowserSessions,
   closeHostBrowserSession,
@@ -80,14 +80,21 @@ import {
   failedRunRecord,
   truncateText,
 } from "./profiles/session.mjs";
-import { localProfileDriver, localProfileInfo } from "./profiles/local.mjs";
 import { PROFILE_HELPERS } from "./profiles/ssh.mjs";
 import { adapterProfileDriver, normalizeDynamicProfile } from "./profiles/adapter.mjs";
 import {
+  assertFlowProfileNameFree,
+  capabilityMissing,
+  listProfileInfos,
+  lookupProfileDriver,
+  profileInfo,
+  profileOnOf,
+  registeredProfileDriver,
+  resolveProfile,
+} from "./profiles/registry.mjs";
+import {
   attachConnectedProfile as attachHostLinkProfile,
   detachConnectedProfile,
-  hostLinkProfileDriver,
-  hostLinkProfileNames,
   listConnectedProfiles,
 } from "./profiles/hostlink.mjs";
 
@@ -116,19 +123,6 @@ const RAW_BANG_RUN = Symbol("host.raw-bang-run");
 const UNBOUND_BANG_CELL_TEXT_BUDGET_CHARS = 8_000;
 const UNBOUND_BANG_APPLY_TEXT_BUDGET_CHARS = 16_000;
 const UNBOUND_BANG_MIDDLE_MARKER = "\n... <middle omitted> ...\n";
-
-const ADMIN_PWSH_BANG_HINT = [
-  "windows-pwsh-admin command execution is raw-bang-console-only to avoid JavaScript string/template escaping before privileged execution.",
-  "Creating/binding the console with JavaScript is allowed:",
-  "host.ns.admin = await host.open({ on: \"windows-pwsh-admin\" });",
-  "Run privileged PowerShell only with a first-column bang cell; append a result variable when you need the run record:",
-  "! host.ns.admin adminResult",
-  "<PowerShell payload>",
-  "! <EOF>",
-  "Then inspect adminResult.status / .stdout / .stderr / .error in JavaScript.",
-  "A full ! windows-pwsh-admin console <target> cell is also valid and creates the same kind of console.",
-  "If an earlier apply returned waiting for UAC, do not issue another UAC request. After the user approves the existing prompt, repeat host.open on the same flow to bind/reclaim the same pending admin session, then use the bang target; Host does not launch another UAC request.",
-].join("\n");
 
 const RAW_BANG_RUN_HINT =
   "This shell parse failure may be genuine shell syntax, but an inline command passed through JavaScript can also be changed by string/template escaping. " +
@@ -383,52 +377,13 @@ function queueHostMessage(fromFlowId, targetId, message) {
   return { from: String(fromFlowId), to: targetFlowId, queued: true };
 }
 
-// Every profile name resolves to a driver, and the kernel dispatches only on
-// what the driver declares:
-//   { on, info, capabilities, rawBangOnly, consoleScope,
-//     bind(bag) -> target, run(target, line, opts, id), open(id, target),
-//     files(context) -> fileOps | null, inject?(options) }
-// `info` is the public host.profiles.list()/get() row. `capabilities` is what
-// the kernel may use, which can exceed the public list (windows-pwsh-admin
-// lists only "console" but has always accepted file access).
-// Resolution keeps its historical precedence: flow-local, HostLink, built-in.
-// Registration rejects colliding names, so the order only matters for a
-// built-in that was unavailable when a same-named profile was registered.
-
-function profileOnOf(opts) {
-  const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
-  return String(bag.on ?? "").trim().toLowerCase();
-}
-
-/** The flow-local or HostLink driver for a name, or null for built-in/unknown names. */
-function registeredProfileDriver(on, flowProfiles = null) {
-  const flowLocal = flowProfiles?.get?.(on);
-  if (flowLocal) return adapterProfileDriver(flowLocal);
-  return hostLinkProfileDriver(on);
-}
-
-function lookupProfileDriver(on, flowProfiles = null) {
-  return registeredProfileDriver(on, flowProfiles) || localProfileDriver(on);
-}
-
-function capabilityMissing(on, capability) {
-  return new HostError("PROFILE_CAPABILITY_MISSING", `profile ${JSON.stringify(on)} does not provide ${capability}`, {
-    details: { on, capability },
-  });
-}
-
+// Profile resolution lives in host/profiles/registry.mjs; the kernel binds the
+// result to a flow and reports failures as HostEditError.
 function bindProfile(opts = {}, flowProfiles = null) {
   try {
-    const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
-    const driver = lookupProfileDriver(profileOnOf(bag), flowProfiles);
-    return { driver, target: driver.bind(bag) };
+    return resolveProfile(opts, flowProfiles);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (!/is not an environment|unknown environment/.test(message)) throw new HostEditError(message);
-    const live = [...new Set([...(flowProfiles?.keys?.() ?? []), ...hostLinkProfileNames()])].sort();
-    throw new HostEditError(
-      `${message}. Connected HostLink and flow-local profiles right now: ${live.length ? live.join(", ") : "none"}; a HostLink machine appears only while its client is connected (check host.profiles.list()).`,
-    );
+    throw new HostEditError(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -526,7 +481,7 @@ function sessionHandle(session) {
     run: async (line, opts = {}) => {
       const rawBang = Boolean(opts?.[RAW_BANG_RUN]);
       if (session.rawBangOnly && !rawBang) {
-        throw new Error(ADMIN_PWSH_BANG_HINT);
+        throw new Error(session.rawBangHint);
       }
       return publicRunResult(await session.run(line, opts), session, { rawBang });
     },
@@ -594,19 +549,7 @@ function resolveFlowDriver(flowId, opts = {}) {
 
 // Listing order: built-ins, HostLink machines, then this flow's profiles.
 function listFlowProfiles(flowId) {
-  return [
-    ...listHostEnvironments().map(localProfileInfo),
-    ...listConnectedProfiles(),
-    ...[...profileRegistryFor(flowId).values()].map((profile) => adapterProfileDriver(profile).info),
-  ];
-}
-
-function getFlowProfileInfo(flowId, name) {
-  const on = String(name ?? "").trim().toLowerCase();
-  const registered = registeredProfileDriver(on, profileRegistryFor(flowId));
-  if (registered) return registered.info;
-  const builtin = listHostEnvironments().find((item) => item.on === on);
-  return builtin ? localProfileInfo(builtin) : null;
+  return listProfileInfos(profileRegistryFor(flowId));
 }
 
 function detachConsoleFromNamespaces(session) {
@@ -627,6 +570,7 @@ async function ensureSession(id, opts = {}, dynamicProfiles = null) {
   if (!driver.capabilities.has("console")) throw capabilityMissing(driver.on, "console");
   const session = driver.open(key, target);
   session.rawBangOnly = driver.rawBangOnly;
+  session.rawBangHint = driver.rawBangHint;
   session.consoleScope = driver.consoleScope;
   sessions.set(key, session);
   await session.ready;
@@ -761,7 +705,7 @@ function namespaceConsoleHandle(flowId) {
       const slot = ensureNamespace(flowId);
       if (slot.consoleSession && !slot.consoleSession.closed) {
         if (slot.consoleSession.rawBangOnly) {
-          throw new HostEditError(ADMIN_PWSH_BANG_HINT, flowId);
+          throw new HostEditError(slot.consoleSession.rawBangHint, flowId);
         }
         if (typeof first !== "string") {
           throw new HostEditError(
@@ -778,8 +722,9 @@ function namespaceConsoleHandle(flowId) {
         throw HostEditError.wrap(error, flowId);
       }
       const prepared = withWorkspaceCwd(flowId, parsed.profile);
-      if (resolveFlowDriver(flowId, prepared).driver.rawBangOnly) {
-        throw new HostEditError(ADMIN_PWSH_BANG_HINT, flowId);
+      const { driver } = resolveFlowDriver(flowId, prepared);
+      if (driver.rawBangOnly) {
+        throw new HostEditError(driver.rawBangHint, flowId);
       }
       const session = await ensureSession(
         consoleId,
@@ -1032,12 +977,7 @@ export function createHostApi(
         }
         try {
           const profile = normalizeDynamicProfile(name, adapter);
-          if (listHostEnvironments().some((item) => item.on === profile.on)) {
-            throw new Error(`profile ${JSON.stringify(profile.on)} is built in and cannot be replaced`);
-          }
-          if (registeredProfileDriver(profile.on)) {
-            throw new Error(`profile ${JSON.stringify(profile.on)} is connected through HostLink and cannot be shadowed by a flow-local profile`);
-          }
+          assertFlowProfileNameFree(profile.on);
           profileRegistryFor(flowId).set(profile.on, profile);
           return adapterProfileDriver(profile).info;
         } catch (error) {
@@ -1063,7 +1003,7 @@ export function createHostApi(
         }
       },
       get(name) {
-        return getFlowProfileInfo(flowId, name);
+        return profileInfo(name, profileRegistryFor(flowId));
       },
       remove(name) {
         if (!applyGate.active) {
@@ -1244,7 +1184,7 @@ export function createHostApi(
         const prepared = withWorkspaceCwd(flowId, parsed.profile);
         const { driver, target } = resolveFlowDriver(flowId, prepared);
         if (driver.rawBangOnly) {
-          throw new HostEditError(ADMIN_PWSH_BANG_HINT, flowId);
+          throw new HostEditError(driver.rawBangHint, flowId);
         }
         return await runProfileLine(driver, target, parsed.line, prepared, { rawBang: diagnostics === RAW_BANG_RUN });
       } catch (error) {

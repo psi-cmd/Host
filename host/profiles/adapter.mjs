@@ -210,6 +210,7 @@ export function adapterProfileDriver(profile, { resolveCurrent = (target) => tar
     info: { on, dynamic: true, description: profile.description, capabilities: [...profile.capabilities] },
     capabilities: new Set(profile.capabilities),
     rawBangOnly: false,
+    rawBangHint: null,
     consoleScope: "call",
     bind(bag) {
       return bindAdapterProfile(profile, bag);

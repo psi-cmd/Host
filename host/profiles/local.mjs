@@ -140,6 +140,19 @@ const LOCAL_PUBLIC_CAPABILITIES = Object.freeze(["run", "console", "files", "wor
 
 const ADMIN_PROFILE = "windows-pwsh-admin";
 
+const ADMIN_PWSH_BANG_HINT = [
+  "windows-pwsh-admin command execution is raw-bang-console-only to avoid JavaScript string/template escaping before privileged execution.",
+  "Creating/binding the console with JavaScript is allowed:",
+  "host.ns.admin = await host.open({ on: \"windows-pwsh-admin\" });",
+  "Run privileged PowerShell only with a first-column bang cell; append a result variable when you need the run record:",
+  "! host.ns.admin adminResult",
+  "<PowerShell payload>",
+  "! <EOF>",
+  "Then inspect adminResult.status / .stdout / .stderr / .error in JavaScript.",
+  "A full ! windows-pwsh-admin console <target> cell is also valid and creates the same kind of console.",
+  "If an earlier apply returned waiting for UAC, do not issue another UAC request. After the user approves the existing prompt, repeat host.open on the same flow to bind/reclaim the same pending admin session, then use the bang target; Host does not launch another UAC request.",
+].join("\n");
+
 export function localProfileInfo(item) {
   return {
     ...item,
@@ -161,6 +174,7 @@ export function localProfileDriver(on) {
     },
     capabilities: new Set(admin ? ["console", "files", "workspace"] : LOCAL_PUBLIC_CAPABILITIES),
     rawBangOnly: admin,
+    rawBangHint: admin ? ADMIN_PWSH_BANG_HINT : null,
     consoleScope: admin ? "flow" : "call",
     bind(bag) {
       return { ...resolveHostEnvironment(bag), cwd: String(bag.cwd ?? "").trim() };
