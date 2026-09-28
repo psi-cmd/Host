@@ -56,9 +56,15 @@ dispatches on capabilities instead of on profile kinds.
 - **Interfaces.** Public interfaces (the `host.*` API, the `{ on }` profile
   surface, capability factories and their `skill()`) are designed on purpose.
   Refactors keep them; changing an interface is a separate design decision.
-- **Persistence.** Write files with `host/atomic-file.mjs`. Durable documents
-  carry a `version`; append-only logs are JSONL and may rotate. Runtime data
-  lives under ignored `.cache/`, never beside tracked source.
+- **Persistence.** Durable state goes through `host/store.mjs`, which has two
+  shapes. A document (`openDocument`) is one JSON object with a `version`,
+  written atomically with an optional file mode; its `migrate` hook upgrades
+  older files when they are read, and the upgrade reaches disk on the next
+  write. A log (`openLog`) is append-only JSONL that may rotate into
+  timestamped archives; its reads cover the archives too. Stores assume a
+  single writing process per file (no cross-process locks). Other files, such
+  as one-off diagnostics, are written with `host/atomic-file.mjs`. Runtime
+  data lives under ignored `.cache/`, never beside tracked source.
 - **Tests.** Test behavior through injected seams (fake transports, temp
   directories). Never assert on a module's source text.
 - **Size.** Keep modules under 800 lines; split by responsibility, not by
@@ -75,12 +81,11 @@ rather than trust it — a later reviewer may well conclude it is fine.
 
 1. Profiles are dispatched by kind in `host/runtime.mjs` (separate shell and
    direct sessions, fileOps routing) instead of through one interface.
-2. About eight independent JSON/JSONL stores, each with its own versioning.
-3. Two MCP aggregation layers: the gateway mounts `local_mcp.json`, and Host
+2. Two MCP aggregation layers: the gateway mounts `local_mcp.json`, and Host
    mounts `host_mcp.json`, which includes the gateway itself.
-4. Tests that read module source text (ChatGPT, YouTube and Bilibili
+3. Tests that read module source text (ChatGPT, YouTube and Bilibili
    definitions).
-5. `windows-elevated-pwsh.mjs` uses "elevated" for administrator privilege.
+4. `windows-elevated-pwsh.mjs` uses "elevated" for administrator privilege.
 
 ## Review
 
@@ -101,7 +106,7 @@ for code that has settled. `npm run repo:review` only produces **signals**:
   recorded review, what disappeared since then, and churn in developing code.
 - It looks at layer imports (capabilities importing Host modules other than
   `atomic-file`, `errors`, `flow-activity`, `flow-id`, `services`,
-  `shell-quote`), process-global slots, Symbol keys
+  `shell-quote`, `store`), process-global slots, Symbol keys
   shared across layers, errors rebuilt from messages, tests reading source
   text, and module size in lines.
 - `npm run repo:review -- --record` stores the state in
