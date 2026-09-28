@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { writeJsonAtomicSync } from "./atomic-file.mjs";
 
 const PROFILE_HELPER_NAME_RE = /^[a-z][a-z0-9._-]*$/;
 const PROFILE_HELPER_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -47,13 +48,6 @@ function readJson(url) {
     if (error?.code === "ENOENT") return {};
     throw new Error(`failed to read profile helper state ${url}: ${error.message}`);
   }
-}
-
-function writeJsonAtomic(url, value) {
-  fs.mkdirSync(new URL("./", url), { recursive: true });
-  const temp = new URL(`.${Date.now()}-${process.pid}-state.tmp`, new URL("./", url));
-  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  fs.renameSync(temp, url);
 }
 
 function sourceForInjection(source, context) {
@@ -164,7 +158,7 @@ export async function injectCachedProfileHelper(profileName, options = {}, execu
   let stateUpdated = false;
   if (payload && typeof payload === "object" && !Array.isArray(payload)
       && Object.prototype.hasOwnProperty.call(payload, "cache")) {
-    writeJsonAtomic(urls.stateUrl, payload.cache ?? {});
+    writeJsonAtomicSync(urls.stateUrl, payload.cache ?? {});
     stateUpdated = true;
   }
 
