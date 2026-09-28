@@ -64,7 +64,7 @@ export function requireToolScope(extra, scope, { enabled = authEnabled } = {}) {
 /**
  * 挂载工具 (local_mcp source 暴露为 ChatGPT MCP 的) 按挂载 scope 校验, 不落入内置工具名表。
  * 限定在当前 connector 上下文 (exposedScopes) 内, 避免同名冲突:
- *   如 bridge 的 read (scope=portal) vs 内置 read 工具 (scope=read)。
+ *   如挂载工具与内置 read 工具 (scope=read) 同名时。
  * @returns {{mounted: boolean, missing: string}} mounted=是否挂载工具; missing=缺失的挂载 scope ("" 表示满足)
  */
 function mountedToolScopeInfo(toolName, grantedScopes = [], exposedScopes = []) {
