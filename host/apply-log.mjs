@@ -146,10 +146,9 @@ export function buildHostReadmeEntry({ id, full, effectiveManualSha256 } = {}) {
 
 let writeChain = Promise.resolve();
 
-export function logHostApply(fields = {}) {
-  if (!hostApplyLogEnabled()) return Promise.resolve();
+// Serialize appends so concurrent applies never interleave partial lines.
+function appendLogEntry(entry) {
   const file = hostApplyLogFile();
-  const entry = buildHostApplyEntry(fields);
   const line = `${JSON.stringify(entry)}\n`;
   writeChain = writeChain.then(() =>
     fsp
@@ -162,19 +161,14 @@ export function logHostApply(fields = {}) {
   return writeChain;
 }
 
+export function logHostApply(fields = {}) {
+  if (!hostApplyLogEnabled()) return Promise.resolve();
+  return appendLogEntry(buildHostApplyEntry(fields));
+}
+
 export function logHostReadme(fields = {}) {
   if (!hostApplyLogEnabled()) return Promise.resolve();
-  const file = hostApplyLogFile();
-  const line = `${JSON.stringify(buildHostReadmeEntry(fields))}\n`;
-  writeChain = writeChain.then(() =>
-    fsp
-      .mkdir(path.dirname(file), { recursive: true })
-      .then(() => fsp.appendFile(file, line, "utf8"))
-      .catch((error) => {
-        console.error(`Failed to write host apply log ${file}:`, error);
-      }),
-  );
-  return writeChain;
+  return appendLogEntry(buildHostReadmeEntry(fields));
 }
 
 export async function readLastHostApplyAt(flowId) {

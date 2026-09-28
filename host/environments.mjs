@@ -186,7 +186,7 @@ export function resolveHostEnvironment(input = {}) {
       cwdStyle: "git-bash",
     });
   }
-  if (on === "windows-pwsh") {
+  if (on === "windows-pwsh" || on === "windows-pwsh-admin") {
     return lockedProfile(on, {
       via: "native",
       platform: "windows",
@@ -194,19 +194,7 @@ export function resolveHostEnvironment(input = {}) {
       user: user || process.env.USERNAME || process.env.USER || "Windows",
       shell: "pwsh",
       exe: resolveWindowsShellExe(),
-      runtime: "windows-pwsh",
-      cwdStyle: "windows",
-    });
-  }
-  if (on === "windows-pwsh-admin") {
-    return lockedProfile(on, {
-      via: "native",
-      platform: "windows",
-      distro: "Windows",
-      user: user || process.env.USERNAME || process.env.USER || "Windows",
-      shell: "pwsh",
-      exe: resolveWindowsShellExe(),
-      runtime: "windows-pwsh-admin",
+      runtime: on,
       cwdStyle: "windows",
     });
   }

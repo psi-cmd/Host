@@ -1402,6 +1402,17 @@ async function executeDirectProfile(profile, line, opts = {}, id = "run") {
   return result;
 }
 
+// Keep a console's accumulated output bounded, remembering that it was clipped.
+function appendSessionOutput(session, text) {
+  const chunk = String(text ?? "");
+  if (!chunk) return;
+  session.outputLog += chunk;
+  if (session.outputLog.length > WSL_MAX_OUTPUT_CHARS) {
+    session.outputLog = session.outputLog.slice(session.outputLog.length - WSL_MAX_OUTPUT_CHARS);
+    session.outputTruncated = true;
+  }
+}
+
 class HostShellSession {
   constructor({ id, cwd = "", ...profile }) {
     const runtimeProfile = { ...profile, cwd };
@@ -1465,13 +1476,7 @@ class HostShellSession {
   }
 
   appendOutput(text) {
-    const chunk = String(text ?? "");
-    if (!chunk) return;
-    this.outputLog += chunk;
-    if (this.outputLog.length > WSL_MAX_OUTPUT_CHARS) {
-      this.outputLog = this.outputLog.slice(this.outputLog.length - WSL_MAX_OUTPUT_CHARS);
-      this.outputTruncated = true;
-    }
+    appendSessionOutput(this, text);
   }
 
   handleStdout(chunk) {
@@ -1692,13 +1697,7 @@ class HostDirectSession {
   get waitingForUac() { return false; }
 
   appendOutput(text) {
-    const chunk = String(text ?? "");
-    if (!chunk) return;
-    this.outputLog += chunk;
-    if (this.outputLog.length > WSL_MAX_OUTPUT_CHARS) {
-      this.outputLog = this.outputLog.slice(this.outputLog.length - WSL_MAX_OUTPUT_CHARS);
-      this.outputTruncated = true;
-    }
+    appendSessionOutput(this, text);
   }
 
   async run(line, opts = {}) {
