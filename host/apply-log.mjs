@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import { promises as fsp } from "node:fs";
 import { listBangApis } from "./bang.mjs";
 import { hostCachePath } from "./cache-paths.mjs";
+import { openLog } from "./store.mjs";
 
 export const DEFAULT_HOST_APPLY_LOG_FILE = hostCachePath("host-apply", "history.jsonl");
 export const DEFAULT_HOST_APPLY_LOG_VALUE_CHARS = 8_000;
@@ -46,44 +46,13 @@ export function hostApplyLogMaxBytes() {
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : DEFAULT_HOST_APPLY_LOG_MAX_BYTES;
 }
 
-function archiveNamePattern(file) {
-  const ext = path.extname(file);
-  const base = path.basename(file, ext);
-  const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`^${escape(base)}-\\d{8}T\\d{6}(?:\\d{3})?Z${escape(ext)}$`);
-}
-
-function archivePathFor(file, date = new Date()) {
-  const ext = path.extname(file);
-  const stamp = date.toISOString().replace(/[-:]/g, "").replace(".", "");
-  return path.join(path.dirname(file), `${path.basename(file, ext)}-${stamp}${ext}`);
+function applyLog(file = hostApplyLogFile()) {
+  return openLog(file, { rotateBytes: hostApplyLogMaxBytes() });
 }
 
 /** Archived logs, oldest first. The live log is not included. */
-export async function listHostApplyLogArchives(file = hostApplyLogFile()) {
-  let names = [];
-  try {
-    names = await fsp.readdir(path.dirname(file));
-  } catch (error) {
-    if (error?.code === "ENOENT") return [];
-    throw error;
-  }
-  const pattern = archiveNamePattern(file);
-  return names.filter((name) => pattern.test(name)).sort().map((name) => path.join(path.dirname(file), name));
-}
-
-async function rotateIfNeeded(file, incomingBytes) {
-  const limit = hostApplyLogMaxBytes();
-  if (!limit) return;
-  let size = 0;
-  try {
-    size = (await fsp.stat(file)).size;
-  } catch (error) {
-    if (error?.code === "ENOENT") return;
-    throw error;
-  }
-  if (size === 0 || size + incomingBytes <= limit) return;
-  await fsp.rename(file, archivePathFor(file));
+export function listHostApplyLogArchives(file = hostApplyLogFile()) {
+  return applyLog(file).archives();
 }
 
 export function hostApplyLogValueChars() {
@@ -195,19 +164,15 @@ export function buildHostReadmeEntry({ id, full, effectiveManualSha256 } = {}) {
 
 let writeChain = Promise.resolve();
 
-// Serialize appends so concurrent applies never interleave partial lines.
+// Appends are ordered across log files too, so flushHostApplyLog() covers every
+// entry logged so far even when HOST_APPLY_LOG_FILE changes between entries.
 function appendLogEntry(entry) {
-  const file = hostApplyLogFile();
-  const line = `${JSON.stringify(entry)}\n`;
-  writeChain = writeChain.then(() =>
-    fsp
-      .mkdir(path.dirname(file), { recursive: true })
-      .then(() => rotateIfNeeded(file, Buffer.byteLength(line)))
-      .then(() => fsp.appendFile(file, line, "utf8"))
-      .catch((error) => {
-        console.error(`Failed to write host apply log ${file}:`, error);
-      }),
-  );
+  const log = applyLog();
+  writeChain = writeChain
+    .then(() => log.append(entry))
+    .catch((error) => {
+      console.error(`Failed to write host apply log ${log.file}:`, error);
+    });
   return writeChain;
 }
 
@@ -221,65 +186,19 @@ export function logHostReadme(fields = {}) {
   return appendLogEntry(buildHostReadmeEntry(fields));
 }
 
-// Scan a JSONL file backwards in chunks. Splitting on the newline byte is safe
-// for UTF-8, so multibyte characters are never cut.
-async function findLastApplyAt(file, id) {
-  let handle;
-  try {
-    handle = await fsp.open(file, "r");
-  } catch (error) {
-    if (error?.code === "ENOENT") return null;
-    throw error;
-  }
-  try {
-    const needle = JSON.stringify(id);
-    let position = (await handle.stat()).size;
-    let carry = Buffer.alloc(0);
-    while (position > 0) {
-      const length = Math.min(1024 * 1024, position);
-      position -= length;
-      const chunk = Buffer.alloc(length);
-      await handle.read(chunk, 0, length, position);
-      const data = carry.length ? Buffer.concat([chunk, carry]) : chunk;
-      let start = 0;
-      if (position > 0) {
-        const newline = data.indexOf(0x0a);
-        if (newline < 0) {
-          carry = data;
-          continue;
-        }
-        carry = data.subarray(0, newline);
-        start = newline + 1;
-      }
-      const lines = data.subarray(start).toString("utf8").split(/\r?\n/);
-      for (let index = lines.length - 1; index >= 0; index -= 1) {
-        const line = lines[index];
-        if (!line.includes(needle)) continue;
-        try {
-          const entry = JSON.parse(line);
-          if (entry?.event !== "host_apply" || entry?.id !== id) continue;
-          const at = Date.parse(entry.at);
-          return Number.isFinite(at) ? at : 0;
-        } catch {
-          // Ignore malformed historical rows and continue searching backward.
-        }
-      }
-    }
-    return null;
-  } finally {
-    await handle.close();
-  }
-}
-
 export async function readLastHostApplyAt(flowId) {
   const id = String(flowId ?? "").trim();
   if (!id) return 0;
-  const file = hostApplyLogFile();
-  const current = await findLastApplyAt(file, id);
-  if (current != null) return current;
-  // A flow that has been idle since the last rotation lives in the newest archive.
-  const newestArchive = (await listHostApplyLogArchives(file)).at(-1);
-  return newestArchive ? (await findLastApplyAt(newestArchive, id)) ?? 0 : 0;
+  const needle = JSON.stringify(id);
+  // A flow that has been idle since the last rotation lives in the newest
+  // archive; older archives are not searched.
+  const entries = applyLog().readBackward({ archives: 1, lineFilter: (line) => line.includes(needle) });
+  for await (const entry of entries) {
+    if (entry?.event !== "host_apply" || entry?.id !== id) continue;
+    const at = Date.parse(entry.at);
+    return Number.isFinite(at) ? at : 0;
+  }
+  return 0;
 }
 
 export function flushHostApplyLog() {
