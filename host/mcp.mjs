@@ -174,6 +174,17 @@ export async function handleHostMediaTool({ ids } = {}) {
   }
 }
 
+// Error details reach the client only when they are small, JSON-safe data.
+function safeDetails(details) {
+  if (!details || typeof details !== "object") return null;
+  try {
+    const text = JSON.stringify(details);
+    return text.length <= 4000 ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function handleHostEvalTool({ code, timeout, id }, { mediaMode = "inline" } = {}) {
   const started = Date.now();
   const idAllocated = id == null || String(id).trim() === "";
@@ -215,7 +226,7 @@ export async function handleHostEvalTool({ code, timeout, id }, { mediaMode = "i
               id: sessionId,
               error: error instanceof Error ? error.message : String(error),
               code: errorCodeOf(error) ?? GENERIC_ERROR_CODE,
-              ...(error?.details ? { details: error.details } : {}),
+              ...(safeDetails(error?.details) ? { details: safeDetails(error.details) } : {}),
               ...(error?.hostTraceback ? { traceback: String(error.hostTraceback) } : {}),
               ...(hint ? { hint } : {}),
               ...(mail.length ? { mail } : {}),

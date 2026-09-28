@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { HostError } from "./errors.mjs";
 
 export const DEFAULT_GUI_REQUEST_TIMEOUT_MS = 15_000;
 export const MAX_GUI_REQUEST_TIMEOUT_MS = 30_000;
@@ -16,11 +17,10 @@ const WORKER_PATH = path.join(WORKER_DIR, "worker.mjs");
 let workerClient = null;
 let requestForTest = null;
 
-export class HostGuiTargetError extends Error {
-  constructor(message, { code = "gui_error", data = null } = {}) {
-    super(message);
+export class HostGuiTargetError extends HostError {
+  constructor(message, { code = "error", data = null } = {}) {
+    super(`GUI_${String(code).replace(/^gui_/i, "").toUpperCase()}`, message);
     this.name = "HostGuiTargetError";
-    this.code = code;
     this.data = data;
     this.matches = Array.isArray(data?.matches) ? data.matches : [];
   }

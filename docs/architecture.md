@@ -74,16 +74,14 @@ rather than trust it — a later reviewer may well conclude it is fine.
    `host/desktop.mjs` should become capabilities.
 2. Profiles are dispatched by kind in `host/runtime.mjs` (separate shell and
    direct sessions, fileOps routing) instead of through one interface.
-3. Capability error classes (`ChatGPTCapabilityError`, `PluginAdapterError`,
-   `HostGuiTargetError`) do not yet extend `HostError` (`host/errors.mjs`).
-4. Process-global slots in `host/runtime.mjs` and the ChatGPT capability
+3. Process-global slots in `host/runtime.mjs` and the ChatGPT capability
    (`wake-state.mjs` and others).
-5. About eight independent JSON/JSONL stores, each with its own versioning.
-6. Two MCP aggregation layers: the gateway mounts `local_mcp.json`, and Host
+4. About eight independent JSON/JSONL stores, each with its own versioning.
+5. Two MCP aggregation layers: the gateway mounts `local_mcp.json`, and Host
    mounts `host_mcp.json`, which includes the gateway itself.
-7. Tests that read module source text (ChatGPT, YouTube and Bilibili
+6. Tests that read module source text (ChatGPT, YouTube and Bilibili
    definitions).
-8. `windows-elevated-pwsh.mjs` uses "elevated" for administrator privilege.
+7. `windows-elevated-pwsh.mjs` uses "elevated" for administrator privilege.
 
 ## Review
 
@@ -103,7 +101,7 @@ for code that has settled. `npm run repo:review` only produces **signals**:
   this per path. The report lists changes in stable code since the last
   recorded review, what disappeared since then, and churn in developing code.
 - It looks at layer imports (capabilities importing Host modules other than
-  `atomic-file`, `shell-quote`, `flow-id`), process-global slots, Symbol keys
+  `atomic-file`, `errors`, `shell-quote`, `flow-id`), process-global slots, Symbol keys
   shared across layers, errors rebuilt from messages, tests reading source
   text, and module size in lines.
 - `npm run repo:review -- --record` stores the state in

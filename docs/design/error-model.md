@@ -1,6 +1,8 @@
 # Design: structured Host errors
 
-Status: accepted; steps 1–4 implemented, step 5 (capability error classes) pending.
+Status: implemented. Capability errors use area codes: `CHATGPT_*`,
+`PLUGIN_<CONDITION>`, `GUI_<CONDITION>` (previous lowercase conditions
+such as `ambiguous_target` are upper-cased under their area).
 
 Decisions: the `CODE: ` message prefix is removed (the code travels only in
 `code`), and codes use `<AREA>_<CONDITION>` without an `ERR_` prefix:

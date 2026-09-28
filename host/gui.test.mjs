@@ -52,7 +52,7 @@ test("host.gui preserves ambiguous-target errors instead of choosing a match", a
   const target = createHostGuiApi().window({ className: "#32770" });
   await assert.rejects(
     () => target.current(),
-    (error) => error.code === "ambiguous_target" && error.matches.length === 2,
+    (error) => error.code === "GUI_AMBIGUOUS_TARGET" && error.matches.length === 2,
   );
 });
 
