@@ -37,9 +37,9 @@ The `timeout` argument of `host_apply` limits that apply, not an already-started
 - `console` supplies `spawn()`, `frame(command, marker)`, optional `init(cwd)`, and optional `end(marker)` for a persistent process-backed REPL.
 - `execute(source, context)` directly evaluates source in an already-running execution world and returns `{ status?, stdout?, stderr?, value?, error? }`. Host exposes both `run` and `console` for this form without spawning a process.
 
-`host.profiles.protocols` provides reusable `bash`, `pwsh`, `node`, and `python` framing for process-backed REPLs. `host.profiles.helpers.ssh.bash(...)` and `.pwsh(...)` build SSH-backed adapters from an SSH-config alias or an option object with fields such as `port`, `identityFile`, `proxyJump`, `configFile`, `sshArgs`, and executable overrides.
+`host.profiles.protocols` provides reusable `bash`, `pwsh`, `node`, and `python` framing for process-backed REPLs. `host.profiles.helpers.ssh.bash(...)` and `.pwsh(...)` build SSH-backed adapters from an SSH-config alias or an option object with fields such as `port`, `identityFile`, `proxyJump`, `configFile`, `sshArgs`, `scpExe`, `scpArgs`, and executable overrides. SSH helpers also expose exact-byte file operations, so registered SSH profiles gain `read`, `readBytes`, `write`, `writeBytes`, and `patch`. Exact file payloads use SCP; write operations upload to a same-directory temporary name and finish with a short remote rename command, while remove/rename control commands may use a forced PTY when needed. Binary file bytes are never encoded into shell text.
 
-Flow-local adapters do not automatically acquire file capabilities. Their execution world is independent of Host filesystem routing unless the adapter itself deliberately bridges that distinction.
+Flow-local adapters may provide a `fileOps` object implementing `read`, `readBytes`, `write`, `writeBytes`, and `patch`. Host then routes `{ on: profile }` file APIs through that adapter and advertises the matching capabilities. Adapters without `fileOps` remain execution-only.
 
 ## HostLink-connected profiles
 

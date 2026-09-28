@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import vm from "node:vm";
 import {
   WSL_COMMAND_TIMEOUT_MS,
@@ -662,21 +664,152 @@ function normalizeSshHelperInput(input = {}) {
   }
   const exe = String(bag.exe ?? bag.sshExe ?? "ssh").trim();
   if (!exe) throw new Error("SSH profile helper executable is empty");
+  const scpExe = String(bag.scpExe ?? "scp").trim();
+  if (!scpExe) throw new Error("SSH profile helper scp executable is empty");
   const args = [];
+  const scpArgs = [];
   const addPair = (flag, value) => {
     if (value == null || String(value).trim() === "") return;
     args.push(flag, String(value));
+  };
+  const addScpPair = (flag, value) => {
+    if (value == null || String(value).trim() === "") return;
+    scpArgs.push(flag, String(value));
   };
   addPair("-F", bag.configFile);
   addPair("-p", bag.port);
   addPair("-i", bag.identityFile);
   addPair("-J", bag.proxyJump);
   addPair("-l", bag.user);
+  addScpPair("-F", bag.configFile);
+  addScpPair("-P", bag.port);
+  addScpPair("-i", bag.identityFile);
+  addScpPair("-J", bag.proxyJump);
   if (bag.sshArgs != null) {
     if (!Array.isArray(bag.sshArgs)) throw new Error("SSH profile helper sshArgs must be an array");
-    args.push(...bag.sshArgs.map((value) => String(value)));
+    const values = bag.sshArgs.map((value) => String(value));
+    args.push(...values);
+    for (let index = 0; index < values.length; index += 1) {
+      const value = values[index];
+      if (value === "-o" && values[index + 1] != null) {
+        scpArgs.push(value, values[index + 1]);
+        index += 1;
+      } else if (value.startsWith("-o") && value.length > 2) {
+        scpArgs.push(value);
+      }
+    }
   }
-  return Object.freeze({ exe, args: Object.freeze(args), target });
+  if (bag.scpArgs != null) {
+    if (!Array.isArray(bag.scpArgs)) throw new Error("SSH profile helper scpArgs must be an array");
+    scpArgs.push(...bag.scpArgs.map((value) => String(value)));
+  }
+  const user = bag.user == null ? "" : String(bag.user).trim();
+  const remoteTarget = user ? user + "@" + target : target;
+  return Object.freeze({
+    exe,
+    args: Object.freeze(args),
+    target,
+    scpExe,
+    scpArgs: Object.freeze(scpArgs),
+    remoteTarget,
+  });
+}
+
+function runSshTransferProcess(exe, args, { stdin = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(exe, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      env: process.env,
+    });
+    const stdout = [];
+    const stderr = [];
+    proc.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
+    proc.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+    proc.stdin.on("error", () => {});
+    proc.once("error", reject);
+    proc.once("close", (status, signal) => {
+      resolve({
+        status: Number.isInteger(status) ? status : 1,
+        signal: signal || null,
+        stdout: Buffer.concat(stdout),
+        stderr: Buffer.concat(stderr),
+      });
+    });
+    if (stdin == null) proc.stdin.end();
+    else proc.stdin.end(Buffer.from(stdin));
+  });
+}
+
+function sshTransferError(label, result) {
+  const detail = result.stderr.toString("utf8").trim() || result.stdout.toString("utf8").trim();
+  return new Error(detail ? label + ": " + detail : label + ": process exited " + result.status);
+}
+
+async function withSshTransferTempDir(prefix, callback) {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), prefix));
+  try {
+    return await callback(dir);
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+}
+
+function createSshScpFileOps(ssh, { shell, remoteExe }) {
+  const isPowerShell = shell === "pwsh";
+  const control = (source) => {
+    const remoteArgs = isPowerShell
+      ? [remoteExe, "-NoLogo", "-NoProfile", "-EncodedCommand", PROFILE_PROTOCOLS.pwsh.encodeCommand(source)]
+      : [remoteExe, "-c", PROFILE_PROTOCOLS.bash.quote(source)];
+    return runSshTransferProcess(ssh.exe, [...ssh.args, "-tt", ssh.target, ...remoteArgs]);
+  };
+  const removeSource = (filePath) => isPowerShell
+    ? "$Path = " + PROFILE_PROTOCOLS.pwsh.quote(filePath) + "; if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }"
+    : "rm -f -- " + PROFILE_PROTOCOLS.bash.quote(filePath);
+  const moveSource = (from, to) => isPowerShell
+    ? "Move-Item -LiteralPath " + PROFILE_PROTOCOLS.pwsh.quote(from) + " -Destination " + PROFILE_PROTOCOLS.pwsh.quote(to) + " -Force"
+    : "mv -f -- " + PROFILE_PROTOCOLS.bash.quote(from) + " " + PROFILE_PROTOCOLS.bash.quote(to);
+  const raw = Object.freeze({
+    async readBytes(filePath, { missingOk = false } = {}) {
+      const remotePath = String(filePath);
+      return withSshTransferTempDir("host-ssh-read-", async (dir) => {
+        const localPath = path.join(dir, "payload.bin");
+        const remoteSpec = ssh.remoteTarget + ":" + remotePath;
+        const result = await runSshTransferProcess(ssh.scpExe, [...ssh.scpArgs, "-q", remoteSpec, localPath]);
+        if (result.status !== 0) {
+          const detail = result.stderr.toString("utf8") + "\n" + result.stdout.toString("utf8");
+          if (missingOk && /no such file|not found|does not exist/i.test(detail)) return null;
+          throw sshTransferError("SSH read failed for " + remotePath, result);
+        }
+        return fs.promises.readFile(localPath);
+      });
+    },
+    async writeBytes(filePath, value) {
+      const remotePath = String(filePath);
+      const remoteTemp = remotePath + ".host-write-" + crypto.randomBytes(8).toString("hex");
+      await withSshTransferTempDir("host-ssh-write-", async (dir) => {
+        const localPath = path.join(dir, "payload.bin");
+        await fs.promises.writeFile(localPath, Buffer.from(value));
+        const remoteSpec = ssh.remoteTarget + ":" + remoteTemp;
+        const copied = await runSshTransferProcess(ssh.scpExe, [...ssh.scpArgs, "-q", localPath, remoteSpec]);
+        if (copied.status !== 0) {
+          await control(removeSource(remoteTemp)).catch(() => {});
+          throw sshTransferError("SSH write failed for " + remotePath, copied);
+        }
+        const moved = await control(moveSource(remoteTemp, remotePath));
+        if (moved.status !== 0) {
+          await control(removeSource(remoteTemp)).catch(() => {});
+          throw sshTransferError("SSH write rename failed for " + remotePath, moved);
+        }
+      });
+    },
+    async remove(filePath) {
+      const remotePath = String(filePath);
+      const result = await control(removeSource(remotePath));
+      if (result.status !== 0) throw sshTransferError("SSH remove failed for " + remotePath, result);
+    },
+  });
+  return createHostLinkFileOps({ shell: isPowerShell ? "pwsh" : "sh", fileOps: raw });
 }
 
 function createSshBashProfile(input = {}) {
@@ -688,6 +821,7 @@ function createSshBashProfile(input = {}) {
   const protocol = PROFILE_PROTOCOLS.bash;
   return {
     description: `SSH Bash via ${ssh.target}`,
+    fileOps: createSshScpFileOps(ssh, { shell: "sh", remoteExe: bashExe }),
     oneShot(command, context) {
       return {
         exe: ssh.exe,
@@ -714,6 +848,7 @@ function createSshPowerShellProfile(input = {}) {
   const stdinOneShotEncoded = protocol.encodeCommand(buildPowerShellStdinOneShotCommand());
   return {
     description: `SSH PowerShell via ${ssh.target}`,
+    fileOps: createSshScpFileOps(ssh, { shell: "pwsh", remoteExe: pwshExe }),
     oneShot(command, context) {
       return {
         exe: ssh.exe,
@@ -845,13 +980,27 @@ function normalizeDynamicProfile(name, input) {
     if (end != null && typeof end !== "function") throw new Error(`profile ${JSON.stringify(on)} console.end must be a function`);
     consoleAdapter = Object.freeze({ spawn: spawnConsole, init: init || null, frame, end: end || defaultEndRegex });
   }
-  if (typeof oneShot !== "function" && typeof execute !== "function" && !consoleAdapter) {
-    throw new Error(`profile ${JSON.stringify(on)} must provide oneShot, execute, and/or console`);
+  let fileOps = null;
+  if (input.fileOps != null) {
+    if (!input.fileOps || typeof input.fileOps !== "object" || Array.isArray(input.fileOps)) {
+      throw new Error(`profile ${JSON.stringify(on)} fileOps must be an object`);
+    }
+    const required = ["read", "readBytes", "write", "writeBytes", "patch"];
+    for (const method of required) {
+      if (typeof input.fileOps[method] !== "function") {
+        throw new Error(`profile ${JSON.stringify(on)} fileOps.${method} must be a function`);
+      }
+    }
+    fileOps = Object.freeze(Object.fromEntries(required.map((method) => [method, input.fileOps[method].bind(input.fileOps)])));
+  }
+  if (typeof oneShot !== "function" && typeof execute !== "function" && !consoleAdapter && !fileOps) {
+    throw new Error(`profile ${JSON.stringify(on)} must provide oneShot, execute, console, and/or fileOps`);
   }
   const description = input.description == null ? "" : String(input.description);
   const capabilities = Object.freeze([
     ...(typeof oneShot === "function" || typeof execute === "function" ? ["run"] : []),
     ...(consoleAdapter || typeof execute === "function" ? ["console"] : []),
+    ...(fileOps ? ["read", "readBytes", "write", "writeBytes", "patch"] : []),
   ]);
   return Object.freeze({
     on,
@@ -860,6 +1009,7 @@ function normalizeDynamicProfile(name, input) {
     description,
     capabilities,
     adapter: Object.freeze({ oneShot: oneShot || null, execute: execute || null, console: consoleAdapter }),
+    fileOps,
   });
 }
 
@@ -2053,9 +2203,11 @@ export function createHostApi(
   if (!flowId) throw new HostEditError("flow id is required");
   if (!applyGate.observations) applyGate.observations = [];
   const fsFor = () => hostFs(flowId);
-  const connectedFileOpsFor = (value) => {
+  const profileFileOpsFor = (value) => {
     if (!value || typeof value !== "object" || Array.isArray(value) || value.on == null) return null;
     const on = String(value.on).trim().toLowerCase();
+    const dynamic = profileRegistryFor(flowId).get(on);
+    if (dynamic?.fileOps) return dynamic.fileOps;
     const connected = connectedProfiles.get(on);
     if (!connected || !connected.capabilities.includes("write") || !connected.capabilities.includes("patch")) return null;
     return createHostLinkFileOps({
@@ -2179,27 +2331,33 @@ export function createHostApi(
       return fsFor().workspace;
     },
     read(...args) {
-      const remote = connectedFileOpsFor(args[0]);
-      if (remote && connectedProfiles.get(String(args[0]?.on || "").trim().toLowerCase())?.capabilities.includes("read")) {
+      const remote = profileFileOpsFor(args[0]);
+      const on = String(args[0]?.on || "").trim().toLowerCase();
+      const profile = profileRegistryFor(flowId).get(on) || connectedProfiles.get(on);
+      if (remote && profile?.capabilities.includes("read")) {
         return remote.read(args[1]);
       }
       return fsFor().read(...args);
     },
     readBytes(...args) {
-      const remote = connectedFileOpsFor(args[0]);
-      if (remote && connectedProfiles.get(String(args[0]?.on || "").trim().toLowerCase())?.capabilities.includes("readBytes")) {
+      const remote = profileFileOpsFor(args[0]);
+      const on = String(args[0]?.on || "").trim().toLowerCase();
+      const profile = profileRegistryFor(flowId).get(on) || connectedProfiles.get(on);
+      if (remote && profile?.capabilities.includes("readBytes")) {
         return remote.readBytes(args[1]);
       }
       return fsFor().readBytes(...args);
     },
     write(...args) {
-      const remote = connectedFileOpsFor(args[0]);
+      const remote = profileFileOpsFor(args[0]);
       if (remote) return remote.write(args[1], args[2]);
       return fsFor().write(...args);
     },
     writeBytes(...args) {
-      const remote = connectedFileOpsFor(args[0]);
-      if (remote && connectedProfiles.get(String(args[0]?.on || "").trim().toLowerCase())?.capabilities.includes("writeBytes")) {
+      const remote = profileFileOpsFor(args[0]);
+      const on = String(args[0]?.on || "").trim().toLowerCase();
+      const profile = profileRegistryFor(flowId).get(on) || connectedProfiles.get(on);
+      if (remote && profile?.capabilities.includes("writeBytes")) {
         return remote.writeBytes(args[1], args[2]);
       }
       return fsFor().writeBytes(...args);
@@ -2208,7 +2366,7 @@ export function createHostApi(
       return fsFor().replace(...args);
     },
     patch(...args) {
-      const remote = connectedFileOpsFor(args[0]);
+      const remote = profileFileOpsFor(args[0]);
       if (remote) return remote.patch(args[1]);
       return fsFor().patch(...args);
     },
@@ -2216,6 +2374,15 @@ export function createHostApi(
       async image(input, opts = {}) {
         if (!applyGate.active) {
           throw new HostEditError("host.observe.image is only valid during this apply", flowId);
+        }
+        if (typeof input === "string" && /^https?:\/\//i.test(input)) {
+          try {
+            const response = await fetch(input);
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            input = Buffer.from(await response.arrayBuffer());
+          } catch (error) {
+            throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+          }
         }
         let decoded;
         try {
@@ -2956,6 +3123,9 @@ async function runEphemeralJs(
   const gateStore = {
     pauseDeadline: () => deadline.pause(),
     resumeDeadline: () => deadline.resume(),
+    flowId: sessionId,
+    hostApi: applyGate?.hostApi ?? host,
+    applyGate,
   };
   if (applyGate) {
     applyGate.sandbox = sandbox;
@@ -3059,6 +3229,7 @@ export async function runHostEdit(edit, { timeoutMs, id, mediaMode = "inline" } 
   };
   activeFlowApplies.set(sessionId, (activeFlowApplies.get(sessionId) || 0) + 1);
   const rawHost = createHostApi(sessionId, applyGate);
+  applyGate.hostApi = rawHost;
   const host = createTracedHostApi(rawHost, trace);
   const unboundResults = [];
   const bangDispatcher = createBangDispatcher(rawHost, bang.cells, sessionId, trace, unboundResults);

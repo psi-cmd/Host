@@ -1256,7 +1256,7 @@ return { bashShot, bashConsole, pwshShot, pwshConsole, registered };
     assert.deepEqual(result.value.bashShot.args, ["-T", "gpu-lab", "bash", "-s"]);
     assert.match(result.value.bashShot.stdin, /cd '\/srv\/app' && pwd/);
     assert.deepEqual(result.value.bashConsole, ["ssh", "-T", "gpu-lab", "bash", "--login"]);
-    assert.deepEqual(result.value.registered.capabilities, ["run", "console"]);
+    assert.deepEqual(result.value.registered.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "patch"]);
 
     const args = result.value.pwshShot.args;
     assert.deepEqual(args.slice(0, 12), [
@@ -1268,6 +1268,36 @@ return { bashShot, bashConsole, pwshShot, pwshConsole, registered };
     assert.match(stdinBootstrap, /\[ScriptBlock\]::Create\(\$source\)/);
     assert.match(result.value.pwshShot.stdin, /Set-Location -LiteralPath 'C:\/work'/);
     assert.ok(result.value.pwshConsole.includes("-EncodedCommand"));
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
+test("flow-local profile fileOps route exact bytes through host file APIs", async () => {
+  try {
+    const result = await runHostEdit([
+      "const files = new Map();",
+      "const adapter = {",
+      "  fileOps: {",
+      "    async read(path) { const bytes = files.get(String(path)); if (!bytes) throw new Error(\"missing\"); const text = Array.from(bytes, (b) => String.fromCharCode(b)).join(\"\"); return { path: String(path), text, bytes: bytes.length }; },",
+      "    async readBytes(path) { const bytes = files.get(String(path)); if (!bytes) throw new Error(\"missing\"); return new Uint8Array(bytes); },",
+      "    async write(path, body) { const bytes = Uint8Array.from(Array.from(String(body), (ch) => ch.charCodeAt(0))); files.set(String(path), bytes); return { path: String(path), bytes: bytes.length }; },",
+      "    async writeBytes(path, body) { const bytes = new Uint8Array(body); files.set(String(path), bytes); return { path: String(path), bytes: bytes.length }; },",
+      "    async patch() { return { added: [], modified: [], deleted: [] }; },",
+      "  },",
+      "};",
+      "const registered = host.profiles.register(\"memory-files\", adapter);",
+      "const input = Uint8Array.from([0,1,2,10,13,127,128,255]);",
+      "const write = await host.writeBytes({ on: \"memory-files\" }, \"/virtual/blob.bin\", input);",
+      "const output = await host.readBytes({ on: \"memory-files\" }, \"/virtual/blob.bin\");",
+      "await host.write({ on: \"memory-files\" }, \"/virtual/text.txt\", \"alpha\\nbeta\\n\");",
+      "const text = await host.read({ on: \"memory-files\" }, \"/virtual/text.txt\");",
+      "return { registered, write, output: Array.from(output), text };",
+    ].join("\n"));
+    assert.deepEqual(result.value.registered.capabilities, ["read", "readBytes", "write", "writeBytes", "patch"]);
+    assert.equal(result.value.write.bytes, 8);
+    assert.deepEqual(result.value.output, [0,1,2,10,13,127,128,255]);
+    assert.equal(result.value.text.text, "alpha\nbeta\n");
   } finally {
     await closeAllHostSessions("test done");
   }
