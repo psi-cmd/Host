@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import { promises as fsp } from "node:fs";
 import { hostCachePath } from "./cache-paths.mjs";
 import { FLOW_ID_RULE, isValidFlowId } from "./flow-id.mjs";
+import { openLog } from "./store.mjs";
 
 export const DEFAULT_HOST_TASK_STORE_FILE = hostCachePath("host-task", "tasks.jsonl");
 export const DEFAULT_HOST_TASK_STALE_MS = 30 * 60 * 1000;
@@ -59,7 +59,7 @@ function storeForCurrentFile() {
   const file = taskStoreFile();
   let store = stores.get(file);
   if (!store) {
-    store = { file, loaded: false, tasks: new Map(), chain: Promise.resolve() };
+    store = { file, log: openLog(file), loaded: false, tasks: new Map(), chain: Promise.resolve() };
     stores.set(file, store);
   }
   return store;
@@ -91,16 +91,9 @@ function applyEvent(store, event) {
 
 async function loadStore(store) {
   if (store.loaded) return;
-  let text = "";
-  try {
-    text = await fsp.readFile(store.file, "utf8");
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
+  for (const event of await store.log.read()) {
     try {
-      applyEvent(store, JSON.parse(line));
+      applyEvent(store, event);
     } catch {
       // Ignore malformed historical rows rather than making the task board unavailable.
     }
@@ -109,8 +102,7 @@ async function loadStore(store) {
 }
 
 async function appendEvent(store, event) {
-  await fsp.mkdir(path.dirname(store.file), { recursive: true });
-  await fsp.appendFile(store.file, `${JSON.stringify(event)}\n`, "utf8");
+  await store.log.append(event);
   applyEvent(store, event);
 }
 
