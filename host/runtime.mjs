@@ -4,11 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
-import {
-  WSL_COMMAND_TIMEOUT_MS,
-  WSL_MAX_COMMAND_TIMEOUT_MS,
-  WSL_MAX_OUTPUT_CHARS,
-} from "../config.mjs";
+import { HOST_COMMAND_TIMEOUT_MS, HOST_MAX_COMMAND_TIMEOUT_MS, HOST_MAX_OUTPUT_CHARS } from "./defaults.mjs";
 import { listHostEnvironments, requireProfileLine, resolveHostEnvironment, wslEnvironmentOn } from "./environments.mjs";
 import {
   closeAllHostBrowserSessions,
@@ -1205,19 +1201,19 @@ function runtimeStrategyFor(profile) {
   return { ...strategy, endRegex: defaultEndRegex };
 }
 
-function truncateText(value, maxChars = WSL_MAX_OUTPUT_CHARS) {
+function truncateText(value, maxChars = HOST_MAX_OUTPUT_CHARS) {
   const text = String(value);
   if (text.length <= maxChars) return { text, truncated: false };
   return { text: text.slice(Math.max(0, text.length - maxChars)), truncated: true };
 }
 
 function normalizeOutputChars(maxChars) {
-  const value = Number(maxChars ?? WSL_MAX_OUTPUT_CHARS);
-  if (!Number.isFinite(value) || value <= 0) return WSL_MAX_OUTPUT_CHARS;
+  const value = Number(maxChars ?? HOST_MAX_OUTPUT_CHARS);
+  if (!Number.isFinite(value) || value <= 0) return HOST_MAX_OUTPUT_CHARS;
   return Math.max(1, Math.floor(value));
 }
 
-function createTailBuffer(maxChars = WSL_MAX_OUTPUT_CHARS) {
+function createTailBuffer(maxChars = HOST_MAX_OUTPUT_CHARS) {
   const limit = normalizeOutputChars(maxChars);
   let text = "";
   let truncated = false;
@@ -1272,14 +1268,14 @@ function publicJsError(value) {
     if (item == null || (typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean")) continue;
     error[field] = item;
   }
-  if (source.stack) error.stack = truncateText(String(source.stack), WSL_MAX_OUTPUT_CHARS).text;
+  if (source.stack) error.stack = truncateText(String(source.stack), HOST_MAX_OUTPUT_CHARS).text;
   return error;
 }
 
 function normalizeTimeoutMs(timeoutMs) {
-  const value = Number(timeoutMs ?? WSL_COMMAND_TIMEOUT_MS);
-  if (!Number.isFinite(value) || value <= 0) return WSL_COMMAND_TIMEOUT_MS;
-  return Math.min(Math.floor(value), WSL_MAX_COMMAND_TIMEOUT_MS);
+  const value = Number(timeoutMs ?? HOST_COMMAND_TIMEOUT_MS);
+  if (!Number.isFinite(value) || value <= 0) return HOST_COMMAND_TIMEOUT_MS;
+  return Math.min(Math.floor(value), HOST_MAX_COMMAND_TIMEOUT_MS);
 }
 
 function shellParseBangHint(result, { rawBang = false } = {}) {
@@ -1412,8 +1408,8 @@ function appendSessionOutput(session, text) {
   const chunk = String(text ?? "");
   if (!chunk) return;
   session.outputLog += chunk;
-  if (session.outputLog.length > WSL_MAX_OUTPUT_CHARS) {
-    session.outputLog = session.outputLog.slice(session.outputLog.length - WSL_MAX_OUTPUT_CHARS);
+  if (session.outputLog.length > HOST_MAX_OUTPUT_CHARS) {
+    session.outputLog = session.outputLog.slice(session.outputLog.length - HOST_MAX_OUTPUT_CHARS);
     session.outputTruncated = true;
   }
 }

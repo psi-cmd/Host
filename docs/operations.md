@@ -46,7 +46,7 @@ Gateway data remains anchored by root `config.mjs`; Host cache paths above are a
 
 ## Host defaults
 
-`MCP_WSL_USER`, `MCP_WSL_COMMAND_TIMEOUT_MS`, `MCP_WSL_MAX_COMMAND_TIMEOUT_MS`, and `MCP_WSL_MAX_OUTPUT_CHARS` still set the Host console's default WSL user, command deadline, deadline ceiling, and output cap. The gateway no longer runs its own shell or PTY sessions.
+`MCP_WSL_USER`, `MCP_WSL_COMMAND_TIMEOUT_MS`, `MCP_WSL_MAX_COMMAND_TIMEOUT_MS`, and `MCP_WSL_MAX_OUTPUT_CHARS` (read by `host/defaults.mjs`) still set the Host console's default WSL user, command deadline, deadline ceiling, and output cap. The gateway no longer runs its own shell or PTY sessions.
 
 ## Verification
 

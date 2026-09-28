@@ -85,12 +85,6 @@ export const NON_EXPIRING_TOKEN_EXPIRES_AT = 253402300799;
 export const OAUTH_STORE_FILE =
   process.env.MCP_OAUTH_STORE_FILE ?? fileURLToPath(new URL("./data/oauth-store.json", import.meta.url));
 
-// Defaults the Host runtime still reads (names kept for existing MCP_WSL_* settings).
-export const WSL_USER = process.env.MCP_WSL_USER ?? "psi-cmd";
-export const WSL_COMMAND_TIMEOUT_MS = Number(process.env.MCP_WSL_COMMAND_TIMEOUT_MS ?? 30000);
-export const WSL_MAX_COMMAND_TIMEOUT_MS = Number(process.env.MCP_WSL_MAX_COMMAND_TIMEOUT_MS ?? 300000);
-export const WSL_MAX_OUTPUT_CHARS = Number(process.env.MCP_WSL_MAX_OUTPUT_CHARS ?? 20000);
-
 export const PAGE_BRIDGE_ENABLED = process.env.MCP_PAGE_BRIDGE_ENABLED !== "false";
 export const PAGE_BRIDGE_HOST = process.env.MCP_PAGE_BRIDGE_HOST ?? "127.0.0.1";
 export const PAGE_BRIDGE_PORT = Number(process.env.MCP_PAGE_BRIDGE_PORT ?? 8788);

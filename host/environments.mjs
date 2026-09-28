@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { WSL_USER } from "../config.mjs";
+import { HOST_DEFAULT_WSL_USER } from "./defaults.mjs";
 
 const ON_RE = /^[a-z][a-z0-9-]*$/;
 const WSL_ON_RE = /^wsl-(.+)$/;
@@ -213,7 +213,7 @@ export function resolveHostEnvironment(input = {}) {
     via: "wsl",
     platform: "wsl",
     distro,
-    user: user || WSL_USER,
+    user: user || HOST_DEFAULT_WSL_USER,
     shell: "bash",
     exe: "",
     runtime: "wsl-bash",
