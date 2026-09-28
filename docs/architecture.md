@@ -33,11 +33,12 @@ the shared part to `host-elevated/shared/` instead.
 
 ## Host kernel
 
-The kernel should own only five things: execution through profiles, file
-access, flow namespaces and messaging (mail, tasks), capability loading, and
-observation (images, audio, media handles). Every other feature is a
-capability with the same contract (`create`, `skill()`, tests beside it), so
-the Host manual stays small and each capability documents itself.
+The kernel owns execution through profiles, file access, flow namespaces and
+messaging (mail, tasks), capability loading, observation, and the general
+capabilities whose interfaces are part of the Host API: CDP, the Camoufox
+browser (with its Turnstile helper), GUI/desktop automation and Frida.
+Domain-specific features (one website, application or workflow) are elevated
+capabilities.
 
 Every profile, whatever its transport (local shell, WSL, HostLink, SSH helper,
 interactive executor), should implement one interface — `run`, `open`,
@@ -49,9 +50,12 @@ dispatches on capabilities instead of on profile kinds.
 - **Errors.** Throw errors that carry a stable `code`, keep the original as
   `cause`, and never rebuild an error from its message alone. The target model
   is described in `docs/design/error-model.md`.
-- **State.** Do not add `globalThis` / `Symbol.for` slots. State that must
-  outlive one capability instance belongs to an explicit process-level service
-  passed to the capability.
+- **State.** State that must outlive one capability instance (or a capability
+  reload) is registered in `processServices` (`host/services.mjs`) under an
+  explicit key. `services.mjs` holds the only process-global anchor.
+- **Interfaces.** Public interfaces (the `host.*` API, the `{ on }` profile
+  surface, capability factories and their `skill()`) are designed on purpose.
+  Refactors keep them; changing an interface is a separate design decision.
 - **Persistence.** Write files with `host/atomic-file.mjs`. Durable documents
   carry a `version`; append-only logs are JSONL and may rotate. Runtime data
   lives under ignored `.cache/`, never beside tracked source.
@@ -69,19 +73,14 @@ match the target above, so new code need not imitate it. It is not a work
 list: do not change code because it appears here, and re-examine each item
 rather than trust it — a later reviewer may well conclude it is fine.
 
-1. Domain features inside the kernel: `host/browser.mjs`, `host/turnstile.mjs`,
-   `host/gui.mjs` (+ `gui-worker/`), `host/frida.mjs`, `host/cdp.mjs`,
-   `host/desktop.mjs` should become capabilities.
-2. Profiles are dispatched by kind in `host/runtime.mjs` (separate shell and
+1. Profiles are dispatched by kind in `host/runtime.mjs` (separate shell and
    direct sessions, fileOps routing) instead of through one interface.
-3. Process-global slots in `host/runtime.mjs` and the ChatGPT capability
-   (`wake-state.mjs` and others).
-4. About eight independent JSON/JSONL stores, each with its own versioning.
-5. Two MCP aggregation layers: the gateway mounts `local_mcp.json`, and Host
+2. About eight independent JSON/JSONL stores, each with its own versioning.
+3. Two MCP aggregation layers: the gateway mounts `local_mcp.json`, and Host
    mounts `host_mcp.json`, which includes the gateway itself.
-6. Tests that read module source text (ChatGPT, YouTube and Bilibili
+4. Tests that read module source text (ChatGPT, YouTube and Bilibili
    definitions).
-7. `windows-elevated-pwsh.mjs` uses "elevated" for administrator privilege.
+5. `windows-elevated-pwsh.mjs` uses "elevated" for administrator privilege.
 
 ## Review
 
@@ -101,7 +100,8 @@ for code that has settled. `npm run repo:review` only produces **signals**:
   this per path. The report lists changes in stable code since the last
   recorded review, what disappeared since then, and churn in developing code.
 - It looks at layer imports (capabilities importing Host modules other than
-  `atomic-file`, `errors`, `shell-quote`, `flow-id`), process-global slots, Symbol keys
+  `atomic-file`, `errors`, `flow-activity`, `flow-id`, `services`,
+  `shell-quote`), process-global slots, Symbol keys
   shared across layers, errors rebuilt from messages, tests reading source
   text, and module size in lines.
 - `npm run repo:review -- --record` stores the state in

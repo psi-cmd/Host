@@ -37,6 +37,14 @@ import { storeHostMedia } from "./media-store.mjs";
 import { encodePowerShellCommand, psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
 import { FLOW_ID_RULE, isValidFlowId } from "./flow-id.mjs";
 import { errorCodeOf, GENERIC_ERROR_CODE, HostError } from "./errors.mjs";
+import {
+  forgetFlowApplyActivity,
+  hasFlowApplyActivity,
+  markFlowApplyFinished,
+  markFlowApplyStarted,
+  markFlowMailClaimed,
+  readFlowApplyActivity,
+} from "./flow-activity.mjs";
 import { BangSyntaxError, transformBangCells } from "./bang.mjs";
 import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi } from "./apply-trace.mjs";
 import { createHostLinkFileOps } from "./link-files.mjs";
@@ -84,17 +92,6 @@ const inboxOnMailCallbacks = new Map();
 const inboxOnMailAfterApplyErrors = new Map();
 const activeFlowApplies = new Map();
 const reservedFlowIds = new Set();
-const FLOW_APPLY_ACTIVITY_SLOT = Symbol.for("host.flow-apply-activity.v1");
-let flowApplyActivity = globalThis[FLOW_APPLY_ACTIVITY_SLOT];
-if (!(flowApplyActivity instanceof Map)) {
-  flowApplyActivity = new Map();
-  Object.defineProperty(globalThis, FLOW_APPLY_ACTIVITY_SLOT, {
-    value: flowApplyActivity,
-    writable: false,
-    configurable: false,
-    enumerable: false,
-  });
-}
 let nextPeerMessageSequence = 1;
 const consoleHandles = new WeakSet();
 const RAW_BANG_RUN = Symbol("host.raw-bang-run");
@@ -157,7 +154,7 @@ function flowIdOccupied(flowId) {
     || inboxOnMailAfterApplyCallbacks.has(id)
     || inboxOnMailCallbacks.has(id)
     || activeFlowApplies.has(id)
-    || flowApplyActivity.has(id);
+    || hasFlowApplyActivity(id);
 }
 
 export function allocateFlowId() {
@@ -290,53 +287,7 @@ function flowIsActive(flowId) {
   return (activeFlowApplies.get(flowId) || 0) > 0;
 }
 
-function markFlowApplyStarted(flowId) {
-  const id = String(flowId);
-  const previous = flowApplyActivity.get(id) || { active: 0, lastApplyAt: 0, sequence: 0, lastMailClaimAt: 0, mailClaimSequence: 0 };
-  const next = Object.freeze({
-    active: Math.max(0, Number(previous.active) || 0) + 1,
-    lastApplyAt: Date.now(),
-    sequence: Math.max(0, Number(previous.sequence) || 0) + 1,
-    lastMailClaimAt: Math.max(0, Number(previous.lastMailClaimAt) || 0),
-    mailClaimSequence: Math.max(0, Number(previous.mailClaimSequence) || 0),
-  });
-  flowApplyActivity.set(id, next);
-  return next;
-}
-
-function markFlowApplyFinished(flowId) {
-  const id = String(flowId);
-  const previous = flowApplyActivity.get(id) || { active: 1, lastApplyAt: 0, sequence: 0, lastMailClaimAt: 0, mailClaimSequence: 0 };
-  const next = Object.freeze({
-    active: Math.max(0, (Number(previous.active) || 0) - 1),
-    lastApplyAt: Date.now(),
-    sequence: Math.max(0, Number(previous.sequence) || 0),
-    lastMailClaimAt: Math.max(0, Number(previous.lastMailClaimAt) || 0),
-    mailClaimSequence: Math.max(0, Number(previous.mailClaimSequence) || 0),
-  });
-  flowApplyActivity.set(id, next);
-  return next;
-}
-
-function markFlowMailClaimed(flowId) {
-  const id = String(flowId);
-  const previous = flowApplyActivity.get(id) || { active: 0, lastApplyAt: 0, sequence: 0, lastMailClaimAt: 0, mailClaimSequence: 0 };
-  const next = Object.freeze({
-    active: Math.max(0, Number(previous.active) || 0),
-    lastApplyAt: Math.max(0, Number(previous.lastApplyAt) || 0),
-    sequence: Math.max(0, Number(previous.sequence) || 0),
-    lastMailClaimAt: Date.now(),
-    mailClaimSequence: Math.max(0, Number(previous.mailClaimSequence) || 0) + 1,
-  });
-  flowApplyActivity.set(id, next);
-  return next;
-}
-
-export function readHostFlowApplyActivity(flowId) {
-  const current = flowApplyActivity.get(String(flowId));
-  if (!current) return Object.freeze({ active: 0, lastApplyAt: 0, sequence: 0, lastMailClaimAt: 0, mailClaimSequence: 0 });
-  return Object.freeze({ ...current });
-}
+export { readFlowApplyActivity as readHostFlowApplyActivity };
 
 function dispatchInboxOnMailAfterApplyIfReady(flowId) {
   if (flowIsActive(flowId)) return false;
@@ -1932,7 +1883,7 @@ async function clearNamespace(flowId) {
   else ids.add(namespaceConsoleId(flowId));
   ids.add(adminConsoleId(flowId));
   namespaces.delete(String(flowId));
-  flowApplyActivity.delete(String(flowId));
+  forgetFlowApplyActivity(flowId);
   pendingMessages.delete(String(flowId));
   inboxOnMailAfterApplyCallbacks.delete(String(flowId));
   inboxOnMailCallbacks.delete(String(flowId));
@@ -2199,7 +2150,7 @@ async function withHostEditError(flowId, fn) {
 }
 
 async function taskActivityFor(targetFlowId) {
-  const current = readHostFlowApplyActivity(targetFlowId);
+  const current = readFlowApplyActivity(targetFlowId);
   const persistedLastApplyAt = await readLastHostApplyAt(targetFlowId);
   return {
     ...current,
