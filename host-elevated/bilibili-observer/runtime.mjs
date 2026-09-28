@@ -1,23 +1,12 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  ALL_FORMATS,
-  BufferSource,
-  BufferTarget,
-  Conversion,
-  FlacOutputFormat,
-  Input,
-  LogLevel,
-  Logging,
-  Output,
-  UrlSource,
-  VideoSampleSink,
-  WavOutputFormat,
-} from "mediabunny";
+import * as mediabunny from "mediabunny";
+import { ALL_FORMATS, BufferSource, Input, LogLevel, Logging, UrlSource, VideoSampleSink } from "mediabunny";
 import { registerMediabunnyServer } from "@mediabunny/server";
 import sharp from "sharp";
 import { audioOutputMetadata, normalizeAudioClipRange } from "../shared/audio-profile.mjs";
+import { transcodeAudioClip } from "../shared/audio-transcode.mjs";
 import { clipSegmentsToRange, clipTimestampedText, normalizeTranscriptRange } from "../shared/transcript-range.mjs";
 
 registerMediabunnyServer();
@@ -487,34 +476,13 @@ async function grabAudio(raw, opts = {}) {
     requestInit: { headers: { "user-agent": UA, referer } },
     maxCacheSize: 16 * 1024 * 1024,
   });
-  const input = new Input({ source, formats: ALL_FORMATS });
-  const target = new BufferTarget();
-  const format = clip.profile.container === "flac" ? new FlacOutputFormat() : new WavOutputFormat();
-  const output = new Output({ format, target });
-  const conversion = await Conversion.init({
-    input,
-    output,
-    tracks: "primary",
-    audio: {
-      codec: clip.profile.codec,
-      sampleRate: clip.profile.sampleRate,
-      numberOfChannels: clip.profile.numberOfChannels,
-      forceTranscode: true,
-    },
-    trim: { start: clip.startSeconds, end: clip.endSeconds },
-    tags: {},
-    showWarnings: false,
+  const audioBuffer = await transcodeAudioClip(mediabunny, {
+    source,
+    profile: clip.profile,
+    startSeconds: clip.startSeconds,
+    endSeconds: clip.endSeconds,
+    label: "Bilibili",
   });
-  if (!conversion.isValid) {
-    await input.dispose();
-    throw new Error("Bilibili audio track cannot be converted to " + clip.profile.container.toUpperCase());
-  }
-  try {
-    await conversion.execute();
-  } finally {
-    await input.dispose();
-  }
-  if (!target.buffer) throw new Error("Bilibili audio conversion produced no output");
   return {
     status: "ok",
     bvid: d.bvid,
@@ -528,7 +496,7 @@ async function grabAudio(raw, opts = {}) {
     source: "dash-audio",
     itag: Number(track.id || 0) || undefined,
     mimeType: String(track.mimeType || track.mime_type || ""),
-    clip: new Uint8Array(target.buffer),
+    clip: new Uint8Array(audioBuffer),
   };
 }
 

@@ -6,6 +6,7 @@ import {
 } from "./captions.mjs";
 import { audioOutputMetadata, normalizeAudioClipRange } from "../shared/audio-profile.mjs";
 import { clipSegmentsToRange, normalizeTranscriptRange } from "../shared/transcript-range.mjs";
+import { transcodeAudioClip } from "../shared/audio-transcode.mjs";
 
 const PLAYER = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const MAX_FRAMES = 8;
@@ -478,7 +479,7 @@ export async function nativeAudio(value, opts = {}) {
   const videoId = parseVideoId(value);
   const clip = normalizeAudioClipRange(opts);
   await ensureMediabunny();
-  const { ALL_FORMATS, BufferSource, BufferTarget, Conversion, FlacOutputFormat, Input, Output, WavOutputFormat } = await import("mediabunny");
+  const mediabunny = await import("mediabunny");
   const { fetchSabrAudioWindow } = await import("./sabr.mjs?observer=" + YOUTUBE_SABR_RUNTIME_VERSION);
   const credentialCookie = youtubeCookieFromOptions(opts);
   const webPlayerFetcher = credentialCookie
@@ -490,34 +491,13 @@ export async function nativeAudio(value, opts = {}) {
     debug: !!opts.debug,
   });
   const actualEnd = Number(window.durationSeconds) > 0 ? Math.min(clip.endSeconds, Number(window.durationSeconds)) : clip.endSeconds;
-  const input = new Input({ source: new BufferSource(window.bytes), formats: ALL_FORMATS });
-  const target = new BufferTarget();
-  const format = clip.profile.container === "flac" ? new FlacOutputFormat() : new WavOutputFormat();
-  const output = new Output({ format, target });
-  const conversion = await Conversion.init({
-    input,
-    output,
-    tracks: "primary",
-    audio: {
-      codec: clip.profile.codec,
-      sampleRate: clip.profile.sampleRate,
-      numberOfChannels: clip.profile.numberOfChannels,
-      forceTranscode: true,
-    },
-    trim: { start: clip.startSeconds, end: actualEnd },
-    tags: {},
-    showWarnings: false,
+  const audioBuffer = await transcodeAudioClip(mediabunny, {
+    source: new mediabunny.BufferSource(window.bytes),
+    profile: clip.profile,
+    startSeconds: clip.startSeconds,
+    endSeconds: actualEnd,
+    label: "YouTube SABR",
   });
-  if (!conversion.isValid) {
-    await input.dispose();
-    throw new Error("YouTube SABR audio track cannot be converted to " + clip.profile.container.toUpperCase());
-  }
-  try {
-    await conversion.execute();
-  } finally {
-    await input.dispose();
-  }
-  if (!target.buffer) throw new Error("YouTube audio conversion produced no output");
   return {
     status: "ok",
     videoId,
@@ -531,7 +511,7 @@ export async function nativeAudio(value, opts = {}) {
     mimeType: window.mimeType,
     segments: window.segments,
     sabr: window.sabr,
-    clip: new Uint8Array(target.buffer),
+    clip: new Uint8Array(audioBuffer),
   };
 }
 

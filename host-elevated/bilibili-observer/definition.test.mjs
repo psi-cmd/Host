@@ -33,6 +33,6 @@ test("bilibili runtime uses injected cache and exposes one transcript body", () 
   assert.equal(runtime.includes("host.observe.image"), false);
   assert.equal(runtime.includes("host.observe.audio"), false);
   assert.match(runtime, /jpeg: \"data:image\/jpeg;base64,\"/);
-  assert.match(runtime, /clip: new Uint8Array\(target\.buffer\)/);
-  assert.match(runtime, /FlacOutputFormat/);
+  assert.match(runtime, /transcodeAudioClip\(mediabunny, \{/);
+  assert.match(runtime, /clip: new Uint8Array\(audioBuffer\)/);
 });
