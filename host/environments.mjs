@@ -221,12 +221,33 @@ export function resolveHostEnvironment(input = {}) {
   });
 }
 
+function describeArgument(value) {
+  if (value === undefined) return "nothing";
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  if (typeof value === "string") return value.trim() ? "a string" : "an empty string";
+  return typeof value === "object" ? "an object" : `a ${typeof value}`;
+}
+
+function isProfileOptions(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 export function requireProfileLine(first, second, label) {
-  if (!first || typeof first !== "object" || Array.isArray(first)) {
-    throw new Error(`${label} requires ({ on }, line). on names an execution profile.`);
+  // (line, { on }) is an unambiguous swap of the canonical ({ on }, line).
+  if (typeof first === "string" && isProfileOptions(second) && Object.hasOwn(second, "on")) {
+    [first, second] = [second, first];
   }
-  if (typeof second !== "string" || !String(second).trim()) {
-    throw new Error(`${label} requires a non-empty command line as the second argument.`);
+  const example = `${label}({ on: "windows-bash" }, "git status")`;
+  if (!isProfileOptions(first)) {
+    throw new Error(
+      `${label} requires ({ on }, line); got ${describeArgument(first)} then ${describeArgument(second)}. on names an execution profile, e.g. ${example}.`,
+    );
+  }
+  if (typeof second !== "string" || !second.trim()) {
+    throw new Error(
+      `${label} requires a non-empty command line as the second argument; got ${describeArgument(second)}, e.g. ${example}. Multi-line scripts are easier as a raw bang cell (! <profile> run <target> … ! <EOF>).`,
+    );
   }
   return { profile: first, line: String(second) };
 }

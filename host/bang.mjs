@@ -90,7 +90,13 @@ function invalid(line, message) {
 
 function requireTarget(line, target) {
   if (!TARGET_RE.test(target) || (!target.startsWith("host.ns.") && RESERVED_BARE_TARGETS.has(target))) {
-    invalid(line, `invalid target ${JSON.stringify(target)}; expected an identifier or host.ns.<identifier>`);
+    let hint = "";
+    if (/^(?:windows-|wsl-)/.test(target)) {
+      hint = "; a profile name belongs only in the full form ! <profile> run|console <target>";
+    } else if (/^[A-Za-z_$][\w$-]*$/.test(target) && target.includes("-")) {
+      hint = `; targets are JavaScript identifiers, e.g. ${JSON.stringify(target.replace(/-+([A-Za-z0-9])/g, (_, c) => c.toUpperCase()))}`;
+    }
+    invalid(line, `invalid target ${JSON.stringify(target)}; expected an identifier or host.ns.<identifier>${hint}`);
   }
   return target;
 }
@@ -126,7 +132,10 @@ function parseHeader(line) {
   const firstSeparator = body.search(/[ \t]/);
   const profile = body.slice(0, firstSeparator);
   if (!PROFILE_RE.test(profile)) {
-    invalid(line, `invalid profile ${JSON.stringify(profile)}; expected a lowercase profile name`);
+    const hint = profile.startsWith("host.ns.")
+      ? "; to reuse a console write ! <console-target> [result-target] where both are identifiers"
+      : "";
+    invalid(line, `invalid profile ${JSON.stringify(profile)}; expected a lowercase profile name${hint}`);
   }
 
   const afterProfile = body.slice(firstSeparator).replace(/^[ \t]+/, "");

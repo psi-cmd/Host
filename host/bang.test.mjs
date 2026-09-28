@@ -184,3 +184,9 @@ test("a transformed console cell remains one statement in an if/else", () => {
   assert.match(parsed.transformedSource, /if \(condition\)\n\{ if \(typeof dev/);
   assert.doesNotThrow(() => new Function(parsed.dispatcherName, `return async () => {\n${parsed.transformedSource}\n};`));
 });
+
+test("invalid bang targets suggest the likely fix", () => {
+  assert.throws(() => transformBangCells("! windows-bash run clean-guard\necho x\n! <EOF>"), /e\.g\. "cleanGuard"/);
+  assert.throws(() => transformBangCells("! windows-bash run windows-bash\necho x\n! <EOF>"), /profile name belongs only in the full form/);
+  assert.throws(() => transformBangCells("! host.ns.dev windows-bash\necho x\n! <EOF>"), /to reuse a console write ! <console-target> \[result-target\]/);
+});

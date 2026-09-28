@@ -423,7 +423,12 @@ export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
     const env = resolveHostEnvironment(bag);
     return { ...env, cwd: String(bag.cwd ?? "").trim() };
   } catch (error) {
-    throw new HostEditError(error instanceof Error ? error.message : String(error));
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/is not an environment|unknown environment/.test(message)) throw new HostEditError(message);
+    const live = [...new Set([...(dynamicProfiles?.keys?.() ?? []), ...connectedProfiles.keys()])].sort();
+    throw new HostEditError(
+      `${message}. Connected HostLink and flow-local profiles right now: ${live.length ? live.join(", ") : "none"}; a HostLink machine appears only while its client is connected (check host.profiles.list()).`,
+    );
   }
 }
 

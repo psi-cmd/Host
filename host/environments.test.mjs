@@ -87,3 +87,13 @@ test("WSL catalog maps wsl-<slug> to a listed distro", () => {
   assert.equal(env.distro, guest.distro);
   assert.equal(env.shell, "bash");
 });
+
+test("requireProfileLine accepts the swapped (line, { on }) order and explains bad calls", () => {
+  assert.deepEqual(requireProfileLine("ls", { on: "windows-bash" }, "host.run"), { profile: { on: "windows-bash" }, line: "ls" });
+  assert.throws(() => requireProfileLine("ls", undefined, "host.run"), /got a string then nothing.*host\.run\(\{ on: "windows-bash" \}, "git status"\)/);
+  assert.throws(() => requireProfileLine({ on: "windows-bash" }, "  ", "host.run"), /got an empty string.*raw bang cell/);
+});
+
+test("an unknown profile names the live HostLink/flow-local profiles", () => {
+  assert.throws(() => normalizeSpawnProfile({ on: "my-mac" }), /Connected HostLink and flow-local profiles right now: .*host\.profiles\.list\(\)/);
+});
