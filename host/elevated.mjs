@@ -238,6 +238,16 @@ export async function loadElevatedCapability(name, host, opts) {
   const cacheDir = elevatedCapabilityCacheDir(key);
   fs.mkdirSync(cacheDir, { recursive: true });
   const background = Object.freeze({
+    host: Object.freeze({
+      current() {
+        // A retained capability may run in a later apply, but never borrow a
+        // different flow's Host API or an apply that has already ended.
+        const gate = applyDeadlineGate.getStore();
+        return gate?.flowId === host.id && gate.applyGate?.active && gate.hostApi
+          ? gate.hostApi
+          : host;
+      },
+    }),
     cdp: Object.freeze({
       list: (cdpOpts = {}) => listHostCdpTargets(cdpOpts),
       attach: (cdpOpts = {}) => attachHostCdp(cdpOpts),

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setHostFridaForTest } from "./frida.mjs";
 import {
   applyElevatedCatalogToSkill,
   ELEVATED_CATALOG_TOKEN,
@@ -204,6 +205,69 @@ return await host.elevated.load("background-lab");
   assert.equal(result.value.list, "function");
   assert.equal(result.value.attach, "function");
   assert.equal(result.value.newPage, "function");
+});
+
+test("retained elevated capabilities use the current flow apply for Frida", async () => {
+  let detachCount = 0;
+  setHostFridaForTest({
+    async getLocalDevice() {
+      return {
+        async enumerateProcesses() { return [{ pid: 4242, name: "target.exe" }]; },
+        async attach() {
+          return {
+            detached: { connect() {}, disconnect() {} },
+            isDetached: false,
+            async detach() { detachCount += 1; this.isDetached = true; },
+          };
+        },
+      };
+    },
+  });
+  try {
+    const source = `async ({ host, background }) => ({
+      async start() {
+        const processes = await background.host.current().frida.list();
+        const session = await background.host.current().frida.attach(4242);
+        host.ns.session = session;
+        return { processes, pid: session.pid };
+      },
+      async staleList() { return host.frida.list(); },
+      scheduleLateList() {
+        setTimeout(async () => {
+          try { await background.host.current().frida.list(); host.ns.lateList = "allowed"; }
+          catch (error) { host.ns.lateList = String(error.message); }
+        }, 10);
+      },
+      async stop() { await host.ns.session.close(); delete host.ns.session; return true; },
+    })`;
+    const first = await runHostEdit(`
+await host.elevated.register({
+  name: "retained-frida-lab",
+  summary: "retained Frida test",
+  usageLine: "load then start and stop.",
+  doc: "test",
+  source: ${JSON.stringify(source)},
+});
+host.ns.lab = await host.elevated.load("retained-frida-lab");
+host.ns.lab.scheduleLateList();
+return true;
+`);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const second = await runHostEdit(`
+let staleError = "";
+try { await host.ns.lab.staleList(); } catch (error) { staleError = String(error.message); }
+return { staleError, lateList: host.ns.lateList, started: await host.ns.lab.start() };
+`, { id: first.id });
+    assert.match(second.value.staleError, /only valid during this apply/);
+    assert.match(second.value.lateList, /only valid during this apply/);
+    assert.deepEqual(second.value.started.processes, [{ pid: 4242, name: "target.exe" }]);
+    assert.equal(second.value.started.pid, 4242);
+    const third = await runHostEdit("return await host.ns.lab.stop();", { id: first.id });
+    assert.equal(third.value, true);
+    assert.equal(detachCount, 1);
+  } finally {
+    setHostFridaForTest();
+  }
 });
 
 test("elevated background can pause the apply deadline for a bounded external wait", async () => {
