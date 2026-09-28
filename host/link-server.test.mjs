@@ -12,7 +12,7 @@ import { createHostApi, listConnectedProfiles } from "./runtime.mjs";
 async function waitFor(predicate, { timeoutMs = 3000, intervalMs = 20 } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const value = predicate();
+    const value = await predicate();
     if (value) return value;
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
@@ -24,6 +24,15 @@ function waitWebSocketOpen(socket) {
     socket.addEventListener("open", resolve, { once: true });
     socket.addEventListener("error", () => reject(new Error("WebSocket connection failed")), { once: true });
   });
+}
+
+function processExists(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
 }
 
 function postJson({ port, path: requestPath, body }) {
@@ -92,6 +101,7 @@ test("HostLink sidecar serves WebSocket bootstrap scripts through HTTP", async (
   assert.match(body, /wss:\/\/tools\.example\/host-link\/connect/);
   assert.match(body, /ClientWebSocket/);
   assert.match(body, /HOSTLINK\/1 SHELL \$Profile pwsh/);
+  assert.match(body, /single-owner-v1/);
 
   const shell = await new Promise((resolve, reject) => {
     http.get({ host: "127.0.0.1", port: server.port, path: "/host-link/connect.sh" }, (res) => {
@@ -104,6 +114,8 @@ test("HostLink sidecar serves WebSocket bootstrap scripts through HTTP", async (
   assert.match(shell, /command -v python3/);
   assert.match(shell, /import json/);
   assert.match(shell, /HOSTLINK\/1 SHELL %s sh/);
+  assert.match(shell, /single-owner-v1/);
+  assert.match(shell, /HOSTLINK_STATUS.*75/);
   assert.match(shell, /Sec-WebSocket-Key/);
   assert.match(shell, /Darwin:arm64\) NATIVE_TARGET=darwin-arm64/);
   assert.match(shell, /Darwin:x86_64\) NATIVE_TARGET=darwin-x86_64/);
@@ -283,6 +295,71 @@ test("HostLink SHELL multiplexes independent logical streams on one connection",
   fastProxy.socket.destroy();
   remote.close();
   await waitFor(() => !listConnectedProfiles().some((row) => row.on === "mux-box"));
+});
+
+test("HostLink newer same-name message shell permanently replaces the older connection", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  let first = null;
+  let second = null;
+  let legacy = null;
+  t.after(() => {
+    try { first?.close(); } catch {}
+    try { second?.close(); } catch {}
+    try { legacy?.close(); } catch {}
+    void server.close();
+  });
+
+  first = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
+  first.binaryType = "arraybuffer";
+  await waitWebSocketOpen(first);
+  first.send("HOSTLINK/1 SHELL replace-box sh files-v1 single-owner-v1\n");
+  await waitFor(() => listConnectedProfiles().find((row) => row.on === "replace-box"));
+
+  let firstBuffer = "";
+  const replaced = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timed out waiting for control.replaced")), 3000);
+    first.addEventListener("message", (event) => {
+      firstBuffer += typeof event.data === "string" ? event.data : Buffer.from(event.data).toString("utf8");
+      while (firstBuffer.includes("\n")) {
+        const index = firstBuffer.indexOf("\n");
+        const line = firstBuffer.slice(0, index).trim();
+        firstBuffer = firstBuffer.slice(index + 1);
+        if (!line) continue;
+        const message = JSON.parse(line);
+        if (message.type !== "control.replaced") continue;
+        clearTimeout(timer);
+        resolve(message);
+        return;
+      }
+    });
+  });
+  const firstClosed = new Promise((resolve) => first.addEventListener("close", resolve, { once: true }));
+
+  second = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
+  second.binaryType = "arraybuffer";
+  await waitWebSocketOpen(second);
+  second.send("HOSTLINK/1 SHELL replace-box sh files-v1 single-owner-v1\n");
+
+  assert.deepEqual(await replaced, { type: "control.replaced", profile: "replace-box" });
+  await Promise.race([
+    firstClosed,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("replaced connection did not close")), 3000)),
+  ]);
+  const listed = await waitFor(() => listConnectedProfiles().find((row) => row.on === "replace-box"));
+  assert.deepEqual(listed.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "patch"]);
+
+  legacy = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
+  await waitWebSocketOpen(legacy);
+  const legacyClosed = new Promise((resolve) => legacy.addEventListener("close", resolve, { once: true }));
+  legacy.send("HOSTLINK/1 SHELL replace-box sh files-v1\n");
+  await Promise.race([
+    legacyClosed,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("legacy reconnect was not rejected")), 3000)),
+  ]);
+  assert.ok(listConnectedProfiles().some((row) => row.on === "replace-box"));
+
+  second.close();
+  await waitFor(() => !listConnectedProfiles().some((row) => row.on === "replace-box"));
 });
 
 test("HostLink message shell file RPC transfers exact bytes without shell source", async (t) => {
@@ -675,8 +752,10 @@ test("Windows PowerShell bootstrap connects with ClientWebSocket", { skip: proce
   const scriptPath = path.join(dir, "connect.ps1");
   let child = null;
   let host = null;
+  let replacement = null;
   t.after(() => {
     try { if (child && !child.killed) child.kill(); } catch {}
+    try { replacement?.close(); } catch {}
     if (host) void host.close();
     void fsp.rm(dir, { recursive: true, force: true });
     void server.close();
@@ -719,10 +798,108 @@ test("Windows PowerShell bootstrap connects with ClientWebSocket", { skip: proce
   assert.equal(write.bytes, binary.length, childStderr);
   assert.deepEqual([...await host.readBytes({ on: "win-ws" }, binaryPath)], [...binary], childStderr);
   assert.deepEqual([...await fsp.readFile(binaryPath)], [...binary], childStderr);
+
+  const treePidPath = path.join(dir, "tree-child.pid");
+  const escapedTreePidPath = treePidPath.replaceAll("'", "''");
+  const treeResult = await host.run(
+    { on: "win-ws", timeoutMs: 2000, maxOutputChars: 4000 },
+    `$child = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoLogo','-NoProfile','-Command','Start-Sleep -Seconds 30'; Set-Content -LiteralPath '${escapedTreePidPath}' -NoNewline -Value $child.Id; Wait-Process -Id $child.Id`,
+  );
+  assert.equal(treeResult.error?.code, "ERR_HOST_COMMAND_TIMEOUT", childStderr);
+  await waitFor(async () => {
+    try { return (await fsp.readFile(treePidPath, "utf8")).trim(); }
+    catch { return ""; }
+  }, { timeoutMs: 3000 });
+  const childPid = Number((await fsp.readFile(treePidPath, "utf8")).trim());
+  assert.ok(Number.isInteger(childPid) && childPid > 0, childStderr);
+  await waitFor(() => !processExists(childPid), { timeoutMs: 3000 });
+
+  const normalPidPath = path.join(dir, "normal-child.pid");
+  const escapedNormalPidPath = normalPidPath.replaceAll("'", "''");
+  const normalResult = await host.run(
+    { on: "win-ws", timeoutMs: 4000, maxOutputChars: 4000 },
+    `$child = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoLogo','-NoProfile','-Command','Start-Sleep -Seconds 30'; Set-Content -LiteralPath '${escapedNormalPidPath}' -NoNewline -Value $child.Id; Write-Output normal-done`,
+  );
+  assert.equal(normalResult.status, 0, childStderr);
+  assert.match(normalResult.stdout, /normal-done/);
+  await waitFor(async () => {
+    try { return (await fsp.readFile(normalPidPath, "utf8")).trim(); }
+    catch { return ""; }
+  }, { timeoutMs: 3000 });
+  const normalPid = Number((await fsp.readFile(normalPidPath, "utf8")).trim());
+  assert.ok(Number.isInteger(normalPid) && normalPid > 0, childStderr);
+  await waitFor(() => !processExists(normalPid), { timeoutMs: 3000 });
+
+  replacement = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
+  await waitWebSocketOpen(replacement);
+  replacement.send("HOSTLINK/1 SHELL win-ws pwsh files-v1 single-owner-v1\n");
+  await waitFor(() => child.exitCode !== null, { timeoutMs: 5000 });
+  assert.equal(child.exitCode, 0, childStderr);
+  assert.ok(host.profiles.get("win-ws")?.connected);
+
   await host.close();
   host = null;
-  child.kill();
+  replacement.close();
   await waitFor(() => !listConnectedProfiles().some((row) => row.on === "win-ws"), { timeoutMs: 4000 });
   await fsp.rm(dir, { recursive: true, force: true });
   void server.close();
+});
+
+test("POSIX HostLink bootstrap kills the whole stream process group on cancellation", { skip: process.platform === "win32" }, async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "host-link-posix-tree-"));
+  const scriptPath = path.join(dir, "connect.sh");
+  let child = null;
+  let host = null;
+  t.after(() => {
+    try { if (child && !child.killed) child.kill(); } catch {}
+    if (host) void host.close();
+    void fsp.rm(dir, { recursive: true, force: true });
+    void server.close();
+  });
+  const script = await new Promise((resolve, reject) => {
+    http.get({ host: "127.0.0.1", port: server.port, path: "/host-link/connect.sh" }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("end", () => resolve(text));
+    }).once("error", reject);
+  });
+  await fsp.writeFile(scriptPath, script, { encoding: "utf8", mode: 0o700 });
+  child = spawn("sh", [scriptPath, "posix-tree"], { stdio: ["ignore", "pipe", "pipe"] });
+  let childStderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => { childStderr += chunk; });
+  await waitFor(() => listConnectedProfiles().find((row) => row.on === "posix-tree"), { timeoutMs: 6000 });
+  host = createHostApi("host-link-posix-tree-test-flow");
+  const treePidPath = path.join(dir, "tree-child.pid");
+  const quotedTreePidPath = `'${treePidPath.replaceAll("'", "'\"'\"'")}'`;
+  const result = await host.run(
+    { on: "posix-tree", timeoutMs: 1000, maxOutputChars: 4000 },
+    `sleep 30 & child=$!; printf '%s' "$child" > ${quotedTreePidPath}; wait "$child"`,
+  );
+  assert.equal(result.error?.code, "ERR_HOST_COMMAND_TIMEOUT", childStderr);
+  await waitFor(async () => {
+    try { return (await fsp.readFile(treePidPath, "utf8")).trim(); }
+    catch { return ""; }
+  }, { timeoutMs: 3000 });
+  const childPid = Number((await fsp.readFile(treePidPath, "utf8")).trim());
+  assert.ok(Number.isInteger(childPid) && childPid > 0, childStderr);
+  await waitFor(() => !processExists(childPid), { timeoutMs: 3000 });
+
+  const normalPidPath = path.join(dir, "normal-child.pid");
+  const quotedNormalPidPath = `'${normalPidPath.replaceAll("'", "'\"'\"'")}'`;
+  const normalResult = await host.run(
+    { on: "posix-tree", timeoutMs: 4000, maxOutputChars: 4000 },
+    `sleep 30 & child=$!; printf '%s' "$child" > ${quotedNormalPidPath}; printf 'normal-done\\n'`,
+  );
+  assert.equal(normalResult.status, 0, childStderr);
+  assert.match(normalResult.stdout, /normal-done/);
+  await waitFor(async () => {
+    try { return (await fsp.readFile(normalPidPath, "utf8")).trim(); }
+    catch { return ""; }
+  }, { timeoutMs: 3000 });
+  const normalPid = Number((await fsp.readFile(normalPidPath, "utf8")).trim());
+  assert.ok(Number.isInteger(normalPid) && normalPid > 0, childStderr);
+  await waitFor(() => !processExists(normalPid), { timeoutMs: 3000 });
 });

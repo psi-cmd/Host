@@ -1,5 +1,11 @@
 #import <Foundation/Foundation.h>
+#include <errno.h>
 #include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
 
 @interface HLWebSocketDelegate : NSObject <NSURLSessionWebSocketDelegate>
 @property(nonatomic) dispatch_semaphore_t opened;
@@ -35,7 +41,8 @@
 
 @interface HLStream : NSObject
 @property(nonatomic, copy) NSString *streamId;
-@property(nonatomic, strong) NSTask *task;
+@property(nonatomic) pid_t pid;
+@property(nonatomic) BOOL running;
 @property(nonatomic, strong) NSFileHandle *input;
 @property(nonatomic, strong) NSFileHandle *output;
 @end
@@ -52,6 +59,8 @@
 
 @implementation HLFileWrite
 @end
+
+static volatile sig_atomic_t gReplaced = 0;
 
 static BOOL sendBinary(NSURLSessionWebSocketTask *socket, NSData *data, NSError **outError) {
   @synchronized(socket) {
@@ -208,12 +217,27 @@ static void printError(NSString *prefix, NSError *error) {
   fprintf(stderr, "%s: %s\n", prefix.UTF8String, message.UTF8String);
 }
 
+static void terminateProcessGroup(pid_t pid) {
+  if (pid <= 0) return;
+  if (kill(-pid, SIGTERM) != 0 && errno == ESRCH) return;
+  dispatch_after(
+      dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)),
+      dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
+      ^{
+        if (kill(-pid, 0) == 0 || errno == EPERM) kill(-pid, SIGKILL);
+      });
+}
+
+static NSInteger waitStatusCode(int status) {
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+  return 1;
+}
+
 static void stopStream(HLStream *stream) {
   if (stream == nil) return;
   @try { [stream.input closeFile]; } @catch (__unused NSException *exception) {}
-  @try {
-    if (stream.task.running) [stream.task terminate];
-  } @catch (__unused NSException *exception) {}
+  terminateProcessGroup(stream.pid);
 }
 
 static HLStream *openStream(
@@ -223,58 +247,105 @@ static HLStream *openStream(
 ) {
   HLStream *stream = [HLStream new];
   stream.streamId = streamId;
-  NSPipe *inputPipe = [NSPipe pipe];
-  NSPipe *outputPipe = [NSPipe pipe];
-  NSTask *task = [NSTask new];
-  task.launchPath = @"/bin/sh";
-  task.standardInput = inputPipe;
-  task.standardOutput = outputPipe;
-  task.standardError = outputPipe;
-  stream.task = task;
-  stream.input = inputPipe.fileHandleForWriting;
-  stream.output = outputPipe.fileHandleForReading;
-
-  __weak HLStream *weakStream = stream;
-  stream.output.readabilityHandler = ^(NSFileHandle *handle) {
-    NSData *chunk = handle.availableData;
-    HLStream *current = weakStream;
-    if (current == nil) return;
-    if (chunk.length == 0) {
-      handle.readabilityHandler = nil;
-      return;
-    }
-    sendJSON(socket, @{
-      @"type": @"stream.data",
-      @"id": current.streamId,
-      @"data": [chunk base64EncodedStringWithOptions:0],
-    });
-  };
-
-  task.terminationHandler = ^(NSTask *finished) {
-    HLStream *current = weakStream;
-    if (current == nil) return;
-    current.output.readabilityHandler = nil;
-    @synchronized(streams) {
-      if (streams[current.streamId] == current) [streams removeObjectForKey:current.streamId];
-    }
-    sendJSON(socket, @{
-      @"type": @"stream.exit",
-      @"id": current.streamId,
-      @"status": @(finished.terminationStatus),
-    });
-  };
-
-  @try {
-    [task launch];
-  } @catch (NSException *exception) {
-    stream.output.readabilityHandler = nil;
+  int inputFds[2] = {-1, -1};
+  int outputFds[2] = {-1, -1};
+  if (pipe(inputFds) != 0 || pipe(outputFds) != 0) {
+    if (inputFds[0] >= 0) close(inputFds[0]);
+    if (inputFds[1] >= 0) close(inputFds[1]);
+    if (outputFds[0] >= 0) close(outputFds[0]);
+    if (outputFds[1] >= 0) close(outputFds[1]);
     sendJSON(socket, @{
       @"type": @"stream.error",
       @"id": streamId,
-      @"message": exception.reason ?: @"failed to launch /bin/sh",
+      @"message": @"failed to create shell pipes",
     });
     return nil;
   }
+
+  posix_spawn_file_actions_t actions;
+  posix_spawnattr_t attributes;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, inputFds[0], STDIN_FILENO);
+  posix_spawn_file_actions_adddup2(&actions, outputFds[1], STDOUT_FILENO);
+  posix_spawn_file_actions_adddup2(&actions, outputFds[1], STDERR_FILENO);
+  posix_spawn_file_actions_addclose(&actions, inputFds[1]);
+  posix_spawn_file_actions_addclose(&actions, outputFds[0]);
+  posix_spawn_file_actions_addclose(&actions, inputFds[0]);
+  posix_spawn_file_actions_addclose(&actions, outputFds[1]);
+  posix_spawnattr_init(&attributes);
+  short flags = POSIX_SPAWN_SETPGROUP;
+  posix_spawnattr_setflags(&attributes, flags);
+  posix_spawnattr_setpgroup(&attributes, 0);
+  char *argv[] = {(char *)"sh", NULL};
+  pid_t pid = -1;
+  int spawnStatus = posix_spawn(&pid, "/bin/sh", &actions, &attributes, argv, environ);
+  posix_spawn_file_actions_destroy(&actions);
+  posix_spawnattr_destroy(&attributes);
+
+  if (spawnStatus != 0 || pid <= 0) {
+    close(inputFds[0]); close(inputFds[1]);
+    close(outputFds[0]); close(outputFds[1]);
+    sendJSON(socket, @{
+      @"type": @"stream.error",
+      @"id": streamId,
+      @"message": @"failed to spawn /bin/sh",
+    });
+    return nil;
+  }
+
+  close(inputFds[0]);
+  close(outputFds[1]);
+  stream.pid = pid;
+  stream.running = YES;
+  stream.input = [[NSFileHandle alloc] initWithFileDescriptor:inputFds[1] closeOnDealloc:YES];
+  stream.output = [[NSFileHandle alloc] initWithFileDescriptor:outputFds[0] closeOnDealloc:YES];
+
+  HLStream *capturedStream = stream;
+  dispatch_group_t outputDone = dispatch_group_create();
+  dispatch_group_enter(outputDone);
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    @autoreleasepool {
+      int outputFd = capturedStream.output.fileDescriptor;
+      unsigned char buffer[4096];
+      while (1) {
+        ssize_t count = read(outputFd, buffer, sizeof(buffer));
+        if (count > 0) {
+          NSData *chunk = [NSData dataWithBytes:buffer length:(NSUInteger)count];
+          sendJSON(socket, @{
+            @"type": @"stream.data",
+            @"id": capturedStream.streamId,
+            @"data": [chunk base64EncodedStringWithOptions:0],
+          });
+          continue;
+        }
+        if (count < 0 && errno == EINTR) continue;
+        break;
+      }
+      @try { [capturedStream.output closeFile]; } @catch (__unused NSException *exception) {}
+    }
+    dispatch_group_leave(outputDone);
+  });
+
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    int status = 0;
+    pid_t waited = -1;
+    do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+    capturedStream.running = NO;
+    terminateProcessGroup(pid);
+    dispatch_group_wait(
+        outputDone,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1200 * NSEC_PER_MSEC)));
+    @synchronized(streams) {
+      if (streams[capturedStream.streamId] == capturedStream) {
+        [streams removeObjectForKey:capturedStream.streamId];
+      }
+    }
+    sendJSON(socket, @{
+      @"type": @"stream.exit",
+      @"id": capturedStream.streamId,
+      @"status": @(waited == pid ? waitStatusCode(status) : 1),
+    });
+  });
   return stream;
 }
 
@@ -285,6 +356,10 @@ static void handleMessage(
   NSMutableDictionary<NSString *, HLFileWrite *> *fileWrites
 ) {
   NSString *type = [message[@"type"] isKindOfClass:[NSString class]] ? message[@"type"] : @"";
+  if ([type isEqualToString:@"control.replaced"]) {
+    gReplaced = 1;
+    return;
+  }
   NSString *streamId = [message[@"id"] description] ?: @"";
   if (streamId.length == 0) return;
 
@@ -446,7 +521,7 @@ int main(int argc, const char *argv[]) {
       return 1;
     }
 
-    NSString *hello = [NSString stringWithFormat:@"HOSTLINK/1 SHELL %@ sh files-v1\n", profile];
+    NSString *hello = [NSString stringWithFormat:@"HOSTLINK/1 SHELL %@ sh files-v1 single-owner-v1\n", profile];
     NSError *error = nil;
     if (!sendBinary(socket, [hello dataUsingEncoding:NSUTF8StringEncoding], &error)) {
       printError(@"hostlink connect", error);
@@ -469,6 +544,10 @@ int main(int argc, const char *argv[]) {
         if (payload.length == 0) continue;
         [messageBuffer appendData:payload];
         consumeMessages(messageBuffer, socket, streams, fileWrites);
+        if (gReplaced) {
+          result = 75;
+          break;
+        }
       }
     }
 

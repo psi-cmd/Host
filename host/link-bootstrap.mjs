@@ -20,12 +20,15 @@ const PYTHON_WEBSOCKET_BRIDGE = String.raw`import base64
 import hashlib
 import json
 import os
+import select
 import socket
 import ssl
 import struct
 import subprocess
+import signal
 import sys
 import threading
+import time
 import urllib.parse
 
 url, profile = sys.argv[1], sys.argv[2]
@@ -236,11 +239,17 @@ def remove_file(file_id, file_path):
 
 def pump_stream(stream_id, proc):
     status = 1
+    group_terminated = False
     try:
         while True:
-            chunk = proc.stdout.read(4096)
-            if not chunk:
-                break
+            if proc.poll() is not None and not group_terminated:
+                terminate_process_group(proc)
+                group_terminated = True
+            readable, _, _ = select.select([proc.stdout], [], [], 0.1)
+            if not readable:
+                continue
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk: break
             send_json({"type": "stream.data", "id": stream_id, "data": base64.b64encode(chunk).decode("ascii")})
         status = proc.wait()
     except (OSError, EOFError):
@@ -253,6 +262,10 @@ def pump_stream(stream_id, proc):
             if streams.get(stream_id) is proc:
                 streams.pop(stream_id, None)
         try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except Exception:
+            pass
+        try:
             send_json({"type": "stream.exit", "id": stream_id, "status": int(status or 0)})
         except Exception:
             pass
@@ -261,29 +274,70 @@ def open_stream(stream_id):
     with streams_lock:
         if stream_id in streams:
             return
-        proc = subprocess.Popen(["/bin/sh"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+        proc = subprocess.Popen(
+            ["/bin/sh"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+            start_new_session=True,
+        )
         streams[stream_id] = proc
     threading.Thread(target=pump_stream, args=(stream_id, proc), daemon=True).start()
+
+def terminate_process_group(proc):
+    try:
+        proc.stdin.close()
+    except Exception:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except Exception:
+        try:
+            proc.terminate()
+        except Exception:
+            return
+
+    def group_exists():
+        try:
+            os.killpg(proc.pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except Exception:
+            return False
+
+    def escalate():
+        time.sleep(0.5)
+        if not group_exists(): return
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    threading.Thread(target=escalate, daemon=True).start()
 
 def close_stream(stream_id):
     with streams_lock:
         proc = streams.pop(stream_id, None)
     if proc is None:
         return
-    try:
-        proc.stdin.close()
-    except Exception:
-        pass
-    try:
-        proc.terminate()
-    except Exception:
-        pass
+    terminate_process_group(proc)
 
 def handle_message(message):
+    kind = message.get("type")
+    if kind == "control.replaced":
+        raise SystemExit(75)
     stream_id = str(message.get("id") or "")
     if not stream_id:
         return
-    kind = message.get("type")
     if kind == "file.read":
         threading.Thread(target=read_file, args=(stream_id, str(message.get("path") or "")), daemon=True).start()
         return
@@ -321,7 +375,7 @@ def handle_message(message):
             pass
         close_stream(stream_id)
 
-send_frame(("HOSTLINK/1 SHELL %s sh files-v1\n" % profile).encode("utf-8"))
+send_frame(("HOSTLINK/1 SHELL %s sh files-v1 single-owner-v1\n" % profile).encode("utf-8"))
 message_buffer = bytearray()
 try:
     while True:
@@ -385,9 +439,13 @@ else
 fi
 if [ "$HOSTLINK_WS" = python3 ]; then
   while :; do
-    python3 - "$WS_URL" "$PROFILE" <<'HOSTLINK_PY' || true
+    set +e
+    python3 - "$WS_URL" "$PROFILE" <<'HOSTLINK_PY'
 ${PYTHON_WEBSOCKET_BRIDGE}
 HOSTLINK_PY
+    HOSTLINK_STATUS=$?
+    set -e
+    if [ "$HOSTLINK_STATUS" -eq 75 ]; then exit 0; fi
     sleep 1
   done
 else
@@ -433,7 +491,11 @@ ${nativeCases || "    *) ;;"}
   fi
   chmod 700 "$NATIVE_BIN"
   while :; do
-    "$NATIVE_BIN" "$WS_URL" "$PROFILE" || true
+    set +e
+    "$NATIVE_BIN" "$WS_URL" "$PROFILE"
+    HOSTLINK_STATUS=$?
+    set -e
+    if [ "$HOSTLINK_STATUS" -eq 75 ]; then exit 0; fi
     sleep 1
   done
 fi
@@ -448,6 +510,90 @@ export function renderHostLinkPowerShellScript({ url }) {
 $Uri = [Uri]${psSingleQuote(target.href)}
 $Utf8 = [Text.UTF8Encoding]::new($false)
 $SendLock = [Threading.SemaphoreSlim]::new(1, 1)
+
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class HostLinkProcessTree {
+  const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+  const int JobObjectExtendedLimitInformation = 9;
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+    public long PerProcessUserTimeLimit;
+    public long PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize;
+    public UIntPtr MaximumWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public UIntPtr Affinity;
+    public uint PriorityClass;
+    public uint SchedulingClass;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct IO_COUNTERS {
+    public ulong ReadOperationCount;
+    public ulong WriteOperationCount;
+    public ulong OtherOperationCount;
+    public ulong ReadTransferCount;
+    public ulong WriteTransferCount;
+    public ulong OtherTransferCount;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+    public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+    public IO_COUNTERS IoInfo;
+    public UIntPtr ProcessMemoryLimit;
+    public UIntPtr JobMemoryLimit;
+    public UIntPtr PeakProcessMemoryUsed;
+    public UIntPtr PeakJobMemoryUsed;
+  }
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr handle);
+
+  public static IntPtr CreateKillOnCloseJob() {
+    IntPtr job = CreateJobObject(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+    var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    int size = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+    IntPtr buffer = Marshal.AllocHGlobal(size);
+    try {
+      Marshal.StructureToPtr(limits, buffer, false);
+      if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, buffer, (uint)size)) {
+        int error = Marshal.GetLastWin32Error();
+        CloseHandle(job);
+        throw new Win32Exception(error);
+      }
+    } finally {
+      Marshal.FreeHGlobal(buffer);
+    }
+    return job;
+  }
+
+  public static void Assign(IntPtr job, IntPtr process) {
+    if (!AssignProcessToJobObject(job, process)) throw new Win32Exception(Marshal.GetLastWin32Error());
+  }
+
+  public static void Close(IntPtr job) {
+    if (job != IntPtr.Zero) CloseHandle(job);
+  }
+}
+'@
 
 function Send-HostLinkText([Net.WebSockets.ClientWebSocket]$Socket, [string]$Text) {
   $Bytes = $Utf8.GetBytes($Text)
@@ -484,11 +630,21 @@ function New-HostLinkShellState([string]$Id) {
   $Info.RedirectStandardError = $true
   $Process = [Diagnostics.Process]::new()
   $Process.StartInfo = $Info
-  [void]$Process.Start()
+  $Job = [HostLinkProcessTree]::CreateKillOnCloseJob()
+  try {
+    [void]$Process.Start()
+    [HostLinkProcessTree]::Assign($Job, $Process.Handle)
+  } catch {
+    try { [HostLinkProcessTree]::Close($Job) } catch {}
+    try { if (-not $Process.HasExited) { $Process.Kill() } } catch {}
+    try { $Process.Dispose() } catch {}
+    throw
+  }
   $Process.StandardInput.AutoFlush = $true
   [pscustomobject]@{
     Id = $Id
     Process = $Process
+    Job = $Job
     Stdout = Start-HostLinkRead $Process.StandardOutput.BaseStream
     Stderr = Start-HostLinkRead $Process.StandardError.BaseStream
     StdoutClosed = $false
@@ -499,7 +655,19 @@ function New-HostLinkShellState([string]$Id) {
 function Stop-HostLinkShellState($State) {
   if (-not $State) { return }
   try { $State.Process.StandardInput.Close() } catch {}
+  Close-HostLinkShellJob $State
   try { if (-not $State.Process.HasExited) { $State.Process.Kill() } } catch {}
+  try { $State.Process.Dispose() } catch {}
+}
+
+function Close-HostLinkShellJob($State) {
+  if (-not $State) { return }
+  try {
+    if ($State.Job -ne [IntPtr]::Zero) {
+      [HostLinkProcessTree]::Close($State.Job)
+      $State.Job = [IntPtr]::Zero
+    }
+  } catch {}
 }
 
 function Pump-HostLinkRead([Net.WebSockets.ClientWebSocket]$Socket, [string]$Id, $State, [string]$Name) {
@@ -582,6 +750,7 @@ function Stop-HostLinkFileWriteState($State) {
   try { Remove-Item -LiteralPath $State.Temp -Force -ErrorAction SilentlyContinue } catch {}
 }
 
+$PermanentExit = $false
 while ($true) {
   $Socket = [Net.WebSockets.ClientWebSocket]::new()
   $Streams = @{}
@@ -589,7 +758,7 @@ while ($true) {
   $FileWrites = @{}
   try {
     [void]$Socket.ConnectAsync($Uri, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
-    Send-HostLinkText $Socket ("HOSTLINK/1 SHELL $Profile pwsh files-v1" + [char]10)
+    Send-HostLinkText $Socket ("HOSTLINK/1 SHELL $Profile pwsh files-v1 single-owner-v1" + [char]10)
     $ReceiveBuffer = [byte[]]::new(65536)
     $ReceiveTask = $Socket.ReceiveAsync([ArraySegment[byte]]::new($ReceiveBuffer), [Threading.CancellationToken]::None)
     $Pending = ""
@@ -605,6 +774,10 @@ while ($true) {
           $Pending = $Pending.Substring($Nl + 1)
           if ($Line.Length -eq 0) { continue }
           try { $Message = $Line | ConvertFrom-Json } catch { continue }
+          if ($Message.type -eq 'control.replaced') {
+            $PermanentExit = $true
+            break
+          }
           $Id = [string]$Message.id
           if ([string]::IsNullOrWhiteSpace($Id)) { continue }
           if ($Message.type -eq 'file.read') {
@@ -688,6 +861,7 @@ while ($true) {
             }
           }
         }
+        if ($PermanentExit) { break }
       }
 
       foreach ($Id in @($Streams.Keys)) {
@@ -695,10 +869,11 @@ while ($true) {
         $State = $Streams[$Id]
         Pump-HostLinkRead $Socket $Id $State 'Stdout'
         Pump-HostLinkRead $Socket $Id $State 'Stderr'
+        if ($State.Process.HasExited) { Close-HostLinkShellJob $State }
         if ($State.Process.HasExited -and $State.StdoutClosed -and $State.StderrClosed) {
           Send-HostLinkJson $Socket @{ type = 'stream.exit'; id = $Id; status = [int]$State.Process.ExitCode }
           $Streams.Remove($Id)
-          try { $State.Process.Dispose() } catch {}
+          Stop-HostLinkShellState $State
         }
       }
       foreach ($Id in @($FileReads.Keys)) {
@@ -708,7 +883,7 @@ while ($true) {
       Start-Sleep -Milliseconds 5
     }
   } catch {
-    Start-Sleep -Seconds 1
+    if (-not $PermanentExit) { Start-Sleep -Seconds 1 }
   } finally {
     foreach ($Id in @($Streams.Keys)) { Stop-HostLinkShellState $Streams[$Id] }
     $Streams.Clear()
@@ -718,6 +893,7 @@ while ($true) {
     $FileWrites.Clear()
     $Socket.Dispose()
   }
+  if ($PermanentExit) { break }
 }
 `;
 }

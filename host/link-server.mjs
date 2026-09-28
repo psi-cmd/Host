@@ -202,9 +202,17 @@ export async function startHostLinkServer({
     if (endpoint.socket && !endpoint.socket.destroyed) endpoint.socket.destroy();
   };
 
-  const replaceEndpoint = (name) => {
+  const replaceEndpoint = (name, { shellFeatures = null } = {}) => {
     const previous = endpoints.get(name);
-    if (!previous) return;
+    if (!previous) return true;
+    if (
+      shellFeatures !== null &&
+      previous.transport === "message" &&
+      previous.features?.includes("single-owner-v1") &&
+      !shellFeatures.includes("single-owner-v1")
+    ) {
+      return false;
+    }
     endpoints.delete(name);
     if (previous.sessionId) httpSessions.delete(previous.sessionId);
     detachConnectedProfile(name, previous.connectionId);
@@ -213,7 +221,16 @@ export async function startHostLinkServer({
     previous.streams?.clear?.();
     previous.proxy?.destroy();
     previous.closeTransport?.();
-    previous.socket?.destroy?.();
+    if (previous.transport === "message" && previous.socket && !previous.socket.destroyed) {
+      try {
+        previous.socket.end(encodeHostLinkMessage({ type: "control.replaced", profile: name }));
+      } catch {
+        previous.socket.destroy();
+      }
+    } else {
+      previous.socket?.destroy?.();
+    }
+    return true;
   };
 
   const releaseProxy = (endpoint, proxy) => {
@@ -226,7 +243,10 @@ export async function startHostLinkServer({
   };
 
   const acceptLegacyRemote = ({ name, shell }, socket, rest) => {
-    replaceEndpoint(name);
+    if (!replaceEndpoint(name, { shellFeatures: [] })) {
+      socket.destroy();
+      return;
+    }
 
     const endpoint = {
       kind: "legacy-shell",
@@ -262,7 +282,10 @@ export async function startHostLinkServer({
   };
 
   const acceptMessageShellRemote = ({ name, shell, features = [] }, socket, rest) => {
-    replaceEndpoint(name);
+    if (!replaceEndpoint(name, { shellFeatures: features })) {
+      socket.destroy();
+      return;
+    }
     const supportsFileRpc = features.includes("files-v1");
     const streams = new Map();
     const fileRequests = new Map();
@@ -271,6 +294,7 @@ export async function startHostLinkServer({
       transport: "message",
       name,
       shell,
+      features,
       connectionId: newConnectionId(),
       socket,
       streams,
