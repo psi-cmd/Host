@@ -64,7 +64,10 @@ dispatches on capabilities instead of on profile kinds.
 
 ## Known structural debt
 
-These deviate from the target above. Do not copy them; shrink them.
+A reviewer's view recorded on 2026-09-28. It explains why some code does not
+match the target above, so new code need not imitate it. It is not a work
+list: do not change code because it appears here, and re-examine each item
+rather than trust it — a later reviewer may well conclude it is fine.
 
 1. Domain features inside the kernel: `host/browser.mjs`, `host/turnstile.mjs`,
    `host/gui.mjs` (+ `gui-worker/`), `host/frida.mjs`, `host/cdp.mjs`,
@@ -84,27 +87,25 @@ These deviate from the target above. Do not copy them; shrink them.
 
 ## Review
 
-Implementers implement; they are not blocked by structural checks. A reviewer
-periodically reviews code that has settled, not code still being built:
+Implementers implement; structural review is a separate, periodic activity
+for code that has settled. `npm run repo:review` only produces **signals**:
 
+- A signal is a possible criterion for a reviewer to weigh, never an
+  instruction. Neither implementers nor reviewers change code merely because
+  something is listed; a change needs the reviewer's own judgment, and then it
+  becomes an ordinary task.
+- Nothing in the code can silence a signal. Earlier decisions (including
+  earlier refactors) may stop fitting, so each review re-judges what it sees
+  instead of inheriting exemptions. The reasoning of a review lives in its
+  dated record under `docs/reviews/`, which ages visibly.
 - **Stable vs developing.** A file changed in the last 7 days counts as
   developing; everything else is stable. `scripts/stability.json` overrides
-  this per path (an area under active development can be pinned to
-  developing; the reviewer moves it back after review).
-- **Report.** `npm run repo:review` compares the code with the last recorded
-  review and lists new findings in stable code, findings resolved since then,
-  and churn in developing code (shown, not judged). It checks layer imports
-  (capabilities may use only the public Host modules: `atomic-file`,
-  `shell-quote`, `flow-id`), process-global slots, Symbol keys shared across
-  layers, lossy error rewraps, source-text tests and module size (as a line
-  count, so growth shows up).
-- **Exceptions.** A line opts out with
-  `// structure-allow: <rule> — <reason>`; a cohesive module (for example a
-  protocol decoder) opts out of the size rule the same way within its first
-  20 lines. The reason is the part a later reviewer reads.
-- **Recording.** After reviewing, `npm run repo:review -- --record` stores the
-  state in `scripts/structure-baseline.json` and the report in
-  `docs/reviews/<date>-structure.md`; commit both through the normal task
-  flow. Findings the reviewer wants fixed become ordinary tasks.
-- `--strict` exits non-zero on new findings in stable code, for use in
-  automation if that is ever wanted.
+  this per path. The report lists changes in stable code since the last
+  recorded review, what disappeared since then, and churn in developing code.
+- It looks at layer imports (capabilities importing Host modules other than
+  `atomic-file`, `shell-quote`, `flow-id`), process-global slots, Symbol keys
+  shared across layers, errors rebuilt from messages, tests reading source
+  text, and module size in lines.
+- `npm run repo:review -- --record` stores the state in
+  `scripts/structure-baseline.json` and the report in
+  `docs/reviews/<date>-structure.md`; commit both through the normal task flow.

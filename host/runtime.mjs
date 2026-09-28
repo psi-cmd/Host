@@ -128,7 +128,6 @@ export class HostEditError extends HostError {
 
   /** Bind any error to a flow while keeping its code, details and cause. */
   static wrap(error, sessionId = "") {
-    // structure-allow: lossy-error-rewrap — this is the wrapper; code, details and cause are kept below
     return new HostEditError(error instanceof Error ? error.message : String(error), sessionId, {
       code: errorCodeOf(error) || undefined,
       cause: error,
