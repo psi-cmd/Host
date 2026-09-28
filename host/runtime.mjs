@@ -2211,6 +2211,32 @@ export function createHostApi(
       },
     });
   };
+  const observeMedia = async (kind, decode, input, opts) => {
+    if (!applyGate.active) {
+      throw new HostEditError(`host.observe.${kind} is only valid during this apply`, flowId);
+    }
+    let decoded;
+    try {
+      if (kind === "image" && typeof input === "string" && /^https?:\/\//i.test(input)) {
+        const response = await fetch(input);
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        input = Buffer.from(await response.arrayBuffer());
+      }
+      decoded = decode(input);
+      if (decoded.path) decoded = decode(await fsFor().readBytes(decoded.path, opts));
+    } catch (error) {
+      throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+    }
+    const observation = { observe: kind, mimeType: decoded.mimeType, bytes: decoded.bytes };
+    if (applyGate.mediaMode !== "handle") {
+      applyGate.observations.push(observation);
+      return decoded.stub;
+    }
+    const media = storeHostMedia(observation);
+    observation.id = media.id;
+    applyGate.observations.push(observation);
+    return { ...decoded.stub, id: media.id };
+  };
   const hostApi = {
     get id() {
       return flowId;
@@ -2360,80 +2386,11 @@ export function createHostApi(
       return fsFor().patch(...args);
     },
     observe: {
-      async image(input, opts = {}) {
-        if (!applyGate.active) {
-          throw new HostEditError("host.observe.image is only valid during this apply", flowId);
-        }
-        if (typeof input === "string" && /^https?:\/\//i.test(input)) {
-          try {
-            const response = await fetch(input);
-            if (!response.ok) throw new Error("HTTP " + response.status);
-            input = Buffer.from(await response.arrayBuffer());
-          } catch (error) {
-            throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-          }
-        }
-        let decoded;
-        try {
-          decoded = decodeObservedImage(input);
-        } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-        }
-        if (decoded.path) {
-          let bytes;
-          try {
-            bytes = await fsFor().readBytes(decoded.path, opts);
-          } catch (error) {
-            throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-          }
-          try {
-            decoded = decodeObservedImage(bytes);
-          } catch (error) {
-            throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-          }
-        }
-        const observation = { observe: "image", mimeType: decoded.mimeType, bytes: decoded.bytes };
-        if (applyGate.mediaMode === "handle") {
-          const media = storeHostMedia(observation);
-          observation.id = media.id;
-          applyGate.observations.push(observation);
-          return { ...decoded.stub, id: media.id };
-        }
-        applyGate.observations.push(observation);
-        return decoded.stub;
+      image(input, opts = {}) {
+        return observeMedia("image", decodeObservedImage, input, opts);
       },
-      async audio(input, opts = {}) {
-        if (!applyGate.active) {
-          throw new HostEditError("host.observe.audio is only valid during this apply", flowId);
-        }
-        let decoded;
-        try {
-          decoded = decodeObservedAudio(input);
-        } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-        }
-        if (decoded.path) {
-          let bytes;
-          try {
-            bytes = await fsFor().readBytes(decoded.path, opts);
-          } catch (error) {
-            throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-          }
-          try {
-            decoded = decodeObservedAudio(bytes);
-          } catch (error) {
-            throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-          }
-        }
-        const observation = { observe: "audio", mimeType: decoded.mimeType, bytes: decoded.bytes };
-        if (applyGate.mediaMode === "handle") {
-          const media = storeHostMedia(observation);
-          observation.id = media.id;
-          applyGate.observations.push(observation);
-          return { ...decoded.stub, id: media.id };
-        }
-        applyGate.observations.push(observation);
-        return decoded.stub;
+      audio(input, opts = {}) {
+        return observeMedia("audio", decodeObservedAudio, input, opts);
       },
     },
     async open(opts = {}, diagnostics = null) {
