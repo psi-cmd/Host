@@ -4,18 +4,17 @@ import { fileURLToPath } from "node:url";
 import {
   isBuiltinScopeName,
 } from "../../config.mjs";
+import {
+  assertNonEmptyString,
+  interpolateEnvValue,
+  parseStdioCommandSpec,
+  validateStringMap,
+} from "../../mcp-config-common.mjs";
 
 export const DEFAULT_LOCAL_MCP_FILE = fileURLToPath(new URL("../../local_mcp.json", import.meta.url));
 export const REPO_ROOT = path.dirname(DEFAULT_LOCAL_MCP_FILE);
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
-
-function assertNonEmptyString(value, label) {
-  if (typeof value !== "string" || !value.trim()) {
-    throw new Error(`${label} must be a non-empty string.`);
-  }
-  return value.trim();
-}
 
 function validateNameList(value, label, { allowStar = false } = {}) {
   if (value == null) return [];
@@ -29,34 +28,6 @@ function validateNameList(value, label, { allowStar = false } = {}) {
     }
     return text;
   });
-}
-
-function interpolateEnvValue(value, label) {
-  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, name) => {
-    const fromEnv = process.env[name];
-    if (fromEnv == null || fromEnv === "") {
-      throw new Error(`${label} references missing environment variable ${name}.`);
-    }
-    return fromEnv;
-  });
-}
-
-function validateEnvMap(env, label) {
-  if (env == null) return {};
-  if (typeof env !== "object" || Array.isArray(env)) {
-    throw new Error(`${label} must be an object of string values.`);
-  }
-  const out = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (!key.trim()) {
-      throw new Error(`${label} keys must be non-empty strings.`);
-    }
-    if (typeof value !== "string") {
-      throw new Error(`${label}.${key} must be a string.`);
-    }
-    out[key] = interpolateEnvValue(value, `${label}.${key}`);
-  }
-  return out;
 }
 
 function inferUpstreamType(upstream) {
@@ -121,22 +92,7 @@ function validateHttpForwards(value, filePath) {
 }
 
 function validateStdioUpstream(upstream, sourceLabel, { configDir }) {
-  const command = assertNonEmptyString(upstream.command, `${sourceLabel}.upstream.command`);
-  let args = [];
-  if (upstream.args != null) {
-    if (!Array.isArray(upstream.args)) {
-      throw new Error(`${sourceLabel}: upstream.args must be an array of strings.`);
-    }
-    args = upstream.args.map((arg, index) =>
-      assertNonEmptyString(String(arg), `${sourceLabel}.upstream.args[${index}]`),
-    );
-  }
-  const env = validateEnvMap(upstream.env, `${sourceLabel}.upstream.env`);
-  let cwd = "";
-  if (upstream.cwd != null && upstream.cwd !== "") {
-    cwd = path.resolve(configDir, assertNonEmptyString(upstream.cwd, `${sourceLabel}.upstream.cwd`));
-  }
-  return { type: "stdio", command, args, env, cwd };
+  return { type: "stdio", ...parseStdioCommandSpec(upstream, `${sourceLabel}.upstream`, configDir) };
 }
 
 function validateUpstream(upstream, sourceLabel, { configDir }) {

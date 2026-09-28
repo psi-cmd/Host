@@ -26,6 +26,7 @@ import {
   toolIsPageBridgeWrite,
   toolIsPassWrite,
 } from "./config.mjs";
+import { resolveStdioCommand } from "../../mcp-config-common.mjs";
 
 const EMPTY_OBJECT_JSON_SCHEMA = { type: "object", properties: {} };
 /** Accept any tool arguments; upstream JSON Schema is exposed via tools/list rewrite. */
@@ -427,13 +428,6 @@ function attachStdioStderr(source, transport) {
   });
 }
 
-const WIN_STDIO_COMMANDS = {
-  npx: "npx.cmd",
-  npm: "npm.cmd",
-  pnpm: "pnpm.cmd",
-  yarn: "yarn.cmd",
-};
-
 const DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
 
 export function stdioTransportEnv(extra = {}, { platform = process.platform, env = process.env } = {}) {
@@ -444,11 +438,6 @@ export function stdioTransportEnv(extra = {}, { platform = process.platform, env
     PATHEXT: env.PATHEXT || DEFAULT_WINDOWS_PATHEXT,
     ...extra,
   };
-}
-
-function resolveStdioCommand(command) {
-  if (process.platform !== "win32") return command;
-  return WIN_STDIO_COMMANDS[command] ?? command;
 }
 
 function createUpstreamTransport(source) {

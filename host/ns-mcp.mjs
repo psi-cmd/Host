@@ -5,56 +5,20 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+  assertNonEmptyString,
+  interpolateEnvValue,
+  parseStdioCommandSpec,
+  resolveStdioCommand,
+  validateStringMap,
+} from "../mcp-config-common.mjs";
 
 export const DEFAULT_HOST_MCP_FILE = fileURLToPath(new URL("../host_mcp.json", import.meta.url));
-
-const WIN_STDIO_COMMANDS = {
-  npx: "npx.cmd",
-  npm: "npm.cmd",
-  pnpm: "pnpm.cmd",
-  yarn: "yarn.cmd",
-};
 
 /** @type {{ servers: Map<string, object> } | null} */
 let loadedConfig = null;
 /** @type {Map<string, { spec: object, client: Client, transport: object, connectPromise?: Promise<void> }>} */
 const clients = new Map();
-
-function resolveStdioCommand(command) {
-  if (process.platform !== "win32") return command;
-  return WIN_STDIO_COMMANDS[command] ?? command;
-}
-
-function interpolateEnvValue(value, label) {
-  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name) => {
-    const fromEnv = process.env[name];
-    if (fromEnv == null || fromEnv === "") {
-      throw new Error(`${label} references missing environment variable ${name}.`);
-    }
-    return fromEnv;
-  });
-}
-
-function validateStringMap(value, label, { interpolate = true } = {}) {
-  if (value == null) return {};
-  if (typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${label} must be an object of string values.`);
-  }
-  const out = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (!key.trim()) throw new Error(`${label} keys must be non-empty strings.`);
-    if (typeof entry !== "string") throw new Error(`${label}.${key} must be a string.`);
-    out[key] = interpolate ? interpolateEnvValue(entry, `${label}.${key}`) : entry;
-  }
-  return out;
-}
-
-function assertNonEmptyString(value, label) {
-  if (typeof value !== "string" || !value.trim()) {
-    throw new Error(`${label} must be a non-empty string.`);
-  }
-  return value.trim();
-}
 
 function parseReadmeFirst(name, spec, configDir) {
   if (spec.README_FIRST == null || spec.README_FIRST === "") return "";
@@ -66,19 +30,7 @@ function parseReadmeFirst(name, spec, configDir) {
 }
 
 function parseStdioServer(name, spec, configDir) {
-  const command = assertNonEmptyString(spec.command, `mcpServers.${name}.command`);
-  let args = [];
-  if (spec.args != null) {
-    if (!Array.isArray(spec.args)) throw new Error(`mcpServers.${name}.args must be an array of strings.`);
-    args = spec.args.map((arg, index) =>
-      assertNonEmptyString(String(arg), `mcpServers.${name}.args[${index}]`),
-    );
-  }
-  const env = validateStringMap(spec.env, `mcpServers.${name}.env`);
-  let cwd = "";
-  if (spec.cwd != null && spec.cwd !== "") {
-    cwd = path.resolve(configDir, assertNonEmptyString(spec.cwd, `mcpServers.${name}.cwd`));
-  }
+  const { command, args, env, cwd } = parseStdioCommandSpec(spec, `mcpServers.${name}`, configDir);
   return { name, type: "stdio", command, args, env, cwd, readmeFirst: parseReadmeFirst(name, spec, configDir) };
 }
 
