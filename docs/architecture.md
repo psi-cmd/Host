@@ -2,7 +2,8 @@
 
 This file describes where code belongs and which conventions new code must
 follow. Agents tend to copy the nearest existing pattern; this document and
-`npm run repo:structure` exist so that the pattern copied is the intended one.
+the periodic structure review (`npm run repo:review`) exist so that the
+pattern copied is the intended one.
 When the code and this document disagree, the "Known structural debt" section
 says which one is wrong.
 
@@ -81,11 +82,29 @@ These deviate from the target above. Do not copy them; shrink them.
    definitions).
 8. `windows-elevated-pwsh.mjs` uses "elevated" for administrator privilege.
 
-## Guardrail
+## Review
 
-`npm run repo:structure` counts violations of the layer rules, global slots,
-lossy error rewraps, source-text tests and oversized modules per file and
-compares them with `scripts/structure-baseline.json`. Counts may only go down:
-a regression fails the check, and `npm run repo:finish` refuses to merge a
-branch that regresses. When a refactor removes violations, lower the baseline
-with `npm run repo:structure -- --update` in the same branch.
+Implementers implement; they are not blocked by structural checks. A reviewer
+periodically reviews code that has settled, not code still being built:
+
+- **Stable vs developing.** A file changed in the last 7 days counts as
+  developing; everything else is stable. `scripts/stability.json` overrides
+  this per path (an area under active development can be pinned to
+  developing; the reviewer moves it back after review).
+- **Report.** `npm run repo:review` compares the code with the last recorded
+  review and lists new findings in stable code, findings resolved since then,
+  and churn in developing code (shown, not judged). It checks layer imports
+  (capabilities may use only the public Host modules: `atomic-file`,
+  `shell-quote`, `flow-id`), process-global slots, Symbol keys shared across
+  layers, lossy error rewraps, source-text tests and module size (as a line
+  count, so growth shows up).
+- **Exceptions.** A line opts out with
+  `// structure-allow: <rule> — <reason>`; a cohesive module (for example a
+  protocol decoder) opts out of the size rule the same way within its first
+  20 lines. The reason is the part a later reviewer reads.
+- **Recording.** After reviewing, `npm run repo:review -- --record` stores the
+  state in `scripts/structure-baseline.json` and the report in
+  `docs/reviews/<date>-structure.md`; commit both through the normal task
+  flow. Findings the reviewer wants fixed become ordinary tasks.
+- `--strict` exits non-zero on new findings in stable code, for use in
+  automation if that is ever wanted.
