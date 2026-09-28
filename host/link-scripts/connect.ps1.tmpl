@@ -1,0 +1,391 @@
+param(
+  [Parameter(Mandatory=$true, Position=0)][string]$Profile
+)
+$Uri = [Uri]@@HOSTLINK_URL@@
+$Utf8 = [Text.UTF8Encoding]::new($false)
+$SendLock = [Threading.SemaphoreSlim]::new(1, 1)
+
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class HostLinkProcessTree {
+  const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+  const int JobObjectExtendedLimitInformation = 9;
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+    public long PerProcessUserTimeLimit;
+    public long PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize;
+    public UIntPtr MaximumWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public UIntPtr Affinity;
+    public uint PriorityClass;
+    public uint SchedulingClass;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct IO_COUNTERS {
+    public ulong ReadOperationCount;
+    public ulong WriteOperationCount;
+    public ulong OtherOperationCount;
+    public ulong ReadTransferCount;
+    public ulong WriteTransferCount;
+    public ulong OtherTransferCount;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+    public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+    public IO_COUNTERS IoInfo;
+    public UIntPtr ProcessMemoryLimit;
+    public UIntPtr JobMemoryLimit;
+    public UIntPtr PeakProcessMemoryUsed;
+    public UIntPtr PeakJobMemoryUsed;
+  }
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr handle);
+
+  public static IntPtr CreateKillOnCloseJob() {
+    IntPtr job = CreateJobObject(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+    var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    int size = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+    IntPtr buffer = Marshal.AllocHGlobal(size);
+    try {
+      Marshal.StructureToPtr(limits, buffer, false);
+      if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, buffer, (uint)size)) {
+        int error = Marshal.GetLastWin32Error();
+        CloseHandle(job);
+        throw new Win32Exception(error);
+      }
+    } finally {
+      Marshal.FreeHGlobal(buffer);
+    }
+    return job;
+  }
+
+  public static void Assign(IntPtr job, IntPtr process) {
+    if (!AssignProcessToJobObject(job, process)) throw new Win32Exception(Marshal.GetLastWin32Error());
+  }
+
+  public static void Close(IntPtr job) {
+    if (job != IntPtr.Zero) CloseHandle(job);
+  }
+}
+'@
+
+function Send-HostLinkText([Net.WebSockets.ClientWebSocket]$Socket, [string]$Text) {
+  $Bytes = $Utf8.GetBytes($Text)
+  $Segment = [ArraySegment[byte]]::new($Bytes)
+  $SendLock.Wait()
+  try {
+    $Socket.SendAsync($Segment, [Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
+  } finally {
+    [void]$SendLock.Release()
+  }
+}
+
+function Send-HostLinkJson([Net.WebSockets.ClientWebSocket]$Socket, $Value) {
+  Send-HostLinkText $Socket (($Value | ConvertTo-Json -Compress -Depth 8) + [char]10)
+}
+
+function Start-HostLinkRead([IO.Stream]$Stream) {
+  $Buffer = [byte[]]::new(4096)
+  [pscustomobject]@{
+    Buffer = $Buffer
+    Task = $Stream.ReadAsync($Buffer, 0, $Buffer.Length)
+    Stream = $Stream
+  }
+}
+
+function New-HostLinkShellState([string]$Id) {
+  $Info = [Diagnostics.ProcessStartInfo]::new()
+  $Info.FileName = (Get-Process -Id $PID).Path
+  $Info.Arguments = '-NoLogo -NoProfile -NoExit -Command -'
+  $Info.UseShellExecute = $false
+  $Info.CreateNoWindow = $true
+  $Info.RedirectStandardInput = $true
+  $Info.RedirectStandardOutput = $true
+  $Info.RedirectStandardError = $true
+  $Process = [Diagnostics.Process]::new()
+  $Process.StartInfo = $Info
+  $Job = [HostLinkProcessTree]::CreateKillOnCloseJob()
+  try {
+    [void]$Process.Start()
+    [HostLinkProcessTree]::Assign($Job, $Process.Handle)
+  } catch {
+    try { [HostLinkProcessTree]::Close($Job) } catch {}
+    try { if (-not $Process.HasExited) { $Process.Kill() } } catch {}
+    try { $Process.Dispose() } catch {}
+    throw
+  }
+  $Process.StandardInput.AutoFlush = $true
+  [pscustomobject]@{
+    Id = $Id
+    Process = $Process
+    Job = $Job
+    Stdout = Start-HostLinkRead $Process.StandardOutput.BaseStream
+    Stderr = Start-HostLinkRead $Process.StandardError.BaseStream
+    StdoutClosed = $false
+    StderrClosed = $false
+  }
+}
+
+function Stop-HostLinkShellState($State) {
+  if (-not $State) { return }
+  try { $State.Process.StandardInput.Close() } catch {}
+  Close-HostLinkShellJob $State
+  try { if (-not $State.Process.HasExited) { $State.Process.Kill() } } catch {}
+  try { $State.Process.Dispose() } catch {}
+}
+
+function Close-HostLinkShellJob($State) {
+  if (-not $State) { return }
+  try {
+    if ($State.Job -ne [IntPtr]::Zero) {
+      [HostLinkProcessTree]::Close($State.Job)
+      $State.Job = [IntPtr]::Zero
+    }
+  } catch {}
+}
+
+function Pump-HostLinkRead([Net.WebSockets.ClientWebSocket]$Socket, [string]$Id, $State, [string]$Name) {
+  $Read = $State.$Name
+  $ClosedName = $Name + 'Closed'
+  if ($State.$ClosedName -or -not $Read.Task.IsCompleted) { return }
+  try { $Count = [int]$Read.Task.GetAwaiter().GetResult() } catch { $Count = 0 }
+  if ($Count -le 0) {
+    $State.$ClosedName = $true
+    return
+  }
+  $Bytes = [byte[]]::new($Count)
+  [Array]::Copy($Read.Buffer, $Bytes, $Count)
+  Send-HostLinkJson $Socket @{ type = 'stream.data'; id = $Id; data = [Convert]::ToBase64String($Bytes) }
+  $State.$Name = Start-HostLinkRead $Read.Stream
+}
+
+function Send-HostLinkFileResult([Net.WebSockets.ClientWebSocket]$Socket, [string]$Id, [int]$Status, [string]$ErrorText = '') {
+  $Message = @{ type = 'file.result'; id = $Id; status = $Status }
+  if ($ErrorText) { $Message.error = $ErrorText }
+  Send-HostLinkJson $Socket $Message
+}
+
+function New-HostLinkFileReadState([Net.WebSockets.ClientWebSocket]$Socket, [string]$Id, [string]$Path) {
+  try {
+    if (-not [IO.File]::Exists($Path)) {
+      Send-HostLinkFileResult $Socket $Id 44 'file not found'
+      return $null
+    }
+    $Stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $Buffer = [byte[]]::new(65536)
+    [pscustomobject]@{
+      Id = $Id
+      Stream = $Stream
+      Buffer = $Buffer
+      Task = $Stream.ReadAsync($Buffer, 0, $Buffer.Length)
+    }
+  } catch {
+    Send-HostLinkFileResult $Socket $Id 1 ([string]$_)
+    return $null
+  }
+}
+
+function Pump-HostLinkFileRead([Net.WebSockets.ClientWebSocket]$Socket, $State) {
+  if (-not $State.Task.IsCompleted) { return $false }
+  try { $Count = [int]$State.Task.GetAwaiter().GetResult() } catch {
+    try { $State.Stream.Dispose() } catch {}
+    Send-HostLinkFileResult $Socket $State.Id 1 ([string]$_)
+    return $true
+  }
+  if ($Count -le 0) {
+    try { $State.Stream.Dispose() } catch {}
+    Send-HostLinkFileResult $Socket $State.Id 0
+    return $true
+  }
+  $Bytes = [byte[]]::new($Count)
+  [Array]::Copy($State.Buffer, $Bytes, $Count)
+  Send-HostLinkJson $Socket @{ type = 'file.data'; id = $State.Id; data = [Convert]::ToBase64String($Bytes) }
+  $State.Buffer = [byte[]]::new(65536)
+  $State.Task = $State.Stream.ReadAsync($State.Buffer, 0, $State.Buffer.Length)
+  return $false
+}
+
+function New-HostLinkFileWriteState([Net.WebSockets.ClientWebSocket]$Socket, [string]$Id, [string]$Path) {
+  try {
+    $Directory = [IO.Path]::GetDirectoryName($Path)
+    if ($Directory) { [IO.Directory]::CreateDirectory($Directory) | Out-Null }
+    $Temp = $Path + '.hostlink.' + $PID + '.' + $Id
+    $Stream = [IO.File]::Open($Temp, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    [pscustomobject]@{ Id = $Id; Path = $Path; Temp = $Temp; Stream = $Stream }
+  } catch {
+    Send-HostLinkFileResult $Socket $Id 1 ([string]$_)
+    return $null
+  }
+}
+
+function Stop-HostLinkFileWriteState($State) {
+  if (-not $State) { return }
+  try { $State.Stream.Dispose() } catch {}
+  try { Remove-Item -LiteralPath $State.Temp -Force -ErrorAction SilentlyContinue } catch {}
+}
+
+$PermanentExit = $false
+while ($true) {
+  $Socket = [Net.WebSockets.ClientWebSocket]::new()
+  $Streams = @{}
+  $FileReads = @{}
+  $FileWrites = @{}
+  try {
+    [void]$Socket.ConnectAsync($Uri, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+    Send-HostLinkText $Socket ("HOSTLINK/1 SHELL $Profile pwsh files-v1 single-owner-v1" + [char]10)
+    $ReceiveBuffer = [byte[]]::new(65536)
+    $ReceiveTask = $Socket.ReceiveAsync([ArraySegment[byte]]::new($ReceiveBuffer), [Threading.CancellationToken]::None)
+    $Pending = ""
+    while ($Socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
+      if ($ReceiveTask.IsCompleted) {
+        $Result = $ReceiveTask.GetAwaiter().GetResult()
+        if ($Result.MessageType -eq [Net.WebSockets.WebSocketMessageType]::Close) { break }
+        if ($Result.Count -gt 0) { $Pending += $Utf8.GetString($ReceiveBuffer, 0, $Result.Count) }
+        $ReceiveBuffer = [byte[]]::new(65536)
+        $ReceiveTask = $Socket.ReceiveAsync([ArraySegment[byte]]::new($ReceiveBuffer), [Threading.CancellationToken]::None)
+        while (($Nl = $Pending.IndexOf([char]10)) -ge 0) {
+          $Line = $Pending.Substring(0, $Nl).TrimEnd([char]13)
+          $Pending = $Pending.Substring($Nl + 1)
+          if ($Line.Length -eq 0) { continue }
+          try { $Message = $Line | ConvertFrom-Json } catch { continue }
+          if ($Message.type -eq 'control.replaced') {
+            $PermanentExit = $true
+            break
+          }
+          $Id = [string]$Message.id
+          if ([string]::IsNullOrWhiteSpace($Id)) { continue }
+          if ($Message.type -eq 'file.read') {
+            if (-not $FileReads.ContainsKey($Id)) {
+              $State = New-HostLinkFileReadState $Socket $Id ([string]$Message.path)
+              if ($State) { $FileReads[$Id] = $State }
+            }
+            continue
+          }
+          if ($Message.type -eq 'file.write.open') {
+            if ($FileWrites.ContainsKey($Id)) {
+              Stop-HostLinkFileWriteState $FileWrites[$Id]
+              $FileWrites.Remove($Id)
+            }
+            $State = New-HostLinkFileWriteState $Socket $Id ([string]$Message.path)
+            if ($State) { $FileWrites[$Id] = $State }
+            continue
+          }
+          if ($Message.type -eq 'file.write.data') {
+            if ($FileWrites.ContainsKey($Id)) {
+              try {
+                $Bytes = [Convert]::FromBase64String([string]$Message.data)
+                $FileWrites[$Id].Stream.Write($Bytes, 0, $Bytes.Length)
+              } catch {
+                $State = $FileWrites[$Id]
+                $FileWrites.Remove($Id)
+                Stop-HostLinkFileWriteState $State
+                Send-HostLinkFileResult $Socket $Id 1 ([string]$_)
+              }
+            }
+            continue
+          }
+          if ($Message.type -eq 'file.write.commit') {
+            if (-not $FileWrites.ContainsKey($Id)) {
+              Send-HostLinkFileResult $Socket $Id 1 'file write is not open'
+              continue
+            }
+            $State = $FileWrites[$Id]
+            $FileWrites.Remove($Id)
+            try {
+              $State.Stream.Flush()
+              $State.Stream.Dispose()
+              Move-Item -LiteralPath $State.Temp -Destination $State.Path -Force
+              Send-HostLinkFileResult $Socket $Id 0
+            } catch {
+              Stop-HostLinkFileWriteState $State
+              Send-HostLinkFileResult $Socket $Id 1 ([string]$_)
+            }
+            continue
+          }
+          if ($Message.type -eq 'file.remove') {
+            try {
+              if (Test-Path -LiteralPath ([string]$Message.path)) { Remove-Item -LiteralPath ([string]$Message.path) -Force }
+              Send-HostLinkFileResult $Socket $Id 0
+            } catch {
+              Send-HostLinkFileResult $Socket $Id 1 ([string]$_)
+            }
+            continue
+          }
+          if ($Message.type -eq 'stream.open') {
+            if (-not $Streams.ContainsKey($Id)) { $Streams[$Id] = New-HostLinkShellState $Id }
+            continue
+          }
+          if ($Message.type -eq 'stream.end') {
+            if ($Streams.ContainsKey($Id)) {
+              Stop-HostLinkShellState $Streams[$Id]
+              $Streams.Remove($Id)
+            }
+            continue
+          }
+          if ($Message.type -eq 'stream.data' -and $Streams.ContainsKey($Id)) {
+            try {
+              $Bytes = [Convert]::FromBase64String([string]$Message.data)
+              $InputStream = $Streams[$Id].Process.StandardInput.BaseStream
+              $InputStream.Write($Bytes, 0, $Bytes.Length)
+              $InputStream.Flush()
+            } catch {
+              Send-HostLinkJson $Socket @{ type = 'stream.error'; id = $Id; message = [string]$_ }
+              Stop-HostLinkShellState $Streams[$Id]
+              $Streams.Remove($Id)
+            }
+          }
+        }
+        if ($PermanentExit) { break }
+      }
+
+      foreach ($Id in @($Streams.Keys)) {
+        if (-not $Streams.ContainsKey($Id)) { continue }
+        $State = $Streams[$Id]
+        Pump-HostLinkRead $Socket $Id $State 'Stdout'
+        Pump-HostLinkRead $Socket $Id $State 'Stderr'
+        if ($State.Process.HasExited) { Close-HostLinkShellJob $State }
+        if ($State.Process.HasExited -and $State.StdoutClosed -and $State.StderrClosed) {
+          Send-HostLinkJson $Socket @{ type = 'stream.exit'; id = $Id; status = [int]$State.Process.ExitCode }
+          $Streams.Remove($Id)
+          Stop-HostLinkShellState $State
+        }
+      }
+      foreach ($Id in @($FileReads.Keys)) {
+        if (-not $FileReads.ContainsKey($Id)) { continue }
+        if (Pump-HostLinkFileRead $Socket $FileReads[$Id]) { $FileReads.Remove($Id) }
+      }
+      Start-Sleep -Milliseconds 5
+    }
+  } catch {
+    if (-not $PermanentExit) { Start-Sleep -Seconds 1 }
+  } finally {
+    foreach ($Id in @($Streams.Keys)) { Stop-HostLinkShellState $Streams[$Id] }
+    $Streams.Clear()
+    foreach ($Id in @($FileReads.Keys)) { try { $FileReads[$Id].Stream.Dispose() } catch {} }
+    $FileReads.Clear()
+    foreach ($Id in @($FileWrites.Keys)) { Stop-HostLinkFileWriteState $FileWrites[$Id] }
+    $FileWrites.Clear()
+    $Socket.Dispose()
+  }
+  if ($PermanentExit) { break }
+}
