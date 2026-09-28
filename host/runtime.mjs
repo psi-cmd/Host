@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { HOST_MAX_OUTPUT_CHARS } from "./defaults.mjs";
-import { listHostEnvironments, requireProfileLine, resolveHostEnvironment, wslEnvironmentOn } from "./environments.mjs";
+import { listHostEnvironments, requireProfileLine, wslEnvironmentOn } from "./environments.mjs";
 import {
   closeAllHostBrowserSessions,
   closeHostBrowserSession,
@@ -32,20 +32,17 @@ import { closeHostGuiWorker, createHostGuiApi } from "./gui.mjs";
 import { createHostDesktopApi } from "./desktop.mjs";
 import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
-import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
-import { storeHostMedia } from "./media-store.mjs";
-import { encodePowerShellCommand, psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
 import {
-  buildBashInitCwdCommand,
-  buildBashRunScript,
-  buildPowerShellInitCwdCommand,
-  buildPowerShellRunScript,
+  decodeObservedAudio,
+  decodeObservedImage,
+  freezeJsonValue,
+  mcpContentFromHostEdit,
+} from "./observe.mjs";
+import { storeHostMedia } from "./media-store.mjs";
+import {
   buildPowerShellStdinOneShotCommand,
-  buildWindowsPowerShellHostCommand,
   defaultEndRegex,
   PROFILE_PROTOCOLS,
-  wrapBashCommandWithCwd,
-  wrapPowerShellCommandWithCwd,
 } from "./profiles/protocols.mjs";
 import { FLOW_ID_RULE, isValidFlowId } from "./flow-id.mjs";
 import { errorCodeOf, GENERIC_ERROR_CODE, HostError } from "./errors.mjs";
@@ -58,12 +55,16 @@ import {
   readFlowApplyActivity,
 } from "./flow-activity.mjs";
 import { BangSyntaxError, transformBangCells } from "./bang.mjs";
-import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi } from "./apply-trace.mjs";
+import {
+  bangTraceArgs,
+  bangTraceLabel,
+  createApplyTrace,
+  createTracedHostApi,
+} from "./apply-trace.mjs";
 import { createHostLinkFileOps } from "./link-files.mjs";
 import { cachedProfileHelperExists, injectCachedProfileHelper, profileHelperRepairError } from "./profile-helper-inject.mjs";
 import { seekText } from "./seek.mjs";
 import { appendHostMail, readHostMailHistory } from "./mail-store.mjs";
-import { spawnElevatedPowerShellHost } from "./windows-elevated-pwsh.mjs";
 import { readLastHostApplyAt } from "./apply-log.mjs";
 import {
   completeHostTask,
@@ -91,6 +92,7 @@ import {
   runSpawnedLine,
   truncateText,
 } from "./profiles/session.mjs";
+import { localProfileDriver, localProfileInfo } from "./profiles/local.mjs";
 
 export const HOST_DISTRO = process.platform === "win32" ? "Windows" : process.env.WSL_DISTRO_NAME || "WSL";
 export const HOST_PROFILE = process.platform === "win32" ? "windows-bash" : wslEnvironmentOn(HOST_DISTRO);
@@ -441,28 +443,6 @@ export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
   return bindProfile(opts, dynamicProfiles).target;
 }
 
-function spawnWindowsPowerShellHost(exe) {
-  return spawn(
-    exe,
-    [
-      "-NoLogo",
-      "-NoProfile",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-EncodedCommand",
-      encodePowerShellCommand(buildWindowsPowerShellHostCommand()),
-    ],
-    {
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      env: {
-        ...process.env,
-        SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows",
-      },
-    },
-  );
-}
-
 function normalizeSshHelperInput(input = {}) {
   const bag = typeof input === "string" ? { target: input } : input;
   if (!bag || typeof bag !== "object" || Array.isArray(bag)) {
@@ -695,11 +675,6 @@ const PROFILE_HELPERS = Object.freeze({
 
 const HOST_PROFILES_DOC_PATH = new URL("../skills/host-profiles.md", import.meta.url);
 
-const PROCESS_OPTIONS = Object.freeze({
-  stdio: ["pipe", "pipe", "pipe"],
-  windowsHide: true,
-});
-
 function normalizeProfileProcessSpec(input, label) {
   let exe;
   let args;
@@ -877,92 +852,6 @@ export function listConnectedProfiles() {
   return [...connectedProfiles.values()].map(connectedProfileInfo);
 }
 
-function spawnGitBashHost(profile) {
-  return spawn(profile.exe, ["--login"], {
-    ...PROCESS_OPTIONS,
-    env: { ...process.env, AGENT_HARNESS: "host" },
-  });
-}
-
-function spawnWslBashHost(profile) {
-  return spawn(
-    "wsl.exe",
-    ["-d", profile.distro, "-u", profile.user, "--", "env", "AGENT_HARNESS=host", "bash", "--login"],
-    PROCESS_OPTIONS,
-  );
-}
-
-function spawnPowerShellOneShot(profile, command) {
-  return spawn(profile.exe, ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], {
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-    env: {
-      ...process.env,
-      SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows",
-    },
-  });
-}
-
-function spawnGitBashOneShot(profile, command) {
-  const proc = spawn(profile.exe, ["--login", "-s"], {
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-    env: { ...process.env, AGENT_HARNESS: "host" },
-  });
-  // Git for Windows truncates a sufficiently large `bash -c <command>` argv
-  // near 8 KiB while still allowing bash to exit successfully (for example,
-  // with an unterminated heredoc warning). Raw bang cells are specifically
-  // meant to preserve large literal shell payloads, so feed the one-shot
-  // script through stdin instead of the Windows process command line.
-  proc.stdin.on("error", () => {});
-  proc.stdin.end(command);
-  return proc;
-}
-
-function spawnWslBashOneShot(profile, command) {
-  return spawn(
-    "wsl.exe",
-    ["-d", profile.distro, "-u", profile.user, "--", "env", "AGENT_HARNESS=host", "bash", "--login", "-c", command],
-    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
-  );
-}
-
-const RUNTIME_PROFILE_STRATEGIES = Object.freeze({
-  "windows-bash": Object.freeze({
-    wrapCommandWithCwd: wrapBashCommandWithCwd,
-    buildInitCwdCommand: buildBashInitCwdCommand,
-    buildRunScript: buildBashRunScript,
-    spawnPersistent: spawnGitBashHost,
-    spawnOneShot: spawnGitBashOneShot,
-  }),
-  "windows-pwsh": Object.freeze({
-    wrapCommandWithCwd: wrapPowerShellCommandWithCwd,
-    buildInitCwdCommand: buildPowerShellInitCwdCommand,
-    buildRunScript: buildPowerShellRunScript,
-    spawnPersistent: (profile) => spawnWindowsPowerShellHost(profile.exe),
-    spawnOneShot: spawnPowerShellOneShot,
-  }),
-  "windows-pwsh-admin": Object.freeze({
-    wrapCommandWithCwd: wrapPowerShellCommandWithCwd,
-    buildInitCwdCommand: buildPowerShellInitCwdCommand,
-    buildRunScript: buildPowerShellRunScript,
-    spawnPersistent: (profile) => spawnElevatedPowerShellHost(
-      profile.exe,
-      encodePowerShellCommand(buildWindowsPowerShellHostCommand()),
-    ),
-    spawnOneShot() {
-      throw new Error('profile "windows-pwsh-admin" is console-only; use host.open({ on: "windows-pwsh-admin" }) and reuse that console');
-    },
-  }),
-  "wsl-bash": Object.freeze({
-    wrapCommandWithCwd: wrapBashCommandWithCwd,
-    buildInitCwdCommand: buildBashInitCwdCommand,
-    buildRunScript: buildBashRunScript,
-    spawnPersistent: spawnWslBashHost,
-    spawnOneShot: spawnWslBashOneShot,
-  }),
-});
-
 function adapterStrategy(profile) {
   const adapter = profile.adapter;
   return {
@@ -1006,53 +895,6 @@ function adapterStrategy(profile) {
       );
     },
   };
-}
-
-function localStrategy(target) {
-  const strategy = RUNTIME_PROFILE_STRATEGIES[target?.runtime];
-  if (!strategy) throw new Error(`profile ${JSON.stringify(target?.on || "")} has no runtime strategy`);
-  return { ...strategy, endRegex: defaultEndRegex };
-}
-
-const LOCAL_PUBLIC_CAPABILITIES = Object.freeze(["run", "console", "files", "workspace"]);
-const ADMIN_PROFILE = "windows-pwsh-admin";
-
-function localProfileInfo(item) {
-  return {
-    ...item,
-    dynamic: false,
-    capabilities: item.on === ADMIN_PROFILE ? ["console"] : [...LOCAL_PUBLIC_CAPABILITIES],
-  };
-}
-
-// Built-in Windows and WSL shells. windows-pwsh-admin is console-only, runs
-// commands only from raw bang cells, and keeps one console per flow so a
-// pending UAC prompt can be reclaimed.
-function localProfileDriver(on) {
-  const admin = on === ADMIN_PROFILE;
-  return Object.freeze({
-    on,
-    get info() {
-      const item = listHostEnvironments().find((row) => row.on === on);
-      return item ? localProfileInfo(item) : null;
-    },
-    capabilities: new Set(admin ? ["console", "files", "workspace"] : LOCAL_PUBLIC_CAPABILITIES),
-    rawBangOnly: admin,
-    consoleScope: admin ? "flow" : "call",
-    bind(bag) {
-      return { ...resolveHostEnvironment(bag), cwd: String(bag.cwd ?? "").trim() };
-    },
-    run(target, line, opts = {}, id = "run") {
-      const strategy = localStrategy(target);
-      return runSpawnedLine(() => strategy.spawnOneShot(target, strategy.wrapCommandWithCwd(line, target.cwd)), opts, id);
-    },
-    open(id, target) {
-      return new HostShellSession({ id, ...target }, localStrategy(target));
-    },
-    files() {
-      return null;
-    },
-  });
 }
 
 const ADAPTER_CALL_FIELDS = new Set(["on", "cwd", "timeoutMs", "maxOutputChars"]);

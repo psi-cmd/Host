@@ -1,0 +1,179 @@
+import { spawn } from "node:child_process";
+import { listHostEnvironments, resolveHostEnvironment } from "../environments.mjs";
+import { encodePowerShellCommand } from "../shell-quote.mjs";
+import { spawnElevatedPowerShellHost } from "../windows-elevated-pwsh.mjs";
+import {
+  buildBashInitCwdCommand,
+  buildBashRunScript,
+  buildPowerShellInitCwdCommand,
+  buildPowerShellRunScript,
+  buildWindowsPowerShellHostCommand,
+  defaultEndRegex,
+  wrapBashCommandWithCwd,
+  wrapPowerShellCommandWithCwd,
+} from "./protocols.mjs";
+import { HostShellSession, runSpawnedLine } from "./session.mjs";
+
+// The local driver: built-in Windows shells (Git Bash, PowerShell, elevated
+// PowerShell) and WSL distributions on this machine.
+
+function spawnWindowsPowerShellHost(exe) {
+  return spawn(
+    exe,
+    [
+      "-NoLogo",
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-EncodedCommand",
+      encodePowerShellCommand(buildWindowsPowerShellHostCommand()),
+    ],
+    {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows",
+      },
+    },
+  );
+}
+
+const PROCESS_OPTIONS = Object.freeze({
+  stdio: ["pipe", "pipe", "pipe"],
+  windowsHide: true,
+});
+
+function spawnGitBashHost(profile) {
+  return spawn(profile.exe, ["--login"], {
+    ...PROCESS_OPTIONS,
+    env: { ...process.env, AGENT_HARNESS: "host" },
+  });
+}
+
+function spawnWslBashHost(profile) {
+  return spawn(
+    "wsl.exe",
+    ["-d", profile.distro, "-u", profile.user, "--", "env", "AGENT_HARNESS=host", "bash", "--login"],
+    PROCESS_OPTIONS,
+  );
+}
+
+function spawnPowerShellOneShot(profile, command) {
+  return spawn(profile.exe, ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    env: {
+      ...process.env,
+      SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows",
+    },
+  });
+}
+
+function spawnGitBashOneShot(profile, command) {
+  const proc = spawn(profile.exe, ["--login", "-s"], {
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+    env: { ...process.env, AGENT_HARNESS: "host" },
+  });
+  // Git for Windows truncates a sufficiently large `bash -c <command>` argv
+  // near 8 KiB while still allowing bash to exit successfully (for example,
+  // with an unterminated heredoc warning). Raw bang cells are specifically
+  // meant to preserve large literal shell payloads, so feed the one-shot
+  // script through stdin instead of the Windows process command line.
+  proc.stdin.on("error", () => {});
+  proc.stdin.end(command);
+  return proc;
+}
+
+function spawnWslBashOneShot(profile, command) {
+  return spawn(
+    "wsl.exe",
+    ["-d", profile.distro, "-u", profile.user, "--", "env", "AGENT_HARNESS=host", "bash", "--login", "-c", command],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+  );
+}
+
+const RUNTIME_PROFILE_STRATEGIES = Object.freeze({
+  "windows-bash": Object.freeze({
+    wrapCommandWithCwd: wrapBashCommandWithCwd,
+    buildInitCwdCommand: buildBashInitCwdCommand,
+    buildRunScript: buildBashRunScript,
+    spawnPersistent: spawnGitBashHost,
+    spawnOneShot: spawnGitBashOneShot,
+  }),
+  "windows-pwsh": Object.freeze({
+    wrapCommandWithCwd: wrapPowerShellCommandWithCwd,
+    buildInitCwdCommand: buildPowerShellInitCwdCommand,
+    buildRunScript: buildPowerShellRunScript,
+    spawnPersistent: (profile) => spawnWindowsPowerShellHost(profile.exe),
+    spawnOneShot: spawnPowerShellOneShot,
+  }),
+  "windows-pwsh-admin": Object.freeze({
+    wrapCommandWithCwd: wrapPowerShellCommandWithCwd,
+    buildInitCwdCommand: buildPowerShellInitCwdCommand,
+    buildRunScript: buildPowerShellRunScript,
+    spawnPersistent: (profile) => spawnElevatedPowerShellHost(
+      profile.exe,
+      encodePowerShellCommand(buildWindowsPowerShellHostCommand()),
+    ),
+    spawnOneShot() {
+      throw new Error('profile "windows-pwsh-admin" is console-only; use host.open({ on: "windows-pwsh-admin" }) and reuse that console');
+    },
+  }),
+  "wsl-bash": Object.freeze({
+    wrapCommandWithCwd: wrapBashCommandWithCwd,
+    buildInitCwdCommand: buildBashInitCwdCommand,
+    buildRunScript: buildBashRunScript,
+    spawnPersistent: spawnWslBashHost,
+    spawnOneShot: spawnWslBashOneShot,
+  }),
+});
+
+function localStrategy(target) {
+  const strategy = RUNTIME_PROFILE_STRATEGIES[target?.runtime];
+  if (!strategy) throw new Error(`profile ${JSON.stringify(target?.on || "")} has no runtime strategy`);
+  return { ...strategy, endRegex: defaultEndRegex };
+}
+
+const LOCAL_PUBLIC_CAPABILITIES = Object.freeze(["run", "console", "files", "workspace"]);
+
+const ADMIN_PROFILE = "windows-pwsh-admin";
+
+export function localProfileInfo(item) {
+  return {
+    ...item,
+    dynamic: false,
+    capabilities: item.on === ADMIN_PROFILE ? ["console"] : [...LOCAL_PUBLIC_CAPABILITIES],
+  };
+}
+
+// Built-in Windows and WSL shells. windows-pwsh-admin is console-only, runs
+// commands only from raw bang cells, and keeps one console per flow so a
+// pending UAC prompt can be reclaimed.
+export function localProfileDriver(on) {
+  const admin = on === ADMIN_PROFILE;
+  return Object.freeze({
+    on,
+    get info() {
+      const item = listHostEnvironments().find((row) => row.on === on);
+      return item ? localProfileInfo(item) : null;
+    },
+    capabilities: new Set(admin ? ["console", "files", "workspace"] : LOCAL_PUBLIC_CAPABILITIES),
+    rawBangOnly: admin,
+    consoleScope: admin ? "flow" : "call",
+    bind(bag) {
+      return { ...resolveHostEnvironment(bag), cwd: String(bag.cwd ?? "").trim() };
+    },
+    run(target, line, opts = {}, id = "run") {
+      const strategy = localStrategy(target);
+      return runSpawnedLine(() => strategy.spawnOneShot(target, strategy.wrapCommandWithCwd(line, target.cwd)), opts, id);
+    },
+    open(id, target) {
+      return new HostShellSession({ id, ...target }, localStrategy(target));
+    },
+    files() {
+      return null;
+    },
+  });
+}
