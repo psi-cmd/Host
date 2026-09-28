@@ -2179,6 +2179,122 @@ function runOneShot(line, opts = {}, dynamicProfiles = null, diagnostics = {}) {
   });
 }
 
+// Run fn and surface any failure as a HostEditError bound to this flow.
+async function withHostEditError(flowId, fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+  }
+}
+
+async function taskActivityFor(targetFlowId) {
+  const current = readHostFlowApplyActivity(targetFlowId);
+  const persistedLastApplyAt = await readLastHostApplyAt(targetFlowId);
+  return {
+    ...current,
+    lastApplyAt: Math.max(Number(current.lastApplyAt) || 0, persistedLastApplyAt),
+  };
+}
+
+function createHostTaskApi(flowId) {
+  return {
+    submit: (input) => withHostEditError(flowId, () => submitHostTask(flowId, input)),
+    peek: (options = {}) => withHostEditError(flowId, () => {
+      if (!options || typeof options !== "object" || Array.isArray(options)) {
+        throw new TypeError("host.task.peek expects an optional { tag, staleAfterMs } object.");
+      }
+      const unknown = Object.keys(options).filter((key) => !["tag", "staleAfterMs"].includes(key));
+      if (unknown.length) throw new TypeError(`host.task.peek does not accept option(s): ${unknown.join(", ")}`);
+      return peekHostTasks({
+        activityFor: taskActivityFor,
+        ...(options.tag == null ? {} : { tag: options.tag }),
+        ...(options.staleAfterMs == null ? {} : { staleAfterMs: options.staleAfterMs }),
+      });
+    }),
+    pick: (taskId) => withHostEditError(flowId, () => pickHostTask(flowId, taskId)),
+    complete: (taskId, report) => withHostEditError(flowId, () => completeHostTask(flowId, taskId, report)),
+    message: (taskId, text) => withHostEditError(flowId, () => messageHostTask(flowId, taskId, text)),
+    get: (taskId) => withHostEditError(flowId, () => getHostTask(taskId)),
+  };
+}
+
+function createHostInboxApi(flowId, applyGate) {
+  return {
+    history(options = {}) {
+      try {
+        return readHostMailHistory(flowId, options);
+      } catch (error) {
+        throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
+      }
+    },
+    pendingCount(options = {}) {
+      return pendingMailSummary(flowId, normalizeInboxSenderFilter(options, flowId)).pending;
+    },
+    async wait(options = {}) {
+      if (!applyGate.active) throw new HostEditError("host.inbox.wait is only valid during this apply", flowId);
+      if (inboxWaiters.has(flowId)) {
+        throw new HostEditError("host.inbox.wait already has an active waiter for this flow.", flowId);
+      }
+      const timeoutMs = normalizeInboxWaitTimeoutMs(options, flowId);
+      const observedSequence = applyGate.inboxWaitSequence || 0;
+      const readySequence = newestPendingMessageSequence(flowId);
+      if (readySequence > observedSequence) {
+        applyGate.inboxWaitSequence = readySequence;
+        return { reason: "message", waitedMs: 0 };
+      }
+
+      const startedAt = Date.now();
+      applyGate.pauseDeadline?.();
+      try {
+        const outcome = await new Promise((resolve) => {
+          const waiter = {
+            afterSequence: observedSequence,
+            cancel(reason) {
+              resolve({ reason: "cancelled", sequence: observedSequence, cancelReason: reason });
+            },
+            resolve(sequence) {
+              resolve({ reason: "message", sequence });
+            },
+            timer: null,
+          };
+          waiter.timer = setTimeout(() => {
+            if (inboxWaiters.get(flowId) !== waiter) return;
+            inboxWaiters.delete(flowId);
+            resolve({ reason: "timeout", sequence: observedSequence });
+          }, timeoutMs);
+          inboxWaiters.set(flowId, waiter);
+          dispatchInboxWaiterIfReady(flowId);
+        });
+        if (outcome.reason === "message") applyGate.inboxWaitSequence = outcome.sequence;
+        return { reason: outcome.reason, waitedMs: Date.now() - startedAt };
+      } finally {
+        applyGate.resumeDeadline?.();
+      }
+    },
+    onMailAfterApplyOnce(callback) {
+      if (!applyGate.active) throw new HostEditError("host.inbox.onMailAfterApply is only valid during this apply", flowId);
+      if (callback === null) {
+        applyGate.onMailAfterApplyCallback = null;
+        const cancelled = inboxOnMailAfterApplyCallbacks.delete(flowId);
+        return { cancelled };
+      }
+      if (typeof callback !== "function") throw new HostEditError("host.inbox.onMailAfterApply requires a callback function or null to cancel.", flowId);
+      applyGate.onMailAfterApplyCallback = callback;
+      return { armed: true, after: "apply", event: "mail" };
+    },
+    onMailAfterApply(callback) {
+      return this.onMailAfterApplyOnce(callback);
+    },
+    onMail(callback) {
+      const result = setInboxOnMailListener(flowId, callback);
+      if (callback === null) return result;
+      const { id: _id, ...publicResult } = result;
+      return publicResult;
+    },
+  };
+}
+
 export function createHostApi(
   flowId,
   applyGate = {
@@ -2543,66 +2659,7 @@ export function createHostApi(
     message(targetId, message) {
       return queueHostMessage(flowId, targetId, message);
     },
-    task: {
-      async submit(input) {
-        try {
-          return await submitHostTask(flowId, input);
-        } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-        }
-      },
-      async peek(options = {}) {
-        try {
-          if (!options || typeof options !== "object" || Array.isArray(options)) {
-            throw new TypeError("host.task.peek expects an optional { tag, staleAfterMs } object.");
-          }
-          const unknown = Object.keys(options).filter((key) => !["tag", "staleAfterMs"].includes(key));
-          if (unknown.length) throw new TypeError(`host.task.peek does not accept option(s): ${unknown.join(", ")}`);
-          return await peekHostTasks({
-            activityFor: async (targetFlowId) => {
-              const current = readHostFlowApplyActivity(targetFlowId);
-              const persistedLastApplyAt = await readLastHostApplyAt(targetFlowId);
-              return {
-                ...current,
-                lastApplyAt: Math.max(Number(current.lastApplyAt) || 0, persistedLastApplyAt),
-              };
-            },
-            ...(options.tag == null ? {} : { tag: options.tag }),
-            ...(options.staleAfterMs == null ? {} : { staleAfterMs: options.staleAfterMs }),
-          });
-        } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-        }
-      },
-      async pick(taskId) {
-        try {
-          return await pickHostTask(flowId, taskId);
-        } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-        }
-      },
-      async complete(taskId, report) {
-        try {
-          return await completeHostTask(flowId, taskId, report);
-        } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-        }
-      },
-      async message(taskId, text) {
-        try {
-          return await messageHostTask(flowId, taskId, text);
-        } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-        }
-      },
-      async get(taskId) {
-        try {
-          return await getHostTask(taskId);
-        } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-        }
-      },
-    },
+    task: createHostTaskApi(flowId),
     _allocateFlowId() {
       if (!applyGate.active) throw new HostEditError("host._allocateFlowId is only valid during this apply", flowId);
       return reserveFlowId();
@@ -2631,79 +2688,7 @@ export function createHostApi(
       if (!targetFlowId) throw new HostEditError("host._inboxOnMailForFlow requires a flow id.", flowId);
       return setInboxOnMailListener(targetFlowId, callback);
     },
-    inbox: {
-      history(options = {}) {
-        try {
-          return readHostMailHistory(flowId, options);
-        } catch (error) {
-          throw new HostEditError(error instanceof Error ? error.message : String(error), flowId);
-        }
-      },
-      pendingCount(options = {}) {
-        return pendingMailSummary(flowId, normalizeInboxSenderFilter(options, flowId)).pending;
-      },
-      async wait(options = {}) {
-        if (!applyGate.active) throw new HostEditError("host.inbox.wait is only valid during this apply", flowId);
-        if (inboxWaiters.has(flowId)) {
-          throw new HostEditError("host.inbox.wait already has an active waiter for this flow.", flowId);
-        }
-        const timeoutMs = normalizeInboxWaitTimeoutMs(options, flowId);
-        const observedSequence = applyGate.inboxWaitSequence || 0;
-        const readySequence = newestPendingMessageSequence(flowId);
-        if (readySequence > observedSequence) {
-          applyGate.inboxWaitSequence = readySequence;
-          return { reason: "message", waitedMs: 0 };
-        }
-
-        const startedAt = Date.now();
-        applyGate.pauseDeadline?.();
-        try {
-          const outcome = await new Promise((resolve) => {
-            const waiter = {
-              afterSequence: observedSequence,
-              cancel(reason) {
-                resolve({ reason: "cancelled", sequence: observedSequence, cancelReason: reason });
-              },
-              resolve(sequence) {
-                resolve({ reason: "message", sequence });
-              },
-              timer: null,
-            };
-            waiter.timer = setTimeout(() => {
-              if (inboxWaiters.get(flowId) !== waiter) return;
-              inboxWaiters.delete(flowId);
-              resolve({ reason: "timeout", sequence: observedSequence });
-            }, timeoutMs);
-            inboxWaiters.set(flowId, waiter);
-            dispatchInboxWaiterIfReady(flowId);
-          });
-          if (outcome.reason === "message") applyGate.inboxWaitSequence = outcome.sequence;
-          return { reason: outcome.reason, waitedMs: Date.now() - startedAt };
-        } finally {
-          applyGate.resumeDeadline?.();
-        }
-      },
-      onMailAfterApplyOnce(callback) {
-        if (!applyGate.active) throw new HostEditError("host.inbox.onMailAfterApply is only valid during this apply", flowId);
-        if (callback === null) {
-          applyGate.onMailAfterApplyCallback = null;
-          const cancelled = inboxOnMailAfterApplyCallbacks.delete(flowId);
-          return { cancelled };
-        }
-        if (typeof callback !== "function") throw new HostEditError("host.inbox.onMailAfterApply requires a callback function or null to cancel.", flowId);
-        applyGate.onMailAfterApplyCallback = callback;
-        return { armed: true, after: "apply", event: "mail" };
-      },
-      onMailAfterApply(callback) {
-        return this.onMailAfterApplyOnce(callback);
-      },
-      onMail(callback) {
-        const result = setInboxOnMailListener(flowId, callback);
-        if (callback === null) return result;
-        const { id: _id, ...publicResult } = result;
-        return publicResult;
-      },
-    },
+    inbox: createHostInboxApi(flowId, applyGate),
     async close() {
       return clearNamespace(flowId);
     },
