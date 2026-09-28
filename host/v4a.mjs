@@ -364,15 +364,16 @@ const SEQUENCE_MATCHERS = [
   ["normalized", (left, right) => normalise(left) === normalise(right)],
 ];
 
+const MAX_REPORTED_MATCHES = 5;
+
 function seekSequenceDiagnostic(lines, pattern, start, eof) {
-  if (pattern.length === 0) return { index: start, secondIndex: -1, mode: "empty" };
-  if (pattern.length > lines.length) return { index: -1, secondIndex: -1, mode: null };
+  if (pattern.length === 0) return { index: start, secondIndex: -1, matches: [start], mode: "empty" };
+  if (pattern.length > lines.length) return { index: -1, secondIndex: -1, matches: [], mode: null };
   const searchStart = eof && lines.length >= pattern.length ? lines.length - pattern.length : start;
   const last = lines.length - pattern.length;
   for (const [mode, equals] of SEQUENCE_MATCHERS) {
-    let firstIndex = -1;
-    let secondIndex = -1;
-    for (let i = searchStart; i <= last; i += 1) {
+    const matches = [];
+    for (let i = searchStart; i <= last && matches.length < MAX_REPORTED_MATCHES; i += 1) {
       let ok = true;
       for (let p = 0; p < pattern.length; p += 1) {
         if (!equals(lines[i + p], pattern[p])) {
@@ -381,16 +382,12 @@ function seekSequenceDiagnostic(lines, pattern, start, eof) {
         }
       }
       if (!ok) continue;
-      if (firstIndex < 0) firstIndex = i;
-      else {
-        secondIndex = i;
-        break;
-      }
+      matches.push(i);
       if (eof) break;
     }
-    if (firstIndex >= 0) return { index: firstIndex, secondIndex, mode };
+    if (matches.length) return { index: matches[0], secondIndex: matches[1] ?? -1, matches, mode };
   }
-  return { index: -1, secondIndex: -1, mode: null };
+  return { index: -1, secondIndex: -1, matches: [], mode: null };
 }
 
 /** Find `pattern` in `lines` at or after `start`. Decreasing strictness, matching Codex. */
@@ -403,6 +400,43 @@ function patchLinesPreview(lines, maxChars = 240) {
   const text = lines.join("\n");
   if (text.length <= maxChars) return JSON.stringify(text);
   return JSON.stringify(`${text.slice(0, maxChars)}… <${text.length - maxChars} chars omitted>`);
+}
+
+function formatLineList(numbers) {
+  if (numbers.length <= 1) return String(numbers[0] ?? "");
+  return `${numbers.slice(0, -1).join(", ")} and ${numbers.at(-1)}`;
+}
+
+function previewLine(line, maxChars = 100) {
+  const text = String(line ?? "");
+  return JSON.stringify(text.length > maxChars ? `${text.slice(0, maxChars)}…` : text);
+}
+
+// For each ambiguous candidate, show the nearest non-blank line above it so the
+// caller can pick a unique "@@ <line>" anchor or extend the leading context.
+function ambiguousCandidates(lines, matches) {
+  return matches.map((index) => {
+    let above = index - 1;
+    while (above >= 0 && !String(lines[above]).trim()) above -= 1;
+    return above >= 0
+      ? `  line ${index + 1}, below line ${above + 1}: ${previewLine(lines[above])}`
+      : `  line ${index + 1}, at the start of the file`;
+  });
+}
+
+// When nothing matches, report the candidate that matched the most leading
+// pattern lines and where it first diverges.
+function closestPartialMatch(lines, pattern, start) {
+  let best = null;
+  for (let i = Math.max(0, start); i < lines.length; i += 1) {
+    let count = 0;
+    while (count < pattern.length && i + count < lines.length && lines[i + count].trim() === pattern[count].trim()) count += 1;
+    if (count > 0 && (!best || count > best.count)) best = { index: i, count };
+    if (best?.count === pattern.length) break;
+  }
+  if (!best) return "";
+  const at = best.index + best.count;
+  return `; closest candidate at line ${best.index + 1} matches ${best.count}/${pattern.length} line(s), then expected ${previewLine(pattern[best.count])} but found ${previewLine(lines[at])} at line ${at + 1}`;
 }
 
 function computeReplacements(originalLines, filePath, chunks) {
@@ -438,19 +472,19 @@ function computeReplacements(originalLines, filePath, chunks) {
     }
     if (found < 0) {
       throw new PatchApplyError(
-        `PATCH_NO_HUNK_MATCH: Failed to find expected lines for update hunk ${chunkIndex + 1} in ${filePath}; found 0 matches after line ${lineIndex + 1}; expected ${pattern.length} line(s) ${patchLinesPreview(pattern)}`,
+        `PATCH_NO_HUNK_MATCH: Failed to find expected lines for update hunk ${chunkIndex + 1} in ${filePath}; found 0 matches after line ${lineIndex + 1}; expected ${pattern.length} line(s) ${patchLinesPreview(pattern)}${closestPartialMatch(originalLines, pattern, lineIndex)}`,
         { code: "PATCH_NO_HUNK_MATCH", filePath, hunkIndex: chunkIndex + 1 },
       );
     }
     if (match.secondIndex >= 0) {
       throw new PatchApplyError(
-        `PATCH_AMBIGUOUS_HUNK_MATCH: update hunk ${chunkIndex + 1} in ${filePath} matched multiple locations at lines ${found + 1} and ${match.secondIndex + 1} using ${match.mode} matching; add more context`,
+        `PATCH_AMBIGUOUS_HUNK_MATCH: update hunk ${chunkIndex + 1} in ${filePath} matched multiple locations at lines ${formatLineList(match.matches.map((index) => index + 1))}${match.matches.length >= MAX_REPORTED_MATCHES ? " (and possibly more)" : ""} using ${match.mode} matching. Add leading context that is unique to the target, or start the hunk with "@@ <line>" naming a unique line above it. Candidates:\n${ambiguousCandidates(originalLines, match.matches).join("\n")}`,
         {
           code: "PATCH_AMBIGUOUS_HUNK_MATCH",
           filePath,
           hunkIndex: chunkIndex + 1,
           matchMode: match.mode,
-          matchLines: [found + 1, match.secondIndex + 1],
+          matchLines: match.matches.map((index) => index + 1),
         },
       );
     }
