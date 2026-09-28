@@ -16,6 +16,8 @@ import { resolvePublicOrigin } from "../public-origin.mjs";
 import { createHostLinkProfileAdapter, normalizeHostLinkShell } from "./link-profile.mjs";
 import { createHostLinkMessageDecoder, decodeHostLinkBytes, encodeHostLinkBytes, encodeHostLinkMessage } from "./link-message.mjs";
 import { acceptWebSocketUpgrade, isWebSocketUpgrade } from "./websocket-stream.mjs";
+import { newConnectionId, rejectAllPending, settlePendingResult } from "./link-endpoint.mjs";
+import { createHttpPollExecutionEndpoint, handleHttpExecutionRequest as handleHttpExecution } from "./link-http-exec.mjs";
 
 export const HOST_LINK_PROTOCOL_VERSION = 1;
 export const HOST_LINK_PUBLIC_PREFIX = "/host-link";
@@ -31,10 +33,6 @@ const HOST_LINK_FILE_CHUNK_BYTES = 64 * 1024;
 
 const PROFILE_RE = /^[a-z][a-z0-9-]*$/;
 const LANGUAGE_RE = /^[a-z][a-z0-9+_.-]*$/;
-
-function newConnectionId() {
-  return `hl${crypto.randomBytes(8).toString("hex")}`;
-}
 
 function writeHttpError(socket, status, message, extraHeaders = {}) {
   if (socket.destroyed) return;
@@ -120,66 +118,6 @@ function sendText(res, body, { filename = "", status = 200, headers = {} } = {})
   if (filename) res.setHeader("content-disposition", `attachment; filename=\"${filename}\"`);
   for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
   res.end(body);
-}
-
-function sendJson(res, value, { status = 200, headers = {} } = {}) {
-  const body = `${JSON.stringify(value)}\n`;
-  res.statusCode = status;
-  res.setHeader("content-type", "application/json; charset=utf-8");
-  res.setHeader("cache-control", "no-store");
-  for (const [name, headerValue] of Object.entries(headers)) res.setHeader(name, headerValue);
-  res.end(body);
-}
-
-function readJsonRequest(req, maxBytes = 1024 * 1024) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let bytes = 0;
-    req.on("data", (chunk) => {
-      bytes += chunk.length;
-      if (bytes > maxBytes) {
-        reject(Object.assign(new Error("HostLink HTTP execution request is too large"), { code: "ERR_HOST_LINK_BODY_TOO_LARGE" }));
-        req.destroy();
-        return;
-      }
-      chunks.push(Buffer.from(chunk));
-    });
-    req.once("end", () => {
-      try {
-        const text = Buffer.concat(chunks).toString("utf8");
-        resolve(text.trim() ? JSON.parse(text) : {});
-      } catch (error) {
-        reject(error);
-      }
-    });
-    req.once("error", reject);
-  });
-}
-
-function rejectAllPending(pending, error) {
-  for (const item of pending.values()) {
-    clearTimeout(item.timer);
-    item.reject(error);
-  }
-  pending.clear();
-}
-
-// Resolve the pending execute request answered by a remote `result` message.
-function settlePendingResult(pending, message) {
-  if (message?.type !== "result" || message.id == null) return false;
-  const key = String(message.id);
-  const item = pending.get(key);
-  if (!item) return false;
-  pending.delete(key);
-  clearTimeout(item.timer);
-  item.resolve({
-    status: Number(message.status ?? (message.error ? 1 : 0)),
-    stdout: String(message.stdout ?? ""),
-    stderr: String(message.stderr ?? ""),
-    ...(Object.prototype.hasOwnProperty.call(message, "value") ? { value: message.value } : {}),
-    ...(message.error ? { error: message.error } : {}),
-  });
-  return true;
 }
 
 async function loadNativeHelpers(nativeDir) {
@@ -515,144 +453,25 @@ export async function startHostLinkServer({
     wireSocketEndpoint(endpoint, socket, decoder, rest);
   };
 
-  const createHttpExecutionEndpoint = ({ name, language }) => {
-    replaceEndpoint(name);
-    const pending = new Map();
-    const queue = [];
-    const endpoint = {
-      kind: "execution",
-      transport: "http-poll",
-      name,
-      language,
-      shell: "",
-      connectionId: newConnectionId(),
-      sessionId: `hs${crypto.randomBytes(12).toString("hex")}`,
-      connectedAt: Date.now(),
-      busy: false,
-      nextRequestId: 1,
-      waitingPolls: new Set(),
-      livenessTimer: null,
-      rejectPending(error) {
-        rejectAllPending(pending, error);
-      },
-      closeTransport() {
-        clearTimeout(endpoint.livenessTimer);
-        for (const waiting of endpoint.waitingPolls) {
-          clearTimeout(waiting.timer);
-          if (!waiting.res.writableEnded) sendJson(waiting.res, { sessionId: endpoint.sessionId, closed: true }, { status: 410 });
-        }
-        endpoint.waitingPolls.clear();
-      },
-    };
-
-    const touch = () => {
-      clearTimeout(endpoint.livenessTimer);
-      endpoint.livenessTimer = setTimeout(() => removeEndpoint(endpoint), 60_000);
-      endpoint.livenessTimer.unref?.();
-    };
-
-    const flushPolls = () => {
-      while (endpoint.waitingPolls.size > 0 && queue.length > 0) {
-        const waiting = endpoint.waitingPolls.values().next().value;
-        endpoint.waitingPolls.delete(waiting);
-        clearTimeout(waiting.timer);
-        const command = queue.shift();
-        if (!waiting.res.writableEnded) sendJson(waiting.res, { sessionId: endpoint.sessionId, command });
-      }
-    };
-
-    endpoint.resolveResult = (message) => settlePendingResult(pending, message);
-
-    endpoint.holdPoll = (res) => {
-      touch();
-      if (queue.length) {
-        sendJson(res, { sessionId: endpoint.sessionId, command: queue.shift() });
-        return;
-      }
-      const waiting = { res, timer: null };
-      const timer = setTimeout(() => {
-        if (!endpoint.waitingPolls.delete(waiting)) return;
-        if (!res.writableEnded) sendJson(res, { sessionId: endpoint.sessionId, idle: true });
-      }, 15_000);
-      timer.unref?.();
-      waiting.timer = timer;
-      endpoint.waitingPolls.add(waiting);
-      res.once("close", () => {
-        if (!endpoint.waitingPolls.delete(waiting)) return;
-        clearTimeout(waiting.timer);
+  const handleHttpExecutionRequest = (req, res) => handleHttpExecution(req, res, {
+    findSession: (sessionId) => httpSessions.get(sessionId),
+    register: ({ name, language }) => {
+      replaceEndpoint(name);
+      const description = `connected ${language} interactive execution profile`;
+      const endpoint = createHttpPollExecutionEndpoint({ name, language, onIdle: removeEndpoint });
+      attachConnectedProfile(name, { description, execute: endpoint.execute }, {
+        connectionId: endpoint.connectionId,
+        kind: "interactive",
+        language,
+        description,
       });
-    };
-
-    const execute = (source, { timeoutMs = 60_000 } = {}) => {
-      const id = String(endpoint.nextRequestId++);
-      return new Promise((resolve, reject) => {
-        const effectiveTimeout = Math.max(1, Number(timeoutMs) || 60_000);
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          const queuedIndex = queue.findIndex((item) => String(item.id) === id);
-          if (queuedIndex >= 0) queue.splice(queuedIndex, 1);
-          reject(new Error(`HostLink execution ${id} timed out after ${effectiveTimeout}ms`));
-        }, effectiveTimeout);
-        pending.set(id, { resolve, reject, timer });
-        queue.push({ type: "execute", id, source: String(source) });
-        touch();
-        flushPolls();
-      });
-    };
-
-    attachConnectedProfile(name, {
-      description: `connected ${language} interactive execution profile`,
-      execute,
-    }, {
-      connectionId: endpoint.connectionId,
-      kind: "interactive",
-      language,
-      description: `connected ${language} interactive execution profile`,
-    });
-    endpoints.set(name, endpoint);
-    httpSessions.set(endpoint.sessionId, endpoint);
-    touch();
-    return endpoint;
-  };
-
-  const handleHttpExecutionRequest = async (req, res) => {
-    let message;
-    try {
-      message = await readJsonRequest(req);
-    } catch (error) {
-      sendJson(res, { error: String(error?.message || error) }, { status: error?.code === "ERR_HOST_LINK_BODY_TOO_LARGE" ? 413 : 400 });
-      return;
-    }
-    if (!message || typeof message !== "object" || Array.isArray(message)) {
-      sendJson(res, { error: "HostLink HTTP execution request must be a JSON object" }, { status: 400 });
-      return;
-    }
-
-    let endpoint = message.sessionId ? httpSessions.get(String(message.sessionId)) : null;
-    if (!endpoint) {
-      if (message.sessionId) {
-        sendJson(res, { error: "HostLink HTTP execution session not found" }, { status: 404 });
-        return;
-      }
-      const name = String(message.profile || "").trim().toLowerCase();
-      const language = String(message.language || "").trim().toLowerCase();
-      if (!PROFILE_RE.test(name) || !LANGUAGE_RE.test(language)) {
-        sendJson(res, { error: "HostLink HTTP execution requires valid profile and language" }, { status: 400 });
-        return;
-      }
-      endpoint = createHttpExecutionEndpoint({ name, language });
-      sendJson(res, { sessionId: endpoint.sessionId, registered: true });
-      return;
-    }
-
-    if (message.close === true) {
-      removeEndpoint(endpoint);
-      sendJson(res, { sessionId: endpoint.sessionId, closed: true });
-      return;
-    }
-    if (message.result && typeof message.result === "object") endpoint.resolveResult(message.result);
-    endpoint.holdPoll(res);
-  };
+      endpoints.set(name, endpoint);
+      httpSessions.set(endpoint.sessionId, endpoint);
+      endpoint.touch();
+      return endpoint;
+    },
+    remove: removeEndpoint,
+  });
 
   const acceptLegacyProxy = (endpoint, proxy, rest = Buffer.alloc(0)) => {
     endpoint.busy = true;
