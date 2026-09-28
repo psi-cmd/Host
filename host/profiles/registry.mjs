@@ -11,7 +11,8 @@ import { localProfileDriver, localProfileInfo } from "./local.mjs";
 //     files(context) -> fileOps | null, inject?(options) }
 // `info` is the public host.profiles.list()/get() row. `capabilities` is what
 // the kernel may use, which can exceed the public list (windows-pwsh-admin
-// lists only "console" but has always accepted file access).
+// lists only "console"; its internal "workspace" just sets the console's
+// starting directory).
 // Resolution keeps its historical precedence: flow-local, HostLink, built-in.
 // Registration rejects colliding names, so the order only matters for a
 // built-in that was unavailable when a same-named profile was registered.

@@ -172,7 +172,9 @@ export function localProfileDriver(on) {
       const item = listHostEnvironments().find((row) => row.on === on);
       return item ? localProfileInfo(item) : null;
     },
-    capabilities: new Set(admin ? ["console", "files", "workspace"] : LOCAL_PUBLIC_CAPABILITIES),
+    // "workspace" only lets the admin console start in the flow's workspace;
+    // Host file APIs are not offered because they would run unelevated.
+    capabilities: new Set(admin ? ["console", "workspace"] : LOCAL_PUBLIC_CAPABILITIES),
     rawBangOnly: admin,
     rawBangHint: admin ? ADMIN_PWSH_BANG_HINT : null,
     consoleScope: admin ? "flow" : "call",

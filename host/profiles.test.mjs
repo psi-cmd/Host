@@ -205,3 +205,25 @@ test("a connected execute console follows a replaced connection and reports it o
   const third = await runHostEdit(`return (await host.ns.c.run("c")).error;`, { id: first.id }).catch((e) => e);
   assert.match(third.message, /connected profile "tp-conn-swap" is currently offline\./);
 });
+
+test("windows-pwsh-admin offers no Host file access, so nothing is written unelevated", async () => {
+  const target = path.join(dir, "admin-probe.txt").replace(/\\/g, "/");
+  fs.writeFileSync(path.join(dir, "admin-read.txt"), "x");
+  const readable = path.join(dir, "admin-read.txt").replace(/\\/g, "/");
+  const calls = {
+    read: `await host.read({ on: "windows-pwsh-admin" }, ${JSON.stringify(readable)})`,
+    readBytes: `await host.readBytes({ on: "windows-pwsh-admin" }, ${JSON.stringify(readable)})`,
+    write: `await host.write({ on: "windows-pwsh-admin" }, ${JSON.stringify(target)}, "x")`,
+    writeBytes: `await host.writeBytes({ on: "windows-pwsh-admin" }, ${JSON.stringify(target)}, Uint8Array.of(1))`,
+    patch: `await host.patch({ on: "windows-pwsh-admin" }, "*** Begin Patch\\n*** Add File: ${target}\\n+x\\n*** End Patch")`,
+    workspace: `host.workspace.set({ on: "windows-pwsh-admin", cwd: ${JSON.stringify(dir.replace(/\\/g, "/"))} })`,
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    const failed = await runHostEdit(`return ${call};`).catch((error) => error);
+    assert.ok(failed instanceof Error, `${name} should fail`);
+    assert.match(failed.message, /profile "windows-pwsh-admin" does not provide files/, name);
+  }
+  const bang = await runHostEdit(`! windows-pwsh-admin write ${target}\nx\n! <EOF>\nreturn true;`).catch((error) => error);
+  assert.match(bang.message, /profile "windows-pwsh-admin" does not provide files/);
+  assert.equal(fs.existsSync(target), false);
+});

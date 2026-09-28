@@ -16,11 +16,11 @@ test("local listing rows add dynamic:false and the public capabilities", () => {
   assert.deepEqual(localProfileInfo({ on: "windows-pwsh-admin", via: "native", shell: "pwsh" }).capabilities, ["console"]);
 });
 
-test("the admin driver is console-only, raw-bang-only and flow-scoped but keeps file access", () => {
+test("the admin driver is console-only, raw-bang-only and flow-scoped", () => {
   const admin = localProfileDriver("windows-pwsh-admin");
   assert.equal(admin.rawBangOnly, true);
   assert.equal(admin.consoleScope, "flow");
-  assert.deepEqual([...admin.capabilities].sort(), ["console", "files", "workspace"]);
+  assert.deepEqual([...admin.capabilities].sort(), ["console", "workspace"]);
   const shell = localProfileDriver("windows-bash");
   assert.equal(shell.rawBangOnly, false);
   assert.equal(shell.consoleScope, "call");
