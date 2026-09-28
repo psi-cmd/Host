@@ -156,6 +156,32 @@ function readJsonRequest(req, maxBytes = 1024 * 1024) {
   });
 }
 
+function rejectAllPending(pending, error) {
+  for (const item of pending.values()) {
+    clearTimeout(item.timer);
+    item.reject(error);
+  }
+  pending.clear();
+}
+
+// Resolve the pending execute request answered by a remote `result` message.
+function settlePendingResult(pending, message) {
+  if (message?.type !== "result" || message.id == null) return false;
+  const key = String(message.id);
+  const item = pending.get(key);
+  if (!item) return false;
+  pending.delete(key);
+  clearTimeout(item.timer);
+  item.resolve({
+    status: Number(message.status ?? (message.error ? 1 : 0)),
+    stdout: String(message.stdout ?? ""),
+    stderr: String(message.stderr ?? ""),
+    ...(Object.prototype.hasOwnProperty.call(message, "value") ? { value: message.value } : {}),
+    ...(message.error ? { error: message.error } : {}),
+  });
+  return true;
+}
+
 async function loadNativeHelpers(nativeDir) {
   const baseUrl = nativeDir instanceof URL
     ? new URL(nativeDir.href.endsWith("/") ? nativeDir.href : `${nativeDir.href}/`)
@@ -200,6 +226,23 @@ export async function startHostLinkServer({
     if (endpoint.proxy && !endpoint.proxy.destroyed) endpoint.proxy.destroy();
     endpoint.closeTransport?.();
     if (endpoint.socket && !endpoint.socket.destroyed) endpoint.socket.destroy();
+  };
+
+  // Feed a connected socket into its message decoder and retire the endpoint on
+  // decode failure or socket end/close/error.
+  const wireSocketEndpoint = (endpoint, socket, decoder, rest) => {
+    socket.on("data", (chunk) => {
+      try { decoder.push(chunk); }
+      catch { removeEndpoint(endpoint); }
+    });
+    socket.resume();
+    if (rest?.length) {
+      try { decoder.push(rest); }
+      catch { removeEndpoint(endpoint); return; }
+    }
+    socket.once("end", () => removeEndpoint(endpoint));
+    socket.once("close", () => removeEndpoint(endpoint));
+    socket.once("error", () => removeEndpoint(endpoint));
   };
 
   const replaceEndpoint = (name, { shellFeatures = null } = {}) => {
@@ -325,11 +368,7 @@ export async function startHostLinkServer({
         });
       },
       rejectPending(error) {
-        for (const request of fileRequests.values()) {
-          clearTimeout(request.timer);
-          request.reject(error);
-        }
-        fileRequests.clear();
+        rejectAllPending(fileRequests, error);
       },
     };
 
@@ -416,18 +455,7 @@ export async function startHostLinkServer({
       description: `connected HostLink ${shell} multiplexed profile`,
     });
     endpoints.set(name, endpoint);
-    socket.on("data", (chunk) => {
-      try { decoder.push(chunk); }
-      catch { removeEndpoint(endpoint); }
-    });
-    socket.resume();
-    if (rest?.length) {
-      try { decoder.push(rest); }
-      catch { removeEndpoint(endpoint); return; }
-    }
-    socket.once("end", () => removeEndpoint(endpoint));
-    socket.once("close", () => removeEndpoint(endpoint));
-    socket.once("error", () => removeEndpoint(endpoint));
+    wireSocketEndpoint(endpoint, socket, decoder, rest);
   };
 
   const acceptExecutionRemote = ({ name, language }, socket, rest) => {
@@ -444,28 +472,12 @@ export async function startHostLinkServer({
       busy: false,
       nextRequestId: 1,
       rejectPending(error) {
-        for (const item of pending.values()) {
-          clearTimeout(item.timer);
-          item.reject(error);
-        }
-        pending.clear();
+        rejectAllPending(pending, error);
       },
     };
 
     const decoder = createHostLinkMessageDecoder((message) => {
-      if (message?.type !== "result" || message.id == null) return;
-      const key = String(message.id);
-      const item = pending.get(key);
-      if (!item) return;
-      pending.delete(key);
-      clearTimeout(item.timer);
-      item.resolve({
-        status: Number(message.status ?? (message.error ? 1 : 0)),
-        stdout: String(message.stdout ?? ""),
-        stderr: String(message.stderr ?? ""),
-        ...(Object.prototype.hasOwnProperty.call(message, "value") ? { value: message.value } : {}),
-        ...(message.error ? { error: message.error } : {}),
-      });
+      settlePendingResult(pending, message);
     });
 
     const execute = (source, { timeoutMs = 60_000 } = {}) => {
@@ -500,18 +512,7 @@ export async function startHostLinkServer({
     });
     endpoints.set(name, endpoint);
 
-    socket.on("data", (chunk) => {
-      try { decoder.push(chunk); }
-      catch { removeEndpoint(endpoint); }
-    });
-    socket.resume();
-    if (rest?.length) {
-      try { decoder.push(rest); }
-      catch { removeEndpoint(endpoint); return; }
-    }
-    socket.once("end", () => removeEndpoint(endpoint));
-    socket.once("close", () => removeEndpoint(endpoint));
-    socket.once("error", () => removeEndpoint(endpoint));
+    wireSocketEndpoint(endpoint, socket, decoder, rest);
   };
 
   const createHttpExecutionEndpoint = ({ name, language }) => {
@@ -532,11 +533,7 @@ export async function startHostLinkServer({
       waitingPolls: new Set(),
       livenessTimer: null,
       rejectPending(error) {
-        for (const item of pending.values()) {
-          clearTimeout(item.timer);
-          item.reject(error);
-        }
-        pending.clear();
+        rejectAllPending(pending, error);
       },
       closeTransport() {
         clearTimeout(endpoint.livenessTimer);
@@ -564,22 +561,7 @@ export async function startHostLinkServer({
       }
     };
 
-    endpoint.resolveResult = (message) => {
-      if (message?.type !== "result" || message.id == null) return false;
-      const key = String(message.id);
-      const item = pending.get(key);
-      if (!item) return false;
-      pending.delete(key);
-      clearTimeout(item.timer);
-      item.resolve({
-        status: Number(message.status ?? (message.error ? 1 : 0)),
-        stdout: String(message.stdout ?? ""),
-        stderr: String(message.stderr ?? ""),
-        ...(Object.prototype.hasOwnProperty.call(message, "value") ? { value: message.value } : {}),
-        ...(message.error ? { error: message.error } : {}),
-      });
-      return true;
-    };
+    endpoint.resolveResult = (message) => settlePendingResult(pending, message);
 
     endpoint.holdPoll = (res) => {
       touch();
