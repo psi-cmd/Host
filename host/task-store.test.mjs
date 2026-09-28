@@ -119,3 +119,8 @@ test("task channel hides peer-flow addressing and completion carries the report"
   assert.equal(auditorView.requirement, "implement it");
   assert.equal(auditorView.status, "completed");
 });
+
+test("task operations reject flow ids that Host itself would reject", async () => {
+  await assert.rejects(submitHostTask("bad id", { tag: "x", requirement: "y" }), /task producer flow id must be 1-64 letters/);
+  await assert.rejects(submitHostTask("", { tag: "x", requirement: "y" }), /task producer flow id is required/);
+});

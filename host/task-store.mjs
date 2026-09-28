@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { promises as fsp } from "node:fs";
 import { hostCachePath } from "./cache-paths.mjs";
+import { FLOW_ID_RULE, isValidFlowId } from "./flow-id.mjs";
 
 export const DEFAULT_HOST_TASK_STORE_FILE = hostCachePath("host-task", "tasks.jsonl");
 export const DEFAULT_HOST_TASK_STALE_MS = 30 * 60 * 1000;
@@ -24,6 +25,7 @@ function taskStaleMs() {
 function normalizeFlowId(value, label = "flow id") {
   const text = String(value ?? "").trim();
   if (!text) throw new TypeError(`${label} is required.`);
+  if (!isValidFlowId(text)) throw new TypeError(`${label} must be ${FLOW_ID_RULE}; got ${JSON.stringify(text)}.`);
   return text;
 }
 

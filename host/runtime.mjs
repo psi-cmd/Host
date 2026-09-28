@@ -39,6 +39,7 @@ import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { decodeObservedAudio, decodeObservedImage, freezeJsonValue, mcpContentFromHostEdit } from "./observe.mjs";
 import { storeHostMedia } from "./media-store.mjs";
 import { encodePowerShellCommand, psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
+import { FLOW_ID_RULE, isValidFlowId } from "./flow-id.mjs";
 import { BangSyntaxError, transformBangCells } from "./bang.mjs";
 import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi } from "./apply-trace.mjs";
 import { createHostLinkFileOps } from "./link-files.mjs";
@@ -74,7 +75,6 @@ export const MAX_PEER_MESSAGE_CHARS = 100_000;
 export const DEFAULT_INBOX_WAIT_TIMEOUT_MS = 600_000;
 export const MAX_INBOX_WAIT_TIMEOUT_MS = 0x7fffffff;
 
-const FLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PROFILE_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const sessions = new Map();
 const namespaces = new Map();
@@ -134,9 +134,9 @@ export function normalizeFlowId(id) {
   if (id == null) return "";
   const text = String(id).trim();
   if (!text) return "";
-  if (!FLOW_ID_RE.test(text)) {
+  if (!isValidFlowId(text)) {
     throw new HostEditError(
-      `host id must be 1-64 letters, digits, dot, underscore, or hyphen; got ${JSON.stringify(text)}`,
+      `host id must be ${FLOW_ID_RULE}; got ${JSON.stringify(text)}`,
     );
   }
   return text;
