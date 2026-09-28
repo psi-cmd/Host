@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { hostApplyLogFile } from "./apply-log.mjs";
+import { writeFileAtomicSync } from "./atomic-file.mjs";
 import { hostCachePath } from "./cache-paths.mjs";
+import { openLog } from "./store.mjs";
 
 export const DEFAULT_HOST_MAIL_STORE_FILE = hostCachePath("host-mail", "history.jsonl");
 export const DEFAULT_HOST_MAIL_HISTORY_LIMIT = 10;
@@ -14,22 +16,16 @@ export function hostMailStoreFile() {
   return DEFAULT_HOST_MAIL_STORE_FILE;
 }
 
-function readJsonl(file) {
-  if (!fs.existsSync(file)) return [];
-  const text = fs.readFileSync(file, "utf8");
-  if (!text.trim()) return [];
-  const rows = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try { rows.push(JSON.parse(line)); }
-    catch {}
-  }
-  return rows;
+function mailLog() {
+  return openLog(hostMailStoreFile());
 }
 
+// Mail delivered before the mail store existed is recovered from the apply
+// history, including every rotated archive, oldest first.
 function backfillRows() {
   const rows = [];
-  for (const entry of readJsonl(hostApplyLogFile())) {
+  const entries = openLog(hostApplyLogFile()).readSync({ lineFilter: (line) => line.includes('"mail"') });
+  for (const entry of entries) {
     if (entry?.event !== "host_apply" || !entry?.id || !Array.isArray(entry.mail)) continue;
     for (const item of entry.mail) {
       const from = String(item?.from || "").trim();
@@ -49,23 +45,19 @@ function backfillRows() {
 export function ensureHostMailStore() {
   const file = hostMailStoreFile();
   if (fs.existsSync(file)) return file;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
   const rows = backfillRows();
   const body = rows.length ? `${rows.map((row) => JSON.stringify(row)).join("\n")}\n` : "";
-  const tmp = `${file}.migrate.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmp, body, "utf8");
   try {
-    fs.renameSync(tmp, file);
+    writeFileAtomicSync(file, body);
   } catch (error) {
-    fs.rmSync(tmp, { force: true });
     if (!fs.existsSync(file)) throw error;
   }
   return file;
 }
 
 export function appendHostMail({ from, to, text }) {
-  const file = ensureHostMailStore();
-  fs.appendFileSync(file, `${JSON.stringify({ to: String(to), from: String(from), text: String(text) })}\n`, "utf8");
+  ensureHostMailStore();
+  mailLog().appendSync({ to: String(to), from: String(from), text: String(text) });
 }
 
 function normalizeHistoryOptions(options = {}) {
@@ -94,7 +86,8 @@ export function readHostMailHistory(flowId, options = {}) {
   const id = String(flowId || "").trim();
   const { offset, limit, from } = normalizeHistoryOptions(options);
   if (!id || limit === 0) return [];
-  const rows = readJsonl(ensureHostMailStore()).filter((row) =>
+  ensureHostMailStore();
+  const rows = mailLog().readSync().filter((row) =>
     String(row?.to || "") === id && (!from || from.has(String(row?.from || "")))
   );
   const start = offset < 0 ? Math.max(0, rows.length + offset) : Math.min(rows.length, offset);

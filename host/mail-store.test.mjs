@@ -46,6 +46,24 @@ test("mail store backfills old apply mail and marks only actually truncated prev
   ]);
 });
 
+test("mail store backfill reads rotated apply-history archives oldest first", () => {
+  const applyMail = (id, from, text) => JSON.stringify({
+    event: "host_apply",
+    id,
+    mail: [{ from, text: { chars: text.length, truncated: false, text } }],
+  });
+  const archive = (stamp) => path.join(dir, `apply-${stamp}.jsonl`);
+  fs.writeFileSync(archive("20260901T000000000Z"), `${applyMail("htarget", "hold", "oldest")}\n`, "utf8");
+  fs.writeFileSync(archive("20260915T000000000Z"), `${applyMail("htarget", "hmid", "middle")}\n`, "utf8");
+  fs.writeFileSync(process.env.HOST_APPLY_LOG_FILE, `${applyMail("htarget", "hnew", "newest")}\n`, "utf8");
+
+  assert.deepEqual(readHostMailHistory("htarget", { offset: 0, limit: 10 }), [
+    { from: "hold", text: "oldest" },
+    { from: "hmid", text: "middle" },
+    { from: "hnew", text: "newest" },
+  ]);
+});
+
 test("new mail is stored exactly and does not acquire migration-only metadata", () => {
   appendHostMail({ from: "hsender", to: "htarget", text: "x".repeat(9001) });
   const result = readHostMailHistory("htarget", { offset: -1, limit: 1 });
