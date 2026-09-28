@@ -57,8 +57,6 @@ import {
   createApplyTrace,
   createTracedHostApi,
 } from "./apply-trace.mjs";
-import { createHostLinkFileOps } from "./link-files.mjs";
-import { cachedProfileHelperExists, injectCachedProfileHelper, profileHelperRepairError } from "./profile-helper-inject.mjs";
 import { seekText } from "./seek.mjs";
 import { appendHostMail, readHostMailHistory } from "./mail-store.mjs";
 import { readLastHostApplyAt } from "./apply-log.mjs";
@@ -84,7 +82,14 @@ import {
 } from "./profiles/session.mjs";
 import { localProfileDriver, localProfileInfo } from "./profiles/local.mjs";
 import { PROFILE_HELPERS } from "./profiles/ssh.mjs";
-import { adapterProfileDriver, executeDirectProfileRaw, normalizeDynamicProfile } from "./profiles/adapter.mjs";
+import { adapterProfileDriver, normalizeDynamicProfile } from "./profiles/adapter.mjs";
+import {
+  attachConnectedProfile as attachHostLinkProfile,
+  detachConnectedProfile,
+  hostLinkProfileDriver,
+  hostLinkProfileNames,
+  listConnectedProfiles,
+} from "./profiles/hostlink.mjs";
 
 export const HOST_DISTRO = process.platform === "win32" ? "Windows" : process.env.WSL_DISTRO_NAME || "WSL";
 export const HOST_PROFILE = process.platform === "win32" ? "windows-bash" : wslEnvironmentOn(HOST_DISTRO);
@@ -98,8 +103,6 @@ export const MAX_INBOX_WAIT_TIMEOUT_MS = 0x7fffffff;
 
 const sessions = new Map();
 const namespaces = new Map();
-const connectedProfiles = new Map();
-const connectedProfileHelperInjections = new Map();
 const pendingMessages = new Map();
 const inboxWaiters = new Map();
 const inboxOnMailAfterApplyCallbacks = new Map();
@@ -401,8 +404,7 @@ function profileOnOf(opts) {
 function registeredProfileDriver(on, flowProfiles = null) {
   const flowLocal = flowProfiles?.get?.(on);
   if (flowLocal) return adapterProfileDriver(flowLocal);
-  const connected = connectedProfiles.get(on);
-  return connected ? connectedProfileDriver(connected) : null;
+  return hostLinkProfileDriver(on);
 }
 
 function lookupProfileDriver(on, flowProfiles = null) {
@@ -423,117 +425,27 @@ function bindProfile(opts = {}, flowProfiles = null) {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!/is not an environment|unknown environment/.test(message)) throw new HostEditError(message);
-    const live = [...new Set([...(flowProfiles?.keys?.() ?? []), ...connectedProfiles.keys()])].sort();
+    const live = [...new Set([...(flowProfiles?.keys?.() ?? []), ...hostLinkProfileNames()])].sort();
     throw new HostEditError(
       `${message}. Connected HostLink and flow-local profiles right now: ${live.length ? live.join(", ") : "none"}; a HostLink machine appears only while its client is connected (check host.profiles.list()).`,
     );
   }
 }
 
+// HostLink names must not collide with any flow's registered profile.
+export function attachConnectedProfile(name, adapter, metadata = {}) {
+  return attachHostLinkProfile(name, adapter, metadata, {
+    isFlowProfile: (on) => [...namespaces.values()].some((slot) => slot.profiles?.has(on)),
+  });
+}
+
+export { detachConnectedProfile, listConnectedProfiles };
+
 export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
   return bindProfile(opts, dynamicProfiles).target;
 }
 
 const HOST_PROFILES_DOC_PATH = new URL("../skills/host-profiles.md", import.meta.url);
-
-export function attachConnectedProfile(name, adapter, metadata = {}) {
-  const profile = normalizeDynamicProfile(name, adapter);
-  if (listHostEnvironments().some((item) => item.on === profile.on)) {
-    throw new Error(`profile ${JSON.stringify(profile.on)} is built in and cannot be replaced by HostLink`);
-  }
-  for (const slot of namespaces.values()) {
-    if (slot.profiles?.has(profile.on)) {
-      throw new Error(`profile ${JSON.stringify(profile.on)} is already registered by a Host flow`);
-    }
-  }
-  const fileOps = metadata.fileOps && typeof metadata.fileOps === "object" ? metadata.fileOps : null;
-  const providesFiles = Boolean(fileOps) || metadata.files === true || (metadata.files == null && String(metadata.shell || "").trim() !== "");
-  const connected = Object.freeze({
-    ...profile,
-    capabilities: Object.freeze([
-      ...profile.capabilities,
-      ...(fileOps ? ["read", "readBytes", "write", "writeBytes", "patch"] : providesFiles ? ["write", "patch"] : []),
-    ]),
-    connected: true,
-    connectionId: String(metadata.connectionId || ""),
-    shell: String(metadata.shell || ""),
-    language: String(metadata.language || ""),
-    kind: String(metadata.kind || "execution"),
-    fileOps,
-    description: metadata.description == null ? profile.description : String(metadata.description),
-  });
-  connectedProfiles.set(profile.on, connected);
-  return {
-    on: connected.on,
-    connected: true,
-    description: connected.description,
-    capabilities: [...connected.capabilities],
-    shell: connected.shell,
-    language: connected.language,
-    kind: connected.kind,
-  };
-}
-
-export function detachConnectedProfile(name, connectionId = "") {
-  const on = String(name ?? "").trim().toLowerCase();
-  const current = connectedProfiles.get(on);
-  if (!current) return { on, removed: false };
-  const expected = String(connectionId || "");
-  if (expected && current.connectionId !== expected) return { on, removed: false };
-  connectedProfiles.delete(on);
-  connectedProfileHelperInjections.delete(connectedHelperInjectionKey(current));
-  return { on, removed: true };
-}
-
-export function listConnectedProfiles() {
-  return [...connectedProfiles.values()].map(connectedProfileInfo);
-}
-
-function connectedProfileInfo(profile) {
-  return {
-    on: profile.on,
-    dynamic: false,
-    connected: true,
-    description: profile.description,
-    capabilities: [...profile.capabilities],
-    shell: profile.shell,
-    language: profile.language,
-    kind: profile.kind,
-  };
-}
-
-// An open console on a HostLink profile always talks to the connection that
-// currently owns the name, so a reconnect does not strand it.
-function currentConnectedTarget(target) {
-  const current = connectedProfiles.get(target.on);
-  if (!current) throw new Error(`connected profile ${JSON.stringify(target.on)} is currently offline.`);
-  if (!current.adapter?.execute) {
-    throw new Error(`connected profile ${JSON.stringify(target.on)} no longer exposes interactive execution.`);
-  }
-  return { ...current, cwd: target.cwd || "" };
-}
-
-// A HostLink machine: an adapter whose files may be served over its own shell.
-function connectedProfileDriver(profile) {
-  const base = adapterProfileDriver(profile, { resolveCurrent: currentConnectedTarget, prepareExecute: ensureConnectedProfileHelper });
-  return Object.freeze({
-    ...base,
-    info: connectedProfileInfo(profile),
-    files({ execute } = {}) {
-      if (!base.capabilities.has("write") || !base.capabilities.has("patch")) return null;
-      return createHostLinkFileOps({ shell: profile.shell, fileOps: profile.fileOps, execute });
-    },
-    ...(base.inject
-      ? {
-          async inject(options) {
-            const injected = await base.inject(options);
-            connectedProfileHelperInjections.set(connectedHelperInjectionKey(profile), Promise.resolve(injected));
-            return injected;
-          },
-        }
-      : {}),
-  });
-}
 
 function publicJsError(value) {
   if (value == null) return null;
@@ -582,28 +494,6 @@ function publicRunResult(result, env = {}, diagnostics = {}) {
   };
 }
 
-
-function connectedHelperInjectionKey(profile) {
-  return `${profile.on}::${profile.connectionId || "connected"}`;
-}
-
-async function ensureConnectedProfileHelper(profile) {
-  if (!profile?.connected || profile.kind !== "interactive" || typeof profile.adapter?.execute !== "function") return null;
-  if (!cachedProfileHelperExists(profile.on)) return null;
-  const key = connectedHelperInjectionKey(profile);
-  const existing = connectedProfileHelperInjections.get(key);
-  if (existing) return existing;
-  const pending = injectCachedProfileHelper(
-    profile.on,
-    {},
-    (source) => executeDirectProfileRaw(profile, source, {}, `profile-helper:${profile.on}`),
-  ).catch((cause) => {
-    connectedProfileHelperInjections.delete(key);
-    throw profileHelperRepairError(profile.on, {}, cause);
-  });
-  connectedProfileHelperInjections.set(key, pending);
-  return pending;
-}
 
 function sessionHandle(session) {
   const handle = {
@@ -706,7 +596,7 @@ function resolveFlowDriver(flowId, opts = {}) {
 function listFlowProfiles(flowId) {
   return [
     ...listHostEnvironments().map(localProfileInfo),
-    ...[...connectedProfiles.values()].map((profile) => connectedProfileDriver(profile).info),
+    ...listConnectedProfiles(),
     ...[...profileRegistryFor(flowId).values()].map((profile) => adapterProfileDriver(profile).info),
   ];
 }
