@@ -780,7 +780,12 @@ export async function startHostLinkServer({
       sendText(res, renderHostLinkCmdScript({ powershellUrl: publicRequestUrl(req, `${HOST_LINK_PUBLIC_PREFIX}/connect.ps1`, boundPort) }), { filename: "connect.cmd" });
       return;
     }
-    if (pathname === HOST_LINK_EXEC_BOOTSTRAP_PATH) {
+    const renderExecBootstrap = {
+      [HOST_LINK_EXEC_BOOTSTRAP_PATH]: renderHostLinkJavaScriptExecBootstrap,
+      [HOST_LINK_PYTHON_EXEC_BOOTSTRAP_PATH]: renderHostLinkPythonExecBootstrap,
+      [HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH]: renderHostLinkWolframExecBootstrap,
+    }[pathname];
+    if (renderExecBootstrap) {
       let requestUrl;
       try {
         requestUrl = new URL(req.url || "/", "http://localhost");
@@ -793,48 +798,11 @@ export async function startHostLinkServer({
         sendText(res, "Missing or invalid ?profile=<lowercase-profile-name>\n", { status: 400 });
         return;
       }
-      sendText(res, renderHostLinkJavaScriptExecBootstrap({
-        url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort).replace(/^http:/, "ws:").replace(/^https:/, "wss:"),
-        profile,
-      }), { headers: { "cache-control": "no-store" } });
-      return;
-    }
-    if (pathname === HOST_LINK_PYTHON_EXEC_BOOTSTRAP_PATH) {
-      let requestUrl;
-      try {
-        requestUrl = new URL(req.url || "/", "http://localhost");
-      } catch {
-        sendText(res, "Bad Request\n", { status: 400 });
-        return;
-      }
-      const profile = String(requestUrl.searchParams.get("profile") || "").trim().toLowerCase();
-      if (!PROFILE_RE.test(profile)) {
-        sendText(res, "Missing or invalid ?profile=<lowercase-profile-name>\n", { status: 400 });
-        return;
-      }
-      sendText(res, renderHostLinkPythonExecBootstrap({
-        url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort).replace(/^http:/, "ws:").replace(/^https:/, "wss:"),
-        profile,
-      }), { headers: { "cache-control": "no-store" } });
-      return;
-    }
-    if (pathname === HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH) {
-      let requestUrl;
-      try {
-        requestUrl = new URL(req.url || "/", "http://localhost");
-      } catch {
-        sendText(res, "Bad Request\n", { status: 400 });
-        return;
-      }
-      const profile = String(requestUrl.searchParams.get("profile") || "").trim().toLowerCase();
-      if (!PROFILE_RE.test(profile)) {
-        sendText(res, "Missing or invalid ?profile=<lowercase-profile-name>\n", { status: 400 });
-        return;
-      }
-      sendText(res, renderHostLinkWolframExecBootstrap({
-        url: publicRequestUrl(req, HOST_LINK_HTTP_EXEC_PATH, boundPort),
-        profile,
-      }), { headers: { "cache-control": "no-store" } });
+      // Wolfram posts over plain HTTP; the JavaScript and Python bootstraps open a WebSocket.
+      const url = pathname === HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH
+        ? publicRequestUrl(req, HOST_LINK_HTTP_EXEC_PATH, boundPort)
+        : publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort).replace(/^http:/, "ws:").replace(/^https:/, "wss:");
+      sendText(res, renderExecBootstrap({ url, profile }), { headers: { "cache-control": "no-store" } });
       return;
     }
     if (pathname === HOST_LINK_CONNECT_PATH) {
