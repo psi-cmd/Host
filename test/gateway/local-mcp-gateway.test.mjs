@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
+import net from "node:net";
 import test from "node:test";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -642,6 +643,10 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
   const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-timeout-ensure-"));
   const startFile = path.join(dir, "starts.txt");
+  const reserved = net.createServer();
+  await new Promise((resolve) => reserved.listen(0, "127.0.0.1", resolve));
+  const port = reserved.address().port;
+  await new Promise((resolve) => reserved.close(resolve));
   const source = {
     id: "timeout-stdio",
     title: "TimeoutStdio",
@@ -655,7 +660,7 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
       type: "stdio",
       command: process.execPath,
       args: [fixture],
-      env: { FAKE_STDIO_START_FILE: startFile },
+      env: { FAKE_STDIO_START_FILE: startFile, FAKE_STDIO_BIND_PORT: String(port) },
       cwd: "",
     },
     upstreamAuth: { type: "none" },
@@ -691,6 +696,24 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
       assert.match(attempt.reason.message, /lost its in-process state/);
     }
 
+    // A concurrent caller must wait while the old process still owns the port.
+    const oldPid = Number(fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/)[0]);
+    const nextCall = callGatewayTool(source.scope, "echo_stdio", { text: "after-timeout" })
+      .then((value) => ({ value }), (error) => ({ error }));
+    const exitDeadline = Date.now() + 8_000;
+    const oldProcessAlive = () => {
+      try { process.kill(oldPid, 0); return true; }
+      catch { return false; }
+    };
+    while (oldProcessAlive() && Date.now() < exitDeadline) {
+      assert.equal(fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/).length, 1);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(oldProcessAlive(), false, "the old stdio child did not exit");
+    const nextResult = await nextCall;
+    assert.ifError(nextResult.error);
+    assert.match(JSON.stringify(nextResult.value), /stdio:after-timeout/);
+
     const deadline = Date.now() + 5_000;
     while (
       Date.now() < deadline &&
@@ -702,10 +725,67 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
 
     const tools = await listGatewayToolsForScope(source.scope, { forceRefresh: true });
     assert.deepEqual(tools.map((tool) => tool.name), ["echo_stdio"]);
-    const result = await callGatewayTool(source.scope, "echo_stdio", { text: "after-timeout" });
-    assert.match(JSON.stringify(result), /stdio:after-timeout/);
   } finally {
     Client.prototype.listTools = originalListTools;
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ensured stdio upstream retries after a temporarily occupied port", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-retry-ensure-"));
+  const startFile = path.join(dir, "starts.txt");
+  const occupied = net.createServer();
+  await new Promise((resolve) => occupied.listen(0, "127.0.0.1", resolve));
+  const source = {
+    id: "retry-stdio",
+    title: "RetryStdio",
+    scope: "local.retry-stdio",
+    ensure: { restart: true },
+    README_FIRST: "",
+    upstream: {
+      type: "stdio",
+      command: process.execPath,
+      args: [fixture],
+      env: { FAKE_STDIO_START_FILE: startFile, FAKE_STDIO_BIND_PORT: String(occupied.address().port) },
+      cwd: "",
+    },
+    upstreamAuth: { type: "none" },
+    export: { allowTools: ["echo_stdio"], serverInstructions: "retry stdio", toolOverrides: {} },
+  };
+  registerMountScopes([source.scope]);
+  setLocalMcpSources([source]);
+  try {
+    const deadline = Date.now() + 8_000;
+    while (!fs.existsSync(startFile) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(fs.existsSync(startFile), true, "first startup did not run");
+    const firstPid = Number(fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/)[0]);
+    const firstProcessAlive = () => {
+      try { process.kill(firstPid, 0); return true; }
+      catch { return false; }
+    };
+    while (firstProcessAlive() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(firstProcessAlive(), false, "first startup did not fail on the occupied port");
+    await new Promise((resolve) => occupied.close(resolve));
+
+    let starts = 1;
+    const retryDeadline = Date.now() + 10_000;
+    while (starts < 2 && Date.now() < retryDeadline) {
+      starts = fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/).length;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(starts, 2, "Host did not retry after the port became available");
+    const result = await callGatewayTool(source.scope, "echo_stdio", { text: "recovered" });
+    assert.match(JSON.stringify(result), /stdio:recovered/);
+  } finally {
+    if (occupied.listening) await new Promise((resolve) => occupied.close(resolve));
     await closeAllGatewaySessions();
     setLocalMcpSources([]);
     registerMountScopes([]);

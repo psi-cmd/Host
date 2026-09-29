@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import express from "express";
 import http from "node:http";
 import net from "node:net";
@@ -110,4 +111,39 @@ test("generic HTTP forward replays a JSON body already consumed by Express", asy
   const value = await response.json();
   assert.equal(value.method, "POST");
   assert.deepEqual(JSON.parse(value.body), { profile: "wolfram", language: "wolfram" });
+});
+
+test("Upgrade client reset during upstream handshake does not crash the gateway", async () => {
+  const source = [
+    'import http from "node:http";',
+    'import net from "node:net";',
+    `import { createHttpForwarder } from ${JSON.stringify(new URL("./http-forward.mjs", import.meta.url).href)};`,
+    'const upstream = http.createServer();',
+    'upstream.on("upgrade", (_req, socket) => setTimeout(() => { if (!socket.destroyed) socket.write("HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: test\\r\\n\\r\\n"); }, 150));',
+    'await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));',
+    'const forwarder = createHttpForwarder([{ path: "/bridge", upstream: `http://127.0.0.1:${upstream.address().port}` }]);',
+    'const outer = http.createServer();',
+    'forwarder.attach(outer);',
+    'await new Promise((resolve) => outer.listen(0, "127.0.0.1", resolve));',
+    'const client = net.createConnection({ host: "127.0.0.1", port: outer.address().port }, () => {',
+    '  client.write("GET /bridge/connect HTTP/1.1\\r\\nHost: local\\r\\nConnection: Upgrade\\r\\nUpgrade: test\\r\\n\\r\\n");',
+    '  setTimeout(() => client.resetAndDestroy(), 20);',
+    '});',
+    'client.on("error", () => {});',
+    'setTimeout(() => { forwarder.close(); outer.close(); upstream.close(); console.log("survived"); }, 350);',
+  ].join("\n");
+  const child = spawn(process.execPath, ["--input-type=module", "-e", source], {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+  child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const exitCode = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  assert.equal(exitCode, 0, stderr);
+  assert.match(stdout, /survived/);
 });

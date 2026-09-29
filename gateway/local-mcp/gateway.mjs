@@ -52,6 +52,9 @@ const GET_FUNCTION_SCHEMA_INPUT = {
 /** @type {Map<string, { source: object, client: Client, transport: StreamableHTTPClientTransport, tools: any[], toolsFetchedAt: number, connectPromise?: Promise<void>, closed: boolean, connected: boolean, intentionalClose: boolean }>} */
 const sessionsByScope = new Map();
 
+/** scope -> shutdown of an evicted stdio child; a replacement must wait for its close event */
+const closingSessionsByScope = new Map();
+
 /** scope -> pending restart timer for stdio mounts configured with ensure.restart */
 const ensureRestartTimers = new Map();
 
@@ -206,6 +209,7 @@ function scheduleEnsuredRestart(source, { delayMs = 1_000 } = {}) {
       console.error(
         `local MCP ensure restart failed for ${current.id} (${scope}): ${describeError(error)}`,
       );
+      scheduleEnsuredRestart(current, { delayMs: 5_000 });
     }
   }, delayMs);
   timer.unref?.();
@@ -223,19 +227,35 @@ async function closeSessionTransport(session) {
   } catch {
     // best-effort
   }
+  if (session.source.upstream?.type === "stdio") await session.processClosed;
+}
+
+function retireSession(session, { restart = false } = {}) {
+  const scope = session.source.scope;
+  session.intentionalClose = true;
+  if (!evictSession(session)) return closingSessionsByScope.get(scope) ?? Promise.resolve();
+  const closing = closeSessionTransport(session);
+  closingSessionsByScope.set(scope, closing);
+  void closing.then(() => {
+    if (closingSessionsByScope.get(scope) === closing) closingSessionsByScope.delete(scope);
+    if (restart) scheduleEnsuredRestart(session.source);
+  });
+  return closing;
 }
 
 async function closeSession(scope) {
   const session = sessionsByScope.get(scope);
-  if (!session) return;
-  session.intentionalClose = true;
-  evictSession(session);
-  await closeSessionTransport(session);
+  if (!session) return closingSessionsByScope.get(scope);
+  await retireSession(session);
 }
 
 export async function closeAllGatewaySessions() {
   for (const scope of [...ensureRestartTimers.keys()]) cancelEnsuredRestart(scope);
-  await Promise.allSettled([...sessionsByScope.keys()].map((scope) => closeSession(scope)));
+  await Promise.allSettled([
+    ...[...sessionsByScope.keys()].map((scope) => closeSession(scope)),
+    ...closingSessionsByScope.values(),
+  ]);
+  for (const scope of [...ensureRestartTimers.keys()]) cancelEnsuredRestart(scope);
 }
 
 function normalizeReloadScopes(scopes) {
@@ -462,6 +482,13 @@ function createUpstreamTransport(source) {
 
 async function ensureSession(source) {
   source = owningSource(source);
+  while (closingSessionsByScope.has(source.scope)) {
+    await withTimeout(
+      closingSessionsByScope.get(source.scope),
+      10_000,
+      `Previous local MCP upstream for ${source.scope} did not exit after shutdown`,
+    );
+  }
   const existing = sessionsByScope.get(source.scope);
   if (existing?.client && !existing.closed) {
     if (existing.connectPromise) await existing.connectPromise;
@@ -470,6 +497,8 @@ async function ensureSession(source) {
 
   const transport = createUpstreamTransport(source);
   const client = new Client({ name: `${APP_NAME}-gateway`, version: APP_VERSION }, { capabilities: {} });
+  let resolveProcessClosed;
+  const processClosed = new Promise((resolve) => { resolveProcessClosed = resolve; });
   const session = {
     source,
     client,
@@ -480,8 +509,10 @@ async function ensureSession(source) {
     closed: false,
     connected: false,
     intentionalClose: false,
+    processClosed,
   };
   client.onclose = () => {
+    resolveProcessClosed();
     const shouldRestart = session.connected && !session.intentionalClose && evictSession(session);
     if (shouldRestart) scheduleEnsuredRestart(session.source);
   };
@@ -756,11 +787,7 @@ async function refreshUpstreamTools(session, { forceRefresh = false } = {}) {
 
 function handleUpstreamFailure(session, error) {
   if (error?.code === ErrorCode.RequestTimeout && session.source.ensure?.restart) {
-    session.intentionalClose = true;
-    if (evictSession(session)) {
-      void closeSessionTransport(session);
-      scheduleEnsuredRestart(session.source);
-    }
+    void retireSession(session, { restart: true });
   }
 
   const hint = session.source.ensure?.disconnectHint?.trim();

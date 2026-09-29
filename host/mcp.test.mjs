@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -34,6 +35,30 @@ function runInlineModule(source) {
     child.on("close", (code) => resolve({ code, stdout, stderr }));
   });
 }
+
+test("Host stdio startup fails when its HostLink port is occupied", async (t) => {
+  const occupied = net.createServer();
+  await new Promise((resolve) => occupied.listen(0, "127.0.0.1", resolve));
+  t.after(() => occupied.close());
+
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./mcp.mjs", import.meta.url))], {
+    env: { ...process.env, HOST_LINK_HTTP_PORT: String(occupied.address().port) },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const exitCode = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("Host stayed alive after HostLink failed to bind"));
+    }, 5_000);
+    child.once("error", (error) => { clearTimeout(timer); reject(error); });
+    child.once("close", (code) => { clearTimeout(timer); resolve(code); });
+  });
+  assert.equal(exitCode, 1);
+  assert.match(stderr, /host-link-startup: Error: listen EADDRINUSE/);
+});
 
 const README_FIXTURE = `# Host fixture
 

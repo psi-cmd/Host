@@ -344,24 +344,27 @@ async function startStdio() {
   const mediaMode = resolveHostMediaMode();
   const server = createJsShellMcpServer({ mediaMode });
   const transport = new StdioServerTransport();
-  await server.connect(transport);
   let attachServer = null;
   let linkServer = null;
+  let startupPhase = "host-attach-startup";
   try {
     attachServer = await startHostAttachServer();
     process.stderr.write(
       `[mcp:js-shell] host attach ready on 127.0.0.1:${attachServer.port} (pid ${attachServer.pid})\n`,
     );
-  } catch (error) {
-    logHostMcpUnhandled("host-attach-startup", error);
-  }
-  try {
+    startupPhase = "host-link-startup";
     linkServer = await startHostLinkServer();
     process.stderr.write(
       `[mcp:js-shell] host link ready on 127.0.0.1:${linkServer.port} (pid ${linkServer.pid})\n`,
     );
+    startupPhase = "stdio-mcp-startup";
+    await server.connect(transport);
   } catch (error) {
-    logHostMcpUnhandled("host-link-startup", error);
+    logHostMcpUnhandled(startupPhase, error);
+    await attachServer?.close().catch(() => {});
+    await linkServer?.close().catch(() => {});
+    await server.close().catch(() => {});
+    throw error;
   }
   let shuttingDown = false;
   const shutdown = async () => {

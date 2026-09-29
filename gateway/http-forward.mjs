@@ -69,7 +69,7 @@ function writeSocketError(socket, status, message) {
 
 export function createHttpForwarder(initialRoutes = []) {
   let routes = [];
-  const upgradedSockets = new Set();
+  const forwardedSockets = new Set();
   let attachedServer = null;
 
   const setRoutes = (nextRoutes = []) => {
@@ -109,26 +109,35 @@ export function createHttpForwarder(initialRoutes = []) {
     const route = matchRoute(routes, req.url);
     if (!route) return;
     const proxyReq = http.request(upstreamOptions(route, req));
+    let activeUpstreamSocket = null;
+    forwardedSockets.add(socket);
+    socket.once("close", () => {
+      forwardedSockets.delete(socket);
+      proxyReq.destroy();
+      activeUpstreamSocket?.destroy();
+    });
+    socket.on("error", () => {
+      proxyReq.destroy();
+      activeUpstreamSocket?.destroy();
+    });
     proxyReq.once("upgrade", (proxyRes, upstreamSocket, upstreamHead) => {
-      upgradedSockets.add(socket);
-      upgradedSockets.add(upstreamSocket);
-      const forget = () => {
-        upgradedSockets.delete(socket);
-        upgradedSockets.delete(upstreamSocket);
-      };
+      activeUpstreamSocket = upstreamSocket;
+      forwardedSockets.add(upstreamSocket);
+      upstreamSocket.once("close", () => {
+        forwardedSockets.delete(upstreamSocket);
+        socket.destroy();
+      });
+      upstreamSocket.on("error", () => socket.destroy());
       writeRawResponseHead(socket, proxyRes);
       if (upstreamHead?.length) socket.write(upstreamHead);
       if (head?.length) upstreamSocket.write(head);
       socket.pipe(upstreamSocket);
       upstreamSocket.pipe(socket);
-      socket.once("close", () => { forget(); upstreamSocket.destroy(); });
-      upstreamSocket.once("close", () => { forget(); socket.destroy(); });
-      socket.once("error", () => upstreamSocket.destroy());
-      upstreamSocket.once("error", () => socket.destroy());
     });
     proxyReq.once("response", (proxyRes) => {
       writeRawResponseHead(socket, proxyRes);
       proxyRes.pipe(socket);
+      proxyRes.once("error", () => socket.destroy());
     });
     proxyReq.once("error", (error) => writeSocketError(socket, "502 Bad Gateway", `HTTP forward failed: ${error.message}`));
     proxyReq.end();
@@ -146,8 +155,8 @@ export function createHttpForwarder(initialRoutes = []) {
     close() {
       if (attachedServer) attachedServer.off("upgrade", onUpgrade);
       attachedServer = null;
-      for (const socket of upgradedSockets) socket.destroy();
-      upgradedSockets.clear();
+      for (const socket of forwardedSockets) socket.destroy();
+      forwardedSockets.clear();
     },
   });
 }

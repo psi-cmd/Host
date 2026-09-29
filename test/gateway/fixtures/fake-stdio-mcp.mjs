@@ -1,11 +1,20 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import net from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
 if (process.env.FAKE_STDIO_START_FILE) {
   fs.appendFileSync(process.env.FAKE_STDIO_START_FILE, `${process.pid}\n`);
+}
+
+if (process.env.FAKE_STDIO_BIND_PORT) {
+  const listener = net.createServer();
+  await new Promise((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen(Number(process.env.FAKE_STDIO_BIND_PORT), "127.0.0.1", resolve);
+  });
 }
 
 const server = new McpServer({ name: "fake-stdio-upstream", version: "0.0.1" });
