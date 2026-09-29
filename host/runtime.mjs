@@ -60,6 +60,7 @@ import {
 import { seekText } from "./seek.mjs";
 import { appendHostMail, readHostMailHistory } from "./mail-store.mjs";
 import { readLastHostApplyAt } from "./apply-log.mjs";
+import { processServices } from "./services.mjs";
 import {
   completeHostTask,
   getHostTask,
@@ -115,6 +116,7 @@ const inboxWaiters = new Map();
 const inboxOnMailAfterApplyCallbacks = new Map();
 const inboxOnMailCallbacks = new Map();
 const inboxOnMailAfterApplyErrors = new Map();
+const hostSelfBindings = processServices.map("host.self-bindings.v1");
 const activeFlowApplies = new Map();
 const reservedFlowIds = new Set();
 let nextPeerMessageSequence = 1;
@@ -361,6 +363,35 @@ function setInboxOnMailListener(flowId, callback) {
   });
   dispatchInboxOnMailIfReady(id);
   return { armed: true, persistent: true, event: "mail", id };
+}
+
+function bindHostSelf(flowId, { provider, activeReceive } = {}) {
+  const kind = String(provider || "").trim();
+  if (!kind) throw new HostEditError("host self binding requires a provider.", flowId);
+  const current = hostSelfBindings.get(flowId);
+  if (current && current.provider !== kind) {
+    throw new HostEditError(`Host flow ${flowId} is already bound to ${current.provider}.`, flowId, {
+      code: "HOST_SELF_ALREADY_BOUND",
+    });
+  }
+  hostSelfBindings.set(flowId, { provider: kind, activeReceive });
+  return { id: flowId, provider: kind, activeReceive: Boolean(activeReceive) };
+}
+
+function createHostSelfApi(flowId) {
+  return Object.freeze({
+    get id() { return flowId; },
+    get provider() { return hostSelfBindings.get(flowId)?.provider || null; },
+    get activeReceive() {
+      const implementation = hostSelfBindings.get(flowId)?.activeReceive;
+      if (!implementation || ["add", "remove", "list"].some((name) => typeof implementation[name] !== "function")) {
+        throw new HostEditError("host.self.activeReceive requires a bound agent with active receive support.", flowId, {
+          code: "HOST_SELF_ACTIVE_RECEIVE_UNAVAILABLE",
+        });
+      }
+      return implementation;
+    },
+  });
 }
 
 function queueHostMessage(fromFlowId, targetId, message) {
@@ -615,6 +646,7 @@ export async function disposeHostApiContext(flowId, applyGate) {
 
 async function clearNamespace(flowId) {
   cancelInboxWaiter(String(flowId), "Host flow closed while waiting for inbox mail");
+  hostSelfBindings.delete(String(flowId));
   const slot = namespaces.get(String(flowId));
   if (!slot) return { id: String(flowId), closed: true };
   const ids = collectRetainedSessionIds(slot.bag);
@@ -956,6 +988,7 @@ export function createHostApi(
     get id() {
       return flowId;
     },
+    self: createHostSelfApi(flowId),
     profile: HOST_PROFILE,
     distro: HOST_DISTRO,
     user: HOST_USER,
@@ -1194,6 +1227,9 @@ export function createHostApi(
     message(targetId, message) {
       return queueHostMessage(flowId, targetId, message);
     },
+    _bindSelf(binding) {
+      return bindHostSelf(flowId, binding);
+    },
     task: createHostTaskApi(flowId),
     _allocateFlowId() {
       if (!applyGate.active) throw new HostEditError("host._allocateFlowId is only valid during this apply", flowId);
@@ -1258,6 +1294,7 @@ export async function closeAllHostSessions(reason = "runtime shutdown") {
   sessions.clear();
   namespaces.clear();
   pendingMessages.clear();
+  hostSelfBindings.clear();
   inboxOnMailAfterApplyCallbacks.clear();
   inboxOnMailCallbacks.clear();
   inboxOnMailAfterApplyErrors.clear();

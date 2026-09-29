@@ -375,6 +375,48 @@ test("Host inbox exposes persistent mail plus canonical once naming with the old
   });
 });
 
+test("host.self exposes the current flow and delegates activeReceive only after a provider binds it", async () => {
+  try {
+    const unbound = await runHostEdit(`
+let unavailable;
+try { host.self.activeReceive; } catch (error) { unavailable = error.code; }
+return { id: host.self.id, provider: host.self.provider, unavailable };
+`);
+    assert.deepEqual(unbound.value, {
+      id: unbound.id,
+      provider: null,
+      unavailable: "HOST_SELF_ACTIVE_RECEIVE_UNAVAILABLE",
+    });
+
+    const bound = await runHostEdit(`
+host._bindSelf({ provider: "test" });
+let unavailable;
+try { host.self.activeReceive; } catch (error) { unavailable = error.code; }
+const senders = new Set();
+host._bindSelf({ provider: "test", activeReceive: {
+  add(id) { senders.add(id); return [...senders]; },
+  remove(id) { senders.delete(id); return [...senders]; },
+  list() { return [...senders]; },
+} });
+return { provider: host.self.provider, unavailable, added: host.self.activeReceive.add("h-peer") };
+`, { id: unbound.id });
+    assert.deepEqual(bound.value, {
+      provider: "test",
+      unavailable: "HOST_SELF_ACTIVE_RECEIVE_UNAVAILABLE",
+      added: ["h-peer"],
+    });
+
+    const later = await runHostEdit(`
+let conflict;
+try { host._bindSelf({ provider: "other" }); } catch (error) { conflict = error.code; }
+return { senders: host.self.activeReceive.list(), conflict };
+`, { id: unbound.id });
+    assert.deepEqual(later.value, { senders: ["h-peer"], conflict: "HOST_SELF_ALREADY_BOUND" });
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("host.inbox.history persists received mail, supports negative offsets, and filters by sender", async () => {
   try {
     const target = await runHostEdit("return host.id;");
