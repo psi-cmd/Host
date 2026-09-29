@@ -8,6 +8,8 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
 import {
+  claudeChannelIdForSession,
+  hasClaudeChannelPairingSent,
   newClaudeChannelId,
   readClaudeChannelRegistration,
   sendClaudeChannelWake,
@@ -57,6 +59,15 @@ test("paired Host wake reaches the local Channel and registry is removed on clos
   fs.rmSync(registryDir, { recursive: true, force: true });
 });
 
+test("Claude session id maps to a stable Channel id", () => {
+  const first = claudeChannelIdForSession("session-test-123");
+  const resumed = claudeChannelIdForSession("session-test-123");
+  const other = claudeChannelIdForSession("session-test-456");
+  assert.equal(first, resumed);
+  assert.notEqual(first, other);
+  assert.match(first, /^cc_[A-Za-z0-9_-]{24}$/);
+});
+
 test("stdio Channel sends its one-time pairing event after MCP initialization", async () => {
   const registryDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-claude-channel-stdio-"));
   const client = new Client({ name: "claude-code-test", version: "0.0.0" });
@@ -64,7 +75,11 @@ test("stdio Channel sends its one-time pairing event after MCP initialization", 
     command: process.execPath,
     args: [path.join(process.cwd(), "host", "claude-channel-server.mjs")],
     cwd: process.cwd(),
-    env: { ...process.env, HOST_CLAUDE_CHANNEL_REGISTRY_DIR: registryDir },
+    env: {
+      ...process.env,
+      HOST_CLAUDE_CHANNEL_REGISTRY_DIR: registryDir,
+      CLAUDE_CODE_SESSION_ID: "session-one-time-pairing",
+    },
     stderr: "pipe",
   });
   let pairing = null;
@@ -91,12 +106,57 @@ test("stdio Channel sends its one-time pairing event after MCP initialization", 
     assert.match(channelId, /^cc_/);
     assert.match(pairing.params.content, new RegExp(channelId));
     assert.equal(readClaudeChannelRegistration(channelId, { registryDir })?.pid, transport.pid);
+    assert.equal(hasClaudeChannelPairingSent("session-one-time-pairing", { registryDir }), true);
   } finally {
     await client.close().catch(() => {});
-    for (let i = 0; i < 30 && fs.readdirSync(registryDir).length; i += 1) {
+    for (let i = 0; i < 30 && readClaudeChannelRegistration(claudeChannelIdForSession("session-one-time-pairing"), { registryDir }); i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    assert.deepEqual(fs.readdirSync(registryDir), []);
+    assert.equal(readClaudeChannelRegistration(claudeChannelIdForSession("session-one-time-pairing"), { registryDir }), null);
+    fs.rmSync(registryDir, { recursive: true, force: true });
+  }
+});
+
+test("resuming the same Claude session reuses its Channel id without sending pairing again", async () => {
+  const registryDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-claude-channel-resume-"));
+  const sessionId = "session-resume-test";
+  const expectedChannelId = claudeChannelIdForSession(sessionId);
+
+  async function runOnce(expectPairing) {
+    const client = new Client({ name: "claude-code-test", version: "0.0.0" });
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [path.join(process.cwd(), "host", "claude-channel-server.mjs")],
+      cwd: process.cwd(),
+      env: { ...process.env, HOST_CLAUDE_CHANNEL_REGISTRY_DIR: registryDir, CLAUDE_CODE_SESSION_ID: sessionId },
+      stderr: "pipe",
+    });
+    const notifications = [];
+    client.setNotificationHandler(
+      z.object({
+        method: z.literal("notifications/claude/channel"),
+        params: z.object({ content: z.string(), meta: z.record(z.string()).optional() }),
+      }),
+      (notification) => { notifications.push(notification); },
+    );
+    try {
+      await client.connect(transport);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.equal(readClaudeChannelRegistration(expectedChannelId, { registryDir })?.pid, transport.pid);
+      assert.equal(notifications.some((n) => n.params.content.includes("Pair Claude active receiver")), expectPairing);
+    } finally {
+      await client.close().catch(() => {});
+      for (let i = 0; i < 30 && readClaudeChannelRegistration(expectedChannelId, { registryDir }); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+  }
+
+  try {
+    await runOnce(true);
+    assert.equal(hasClaudeChannelPairingSent(sessionId, { registryDir }), true);
+    await runOnce(false);
+  } finally {
     fs.rmSync(registryDir, { recursive: true, force: true });
   }
 });

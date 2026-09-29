@@ -9,8 +9,39 @@ export const DEFAULT_CLAUDE_CHANNEL_REGISTRY_DIR =
 
 const CHANNEL_ID_RE = /^cc_[A-Za-z0-9_-]{12,64}$/;
 
+function claudeSessionKey(sessionId) {
+  const value = String(sessionId || "").trim();
+  if (!value) throw new TypeError("Claude session id is required.");
+  return crypto.createHash("sha256").update(`claude-session:${value}`).digest("base64url");
+}
+
 export function newClaudeChannelId() {
   return `cc_${crypto.randomBytes(12).toString("base64url")}`;
+}
+
+export function claudeChannelIdForSession(sessionId) {
+  return `cc_${claudeSessionKey(sessionId).slice(0, 24)}`;
+}
+
+function claudePairingMarkerPath(sessionId, { registryDir = DEFAULT_CLAUDE_CHANNEL_REGISTRY_DIR } = {}) {
+  return path.join(path.resolve(registryDir), ".paired", `${claudeSessionKey(sessionId)}.json`);
+}
+
+export function hasClaudeChannelPairingSent(sessionId, { registryDir = DEFAULT_CLAUDE_CHANNEL_REGISTRY_DIR } = {}) {
+  try {
+    return fs.statSync(claudePairingMarkerPath(sessionId, { registryDir })).isFile();
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+export function markClaudeChannelPairingSent(sessionId, { registryDir = DEFAULT_CLAUDE_CHANNEL_REGISTRY_DIR } = {}) {
+  const file = claudePairingMarkerPath(sessionId, { registryDir });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const payload = { sessionKey: claudeSessionKey(sessionId), sentAt: Date.now() };
+  fs.writeFileSync(file, `${JSON.stringify(payload)}\n`, "utf8");
+  return Object.freeze({ ...payload, file });
 }
 
 export function normalizeClaudeChannelId(value) {
@@ -62,8 +93,15 @@ export function readClaudeChannelRegistration(channelId, { registryDir = DEFAULT
   });
 }
 
-export function removeClaudeChannelRegistration(channelId, { registryDir = DEFAULT_CLAUDE_CHANNEL_REGISTRY_DIR } = {}) {
+export function removeClaudeChannelRegistration(
+  channelId,
+  { registryDir = DEFAULT_CLAUDE_CHANNEL_REGISTRY_DIR, expectedPid = null } = {},
+) {
   const file = claudeChannelRegistrationPath(channelId, { registryDir });
+  if (expectedPid != null) {
+    const registration = readClaudeChannelRegistration(channelId, { registryDir });
+    if (!registration || registration.pid !== Number(expectedPid)) return false;
+  }
   try {
     fs.unlinkSync(file);
     return true;
@@ -100,4 +138,3 @@ export async function sendClaudeChannelWake(channelId, { flowId = null, registry
     clearTimeout(timer);
   }
 }
-

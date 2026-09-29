@@ -5,7 +5,10 @@ import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
+  claudeChannelIdForSession,
   DEFAULT_CLAUDE_CHANNEL_REGISTRY_DIR,
+  hasClaudeChannelPairingSent,
+  markClaudeChannelPairingSent,
   newClaudeChannelId,
   removeClaudeChannelRegistration,
   writeClaudeChannelRegistration,
@@ -91,7 +94,7 @@ export async function startClaudeChannelWakeServer({
     { registryDir },
   );
   const cleanupRegistrySync = () => {
-    try { removeClaudeChannelRegistration(channelId, { registryDir }); } catch {}
+    try { removeClaudeChannelRegistration(channelId, { registryDir, expectedPid: process.pid }); } catch {}
   };
   process.once("exit", cleanupRegistrySync);
   return Object.freeze({
@@ -117,15 +120,22 @@ export function createClaudeChannelMcpServer({ channelId = newClaudeChannelId() 
   return Object.freeze({ server, channelId });
 }
 
-export async function startClaudeChannelStdio({ registryDir = DEFAULT_CLAUDE_CHANNEL_REGISTRY_DIR } = {}) {
-  const { server, channelId } = createClaudeChannelMcpServer();
+export async function startClaudeChannelStdio({
+  registryDir = DEFAULT_CLAUDE_CHANNEL_REGISTRY_DIR,
+  sessionId = process.env.CLAUDE_CODE_SESSION_ID || null,
+} = {}) {
+  const channelId = sessionId ? claudeChannelIdForSession(sessionId) : newClaudeChannelId();
+  const { server } = createClaudeChannelMcpServer({ channelId });
   const transport = new StdioServerTransport();
   let wakeServer = null;
   let shuttingDown = false;
   server.server.oninitialized = () => {
+    if (sessionId && hasClaudeChannelPairingSent(sessionId, { registryDir })) return;
     void server.server.notification({
       method: "notifications/claude/channel",
       params: { content: channelPairContent(channelId), meta: { channel_id: channelId } },
+    }).then(() => {
+      if (sessionId) markClaudeChannelPairingSent(sessionId, { registryDir });
     }).catch((error) => {
       process.stderr.write(`[claude-channel] pairing notification failed: ${error instanceof Error ? error.message : String(error)}\n`);
     });
