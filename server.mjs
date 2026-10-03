@@ -8,7 +8,6 @@ import {
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express from "express";
-import { createArticlePdfRuntime } from "zotero-pdf-downloader";
 import {
   APP_NAME,
   APP_VERSION,
@@ -54,7 +53,13 @@ import {
   setLocalMcpSources,
 } from "./gateway/local-mcp/gateway.mjs";
 
-const articlePdfRuntime = await createArticlePdfRuntime();
+let articlePdfRuntime = null;
+if (process.env.MCP_ARTICLE_TOOLS_ENABLED === "true") {
+  const { createArticlePdfRuntime } = await import("zotero-pdf-downloader");
+  articlePdfRuntime = await createArticlePdfRuntime();
+} else {
+  console.log("Article tools disabled; set MCP_ARTICLE_TOOLS_ENABLED=true to enable them.");
+}
 
 const localMcpConfig = loadLocalMcpConfigFile();
 const httpForwarder = createHttpForwarder(localMcpConfig.httpForwards);
@@ -499,7 +504,7 @@ async function shutdown(signal) {
   httpForwarder.close();
   await Promise.all([
     closeAllGatewaySessions(),
-    articlePdfRuntime.close(),
+    articlePdfRuntime?.close(),
   ]);
   await Promise.all([
     closeServer(httpServer),

@@ -1,10 +1,10 @@
 import { fileURLToPath } from "node:url";
-import { ARTICLE_CONTENT_SCOPE, ARTICLE_PDF_SCOPE } from "zotero-pdf-downloader";
 import { loadLocalSecrets } from "./load-secrets.mjs";
 
 loadLocalSecrets();
 
-export { ARTICLE_CONTENT_SCOPE, ARTICLE_PDF_SCOPE };
+export const ARTICLE_CONTENT_SCOPE = "article_content";
+export const ARTICLE_PDF_SCOPE = "article_pdf";
 
 export const APP_NAME = "chatgpt-tools-app";
 export const APP_VERSION = "0.1.0";

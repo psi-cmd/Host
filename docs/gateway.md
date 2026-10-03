@@ -126,3 +126,5 @@ The gateway also provides `GET_FUNCTION_SCHEMA` for fetching real schemas on dem
 The former `wsl.shell`, `wsl.shell.control`, and `read` shell/PTY tools were retired in favour of the Host console (`scope=host`).
 
 Article PDF and structured-content tools share one `zotero-pdf-downloader` runtime and browser session. Start a job, poll its wait tool, and page completed structured content with `article_content_get` rather than requesting an entire paper in one response.
+
+Article tools are disabled unless `MCP_ARTICLE_TOOLS_ENABLED=true` is set. Enabling them requires `zotero-pdf-downloader` to be available to Node.js; it is not part of the standard dependency install.
