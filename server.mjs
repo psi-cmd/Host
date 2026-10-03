@@ -40,7 +40,7 @@ import { startLoopbackMcpServer } from "./gateway/loopback-mcp.mjs";
 import { createHttpForwarder } from "./gateway/http-forward.mjs";
 import { resolvePublicOrigin } from "./public-origin.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
-import { loadLocalMcpConfigFile, describeUpstream } from "./gateway/local-mcp/config.mjs";
+import { loadOptionalLocalMcpConfigFile, describeUpstream } from "./gateway/local-mcp/config.mjs";
 import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/discovery.mjs";
 import { httpAccessLog, MCP_HTTP_LOG_FILE } from "./gateway/logging/http-access-log.mjs";
 import { createIpBanGuard } from "./gateway/security/ip-ban.mjs";
@@ -61,7 +61,7 @@ if (process.env.MCP_ARTICLE_TOOLS_ENABLED === "true") {
   console.log("Article tools disabled; set MCP_ARTICLE_TOOLS_ENABLED=true to enable them.");
 }
 
-const localMcpConfig = loadLocalMcpConfigFile();
+const localMcpConfig = loadOptionalLocalMcpConfigFile();
 const httpForwarder = createHttpForwarder(localMcpConfig.httpForwards);
 registerMountScopes(localMcpConfig.sources.map((source) => source.scope));
 setLocalMcpSources(localMcpConfig.sources);

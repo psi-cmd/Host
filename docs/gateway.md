@@ -75,6 +75,8 @@ No `scope` query means no tools are exposed. Repeated and comma-separated values
 
 Each source declares a unique non-builtin `scope` and either a loopback HTTP upstream or a stdio command. Top-level `httpForwards` optionally maps public path prefixes to loopback HTTP origins; request paths are preserved and standard WebSocket Upgrade traffic is proxied transparently. The default file remains at the repository root; override it with `MCP_LOCAL_MCP_FILE`.
 
+`local_mcp.json` is optional. A source that fails validation is skipped with a warning while valid sources remain mounted. If the file itself or its top-level configuration is invalid, the gateway warns and starts without local MCP mounts or HTTP forwards.
+
 ```json
 {
   "sources": [

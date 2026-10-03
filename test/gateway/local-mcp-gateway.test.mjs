@@ -11,6 +11,7 @@ import {
   REPO_ROOT,
   describeUpstream,
   loadLocalMcpConfigFile,
+  loadOptionalLocalMcpConfigFile,
   parseLocalMcpConfig,
   toolAllowedByExport,
 } from "../../gateway/local-mcp/config.mjs";
@@ -39,9 +40,48 @@ test("default local MCP paths remain anchored at the repository root", () => {
   assert.equal(DEFAULT_LOCAL_MCP_FILE, expectedConfig);
   assert.equal(REPO_ROOT, path.dirname(expectedConfig));
 
-  const config = loadLocalMcpConfigFile(DEFAULT_LOCAL_MCP_FILE);
+  const config = loadOptionalLocalMcpConfigFile(DEFAULT_LOCAL_MCP_FILE, { warn() {} });
   const memoryForum = config.sources.find((source) => source.id === "memory_forum");
   assert.equal(memoryForum.README_FIRST, path.join(REPO_ROOT, "skills", "memory-forum-frontend-write.md"));
+});
+
+test("optional local MCP config warns and continues when a source env variable is missing", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "optional-local-mcp-"));
+  const filePath = path.join(dir, "local_mcp.json");
+  const priorToken = process.env.FIGMA_ACCESS_TOKEN;
+  delete process.env.FIGMA_ACCESS_TOKEN;
+  const warnings = [];
+
+  try {
+    fs.writeFileSync(filePath, JSON.stringify({
+      sources: [
+        {
+          id: "valid-files",
+          scope: "local.files",
+          upstream: { type: "http", url: "http://127.0.0.1:7101/mcp" },
+        },
+        {
+          id: "figma-console",
+          scope: "figma",
+          upstream: {
+            command: "npx",
+            args: ["-y", "figma-console-mcp@latest"],
+            env: { FIGMA_ACCESS_TOKEN: "${FIGMA_ACCESS_TOKEN}" },
+          },
+        },
+      ],
+    }));
+
+    const config = loadOptionalLocalMcpConfigFile(filePath, { warn: (message) => warnings.push(message) });
+    assert.deepEqual(config.sources.map((source) => source.id), ["valid-files"]);
+    assert.deepEqual(config.httpForwards, []);
+    assert.match(warnings[0], /FIGMA_ACCESS_TOKEN/);
+    assert.equal(config.filePath, filePath);
+  } finally {
+    if (priorToken === undefined) delete process.env.FIGMA_ACCESS_TOKEN;
+    else process.env.FIGMA_ACCESS_TOKEN = priorToken;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("parseLocalMcpConfig requires scope and rejects builtin collision", () => {

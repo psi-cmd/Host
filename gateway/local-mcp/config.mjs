@@ -302,12 +302,98 @@ function validateReadmeFirst(readmeFirst, sourceLabel, { configDir }) {
   return resolved;
 }
 
+function parseLocalMcpSource(entry, index, { filePath, configDir, seenIds, seenScopes }) {
+  const sourceLabel = `${filePath} sources[${index}]`;
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error(`${sourceLabel} must be an object.`);
+  }
+
+  const id = assertNonEmptyString(entry.id, `${sourceLabel}.id`);
+  if (seenIds.has(id)) {
+    throw new Error(`${filePath}: duplicate source id "${id}".`);
+  }
+
+  const scope = assertNonEmptyString(entry.scope, `${sourceLabel}.scope`);
+  if (isBuiltinScopeName(scope)) {
+    throw new Error(
+      `${sourceLabel}: mount scope "${scope}" collides with a builtin OAuth scope or alias.`,
+    );
+  }
+  if (seenScopes.has(scope)) {
+    throw new Error(`${filePath}: duplicate mount scope "${scope}" across sources.`);
+  }
+
+  let exportRaw = entry.export;
+  if (entry.toolOverrides != null) {
+    if (exportRaw == null) exportRaw = {};
+    if (typeof exportRaw !== "object" || Array.isArray(exportRaw)) {
+      throw new Error(`${sourceLabel}: export must be an object.`);
+    }
+    if (exportRaw.toolOverrides != null) {
+      throw new Error(`${sourceLabel}: put toolOverrides under export only, not also at the source root.`);
+    }
+    exportRaw = { ...exportRaw, toolOverrides: entry.toolOverrides };
+  }
+  const exportConfig = validateExport(exportRaw, sourceLabel);
+  const readmeFirstPath = validateReadmeFirst(entry.README_FIRST, sourceLabel, { configDir });
+  if (readmeFirstPath && exportConfig.writeViaPageBridge.length === 0) {
+    throw new Error(
+      `${sourceLabel}: README_FIRST requires export.writeViaPageBridge (e.g. ["*"] or an explicit write-tool list).`,
+    );
+  }
+
+  const parsedUpstream = validateUpstream(entry.upstream, sourceLabel, { configDir });
+  const upstreamAuth = validateUpstreamAuth(entry.upstreamAuth, sourceLabel);
+  let ensure = null;
+  if (entry.ensure != null) {
+    if (typeof entry.ensure !== "object" || Array.isArray(entry.ensure)) {
+      throw new Error(`${sourceLabel}: ensure must be an object.`);
+    }
+    const restart = entry.ensure.restart ?? true;
+    if (typeof restart !== "boolean") {
+      throw new Error(`${sourceLabel}: ensure.restart must be a boolean.`);
+    }
+    const disconnectHint = entry.ensure.disconnectHint ?? "";
+    if (typeof disconnectHint !== "string") {
+      throw new Error(`${sourceLabel}: ensure.disconnectHint must be a string.`);
+    }
+    if (restart && parsedUpstream.type !== "stdio") {
+      throw new Error(
+        `${sourceLabel}: ensure.restart is only supported for gateway-owned stdio upstreams.`,
+      );
+    }
+    ensure = { restart, disconnectHint };
+  }
+  if (parsedUpstream.type === "stdio" && upstreamAuth.type !== "none") {
+    throw new Error(
+      `${sourceLabel}: stdio upstream does not use upstreamAuth; put secrets in upstream.env (or \u0024{ENV} interpolation).`,
+    );
+  }
+
+  const source = {
+    id,
+    title: entry.title != null ? String(entry.title) : id,
+    scope,
+    shareUpstreamWith: entry.shareUpstreamWith == null
+      ? ""
+      : assertNonEmptyString(entry.shareUpstreamWith, `${sourceLabel}.shareUpstreamWith`),
+    ensure,
+    README_FIRST: readmeFirstPath,
+    upstream: parsedUpstream,
+    upstreamAuth,
+    export: exportConfig,
+  };
+  seenIds.add(id);
+  seenScopes.add(scope);
+  return source;
+}
+
 /**
  * Parse and validate local_mcp.json contents.
  * Each source must declare an explicit mount `scope` that does not collide with
  * builtin scopes/aliases or with another source's mount scope.
  */
-export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json" } = {}) {
+export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json", onSourceError } = {}) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`${filePath}: root must be an object.`);
   }
@@ -325,89 +411,17 @@ export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json" } = {}) {
   const sources = [];
 
   for (let index = 0; index < sourcesRaw.length; index += 1) {
-    const entry = sourcesRaw[index];
-    const sourceLabel = `${filePath} sources[${index}]`;
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      throw new Error(`${sourceLabel} must be an object.`);
+    try {
+      sources.push(parseLocalMcpSource(sourcesRaw[index], index, {
+        filePath,
+        configDir,
+        seenIds,
+        seenScopes,
+      }));
+    } catch (error) {
+      if (typeof onSourceError !== "function") throw error;
+      onSourceError(error);
     }
-
-    const id = assertNonEmptyString(entry.id, `${sourceLabel}.id`);
-    if (seenIds.has(id)) {
-      throw new Error(`${filePath}: duplicate source id "${id}".`);
-    }
-    seenIds.add(id);
-
-    const scope = assertNonEmptyString(entry.scope, `${sourceLabel}.scope`);
-    if (isBuiltinScopeName(scope)) {
-      throw new Error(
-        `${sourceLabel}: mount scope "${scope}" collides with a builtin OAuth scope or alias.`,
-      );
-    }
-    if (seenScopes.has(scope)) {
-      throw new Error(`${filePath}: duplicate mount scope "${scope}" across sources.`);
-    }
-    seenScopes.add(scope);
-
-    let exportRaw = entry.export;
-    if (entry.toolOverrides != null) {
-      if (exportRaw == null) exportRaw = {};
-      if (typeof exportRaw !== "object" || Array.isArray(exportRaw)) {
-        throw new Error(`${sourceLabel}: export must be an object.`);
-      }
-      if (exportRaw.toolOverrides != null) {
-        throw new Error(`${sourceLabel}: put toolOverrides under export only, not also at the source root.`);
-      }
-      exportRaw = { ...exportRaw, toolOverrides: entry.toolOverrides };
-    }
-    const exportConfig = validateExport(exportRaw, sourceLabel);
-    const readmeFirstPath = validateReadmeFirst(entry.README_FIRST, sourceLabel, { configDir });
-    if (readmeFirstPath && exportConfig.writeViaPageBridge.length === 0) {
-      throw new Error(
-        `${sourceLabel}: README_FIRST requires export.writeViaPageBridge (e.g. ["*"] or an explicit write-tool list).`,
-      );
-    }
-
-    const parsedUpstream = validateUpstream(entry.upstream, sourceLabel, { configDir });
-    const upstreamAuth = validateUpstreamAuth(entry.upstreamAuth, sourceLabel);
-    let ensure = null;
-    if (entry.ensure != null) {
-      if (typeof entry.ensure !== "object" || Array.isArray(entry.ensure)) {
-        throw new Error(`${sourceLabel}: ensure must be an object.`);
-      }
-      const restart = entry.ensure.restart ?? true;
-      if (typeof restart !== "boolean") {
-        throw new Error(`${sourceLabel}: ensure.restart must be a boolean.`);
-      }
-      const disconnectHint = entry.ensure.disconnectHint ?? "";
-      if (typeof disconnectHint !== "string") {
-        throw new Error(`${sourceLabel}: ensure.disconnectHint must be a string.`);
-      }
-      if (restart && parsedUpstream.type !== "stdio") {
-        throw new Error(
-          `${sourceLabel}: ensure.restart is only supported for gateway-owned stdio upstreams.`,
-        );
-      }
-      ensure = { restart, disconnectHint };
-    }
-    if (parsedUpstream.type === "stdio" && upstreamAuth.type !== "none") {
-      throw new Error(
-        `${sourceLabel}: stdio upstream does not use upstreamAuth; put secrets in upstream.env (or \${ENV} interpolation).`,
-      );
-    }
-
-    sources.push({
-      id,
-      title: entry.title != null ? String(entry.title) : id,
-      scope,
-      shareUpstreamWith: entry.shareUpstreamWith == null
-        ? ""
-        : assertNonEmptyString(entry.shareUpstreamWith, `${sourceLabel}.shareUpstreamWith`),
-      ensure,
-      README_FIRST: readmeFirstPath,
-      upstream: parsedUpstream,
-      upstreamAuth,
-      export: exportConfig,
-    });
   }
 
   for (const source of sources) {
@@ -428,7 +442,10 @@ export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json" } = {}) {
   return { sources, httpForwards, filePath };
 }
 
-export function loadLocalMcpConfigFile(filePath = process.env.MCP_LOCAL_MCP_FILE || DEFAULT_LOCAL_MCP_FILE) {
+export function loadLocalMcpConfigFile(
+  filePath = process.env.MCP_LOCAL_MCP_FILE || DEFAULT_LOCAL_MCP_FILE,
+  { onSourceError } = {},
+) {
   const resolved = path.resolve(filePath);
   if (!fs.existsSync(resolved)) {
     return { sources: [], httpForwards: [], filePath: resolved, missing: true };
@@ -445,7 +462,26 @@ export function loadLocalMcpConfigFile(filePath = process.env.MCP_LOCAL_MCP_FILE
   } catch (error) {
     throw new Error(`Failed to parse ${resolved} as JSON: ${error.message}`);
   }
-  return { ...parseLocalMcpConfig(raw, { filePath: resolved }), missing: false };
+  return { ...parseLocalMcpConfig(raw, { filePath: resolved, onSourceError }), missing: false };
+}
+
+export function loadOptionalLocalMcpConfigFile(
+  filePath = process.env.MCP_LOCAL_MCP_FILE || DEFAULT_LOCAL_MCP_FILE,
+  { warn = console.warn } = {},
+) {
+  const resolved = path.resolve(filePath);
+  try {
+    return loadLocalMcpConfigFile(resolved, {
+      onSourceError(error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        warn(`local MCP source failed at ${resolved}; skipping source: ${detail}`);
+      },
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    warn(`local MCP config failed at ${resolved}; continuing without optional mounts or forwards: ${detail}`);
+    return { sources: [], httpForwards: [], filePath: resolved, missing: false };
+  }
 }
 
 export function toolAllowedByExport(exportConfig, toolName) {
