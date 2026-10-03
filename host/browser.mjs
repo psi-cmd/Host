@@ -8,6 +8,7 @@ import { installTurnstileGuard } from "./turnstile.mjs";
 
 export const DEFAULT_CAMOUFOX_INSTALL_DIR = path.join(os.homedir(), ".cache", "camoufox");
 export const DEFAULT_CAMOUFOX_PROFILE_DIR = path.join(os.homedir(), ".cache", "camoufox-profiles", "main");
+export const DEFAULT_CHROME_PROFILE_DIR = path.join(os.homedir(), ".cache", "chrome-profiles", "main");
 export const PLAYWRIGHT_TIMEOUT_SLACK_MS = 3_000;
 export const MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS = 20_000;
 
@@ -48,7 +49,7 @@ const byUserDataDir = new Map();
 const browserHandles = new WeakSet();
 const wslLaunchChildren = new WeakMap();
 const persistentContextByBrowser = new WeakMap();
-let launchFirefoxImpl = null;
+let launchBrowserImpl = null;
 
 export function useWslCamoufoxBackend() {
   if (process.platform !== "win32") return false;
@@ -116,9 +117,15 @@ export function isCamoufoxInstalled() {
 }
 
 export function resolveCamoufoxProfileDir(opts = {}) {
+  return resolveBrowserProfileDir("camoufox", opts);
+}
+
+export function resolveBrowserProfileDir(engine, opts = {}) {
   const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
-  const raw = bag.user_data_dir ?? bag.userDataDir ?? process.env.CAMOUFOX_USER_DATA_DIR;
-  const text = raw == null || String(raw).trim() === "" ? DEFAULT_CAMOUFOX_PROFILE_DIR : String(raw).trim();
+  const envProfileDir = engine === "chrome" ? process.env.CHROME_USER_DATA_DIR : process.env.CAMOUFOX_USER_DATA_DIR;
+  const raw = bag.user_data_dir ?? bag.userDataDir ?? envProfileDir;
+  const defaultDir = engine === "chrome" ? DEFAULT_CHROME_PROFILE_DIR : DEFAULT_CAMOUFOX_PROFILE_DIR;
+  const text = raw == null || String(raw).trim() === "" ? defaultDir : String(raw).trim();
   return path.resolve(text);
 }
 
@@ -143,7 +150,7 @@ export function hostBrowserSessionCount() {
 }
 
 export function setHostBrowserLaunchForTest(fn) {
-  launchFirefoxImpl = typeof fn === "function" ? fn : null;
+  launchBrowserImpl = typeof fn === "function" ? fn : null;
 }
 
 export function playwrightTimeoutForDeadline(deadlineMs) {
@@ -206,6 +213,23 @@ async function defaultLaunchFirefox(launchOpts, pwTimeout) {
   });
   const browser = context.browser();
   if (!browser) throw new Error("Camoufox persistent context has no browser.");
+  persistentContextByBrowser.set(browser, context);
+  return browser;
+}
+
+async function defaultLaunchChrome(launchOpts, pwTimeout) {
+  const { chromium } = await import("playwright-core");
+  const { user_data_dir: _userDataDir, userDataDir: _userDataDirCamel, channel: _channel, ...rest } = launchOpts;
+  const profileDir = resolveBrowserProfileDir("chrome", launchOpts);
+  fs.mkdirSync(profileDir, { recursive: true });
+  const context = await chromium.launchPersistentContext(profileDir, {
+    ...rest,
+    channel: "chrome",
+    timeout: pwTimeout,
+    viewport: rest.viewport ?? null,
+  });
+  const browser = context.browser();
+  if (!browser) throw new Error("Chrome persistent context has no browser.");
   persistentContextByBrowser.set(browser, context);
   return browser;
 }
@@ -323,10 +347,15 @@ function createBrowserHandle(session, mode) {
   return handle;
 }
 
-function lookupLiveSession(profileDir) {
-  const existing = byUserDataDir.get(profileDir);
+function browserSessionKey(engine, profileDir) {
+  return `${engine}\0${profileDir}`;
+}
+
+function lookupLiveSession(engine, profileDir) {
+  const key = browserSessionKey(engine, profileDir);
+  const existing = byUserDataDir.get(key);
   if (existing && !existing.closed) return existing;
-  if (existing) byUserDataDir.delete(profileDir);
+  if (existing) byUserDataDir.delete(key);
   return null;
 }
 
@@ -357,6 +386,7 @@ function browserSessionHasOpenPages(session) {
 }
 
 function createBrowserSession({ engine, userDataDir, browser, context, headless }) {
+  const sessionKey = browserSessionKey(engine, userDataDir);
   const session = {
     id: allocateBrowserId(),
     engine,
@@ -370,7 +400,7 @@ function createBrowserSession({ engine, userDataDir, browser, context, headless 
       if (this.closed) return { id: this.id, closed: true };
       this.closed = true;
       sessions.delete(this.id);
-      if (byUserDataDir.get(this.userDataDir) === this) byUserDataDir.delete(this.userDataDir);
+      if (byUserDataDir.get(sessionKey) === this) byUserDataDir.delete(sessionKey);
       for (const leaseId of this.leaseIds) {
         const lease = leases.get(leaseId);
         if (lease) lease.released = true;
@@ -388,14 +418,14 @@ function createBrowserSession({ engine, userDataDir, browser, context, headless 
     },
   };
   sessions.set(session.id, session);
-  byUserDataDir.set(userDataDir, session);
+  byUserDataDir.set(sessionKey, session);
   return session;
 }
 
 export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
   const bag = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
   const engine = bag.engine == null || String(bag.engine).trim() === "" ? "camoufox" : String(bag.engine).trim();
-  if (engine !== "camoufox") {
+  if (engine !== "camoufox" && engine !== "chrome") {
     throw new Error(`host.browser.launch engine ${JSON.stringify(engine)} is not supported.`);
   }
   const restartIfNoPages = bag.restartIfNoPages === true;
@@ -407,9 +437,9 @@ export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
     ...launchOpts
   } = bag;
   const pwTimeout = playwrightLaunchTimeoutForDeadline(timeoutMs);
-  const profileDir = resolveCamoufoxProfileDir(launchOpts);
+  const profileDir = resolveBrowserProfileDir(engine, launchOpts);
   const headless = camoufoxHeadless(launchOpts);
-  let live = lookupLiveSession(profileDir);
+  let live = lookupLiveSession(engine, profileDir);
   if (live && (!browserSessionConnected(live) || (restartIfNoPages && !browserSessionHasOpenPages(live)))) {
     await live.close().catch(() => {});
     live = null;
@@ -423,8 +453,9 @@ export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
     return createBrowserHandle(live, "shared");
   }
 
-  const launch = launchFirefoxImpl || defaultLaunchFirefox;
-  const browser = await launch({ ...launchOpts, headless: camoufoxLaunchHeadless(launchOpts) }, pwTimeout);
+  const launch = launchBrowserImpl || (engine === "chrome" ? defaultLaunchChrome : defaultLaunchFirefox);
+  const launchHeadless = engine === "chrome" ? headless : camoufoxLaunchHeadless(launchOpts);
+  const browser = await launch({ ...launchOpts, headless: launchHeadless }, pwTimeout);
   let context;
   try {
     const existing = typeof browser.contexts === "function" ? browser.contexts() : [];

@@ -5,12 +5,14 @@ import path from "node:path";
 import test from "node:test";
 import {
   DEFAULT_CAMOUFOX_PROFILE_DIR,
+  DEFAULT_CHROME_PROFILE_DIR,
   hostBrowserSessionCount,
   isCamoufoxInstalled,
   playwrightJsonStub,
   playwrightTimeoutForDeadline,
   playwrightLaunchTimeoutForDeadline,
   MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS,
+  resolveBrowserProfileDir,
   resolveCamoufoxProfileDir,
   camoufoxHeadless,
   useWslCamoufoxBackend,
@@ -120,6 +122,13 @@ test("resolveCamoufoxProfileDir defaults to the fixed main profile", () => {
   assert.equal(resolveCamoufoxProfileDir(), DEFAULT_CAMOUFOX_PROFILE_DIR);
   const custom = path.join(os.tmpdir(), "camoufox-alt");
   assert.equal(resolveCamoufoxProfileDir({ user_data_dir: custom }), path.resolve(custom));
+});
+
+test("resolveBrowserProfileDir gives Chrome its own persistent profile", () => {
+  assert.equal(resolveBrowserProfileDir("chrome"), DEFAULT_CHROME_PROFILE_DIR);
+  assert.notEqual(DEFAULT_CHROME_PROFILE_DIR, DEFAULT_CAMOUFOX_PROFILE_DIR);
+  const custom = path.join(os.tmpdir(), "chrome-alt");
+  assert.equal(resolveBrowserProfileDir("chrome", { user_data_dir: custom }), path.resolve(custom));
 });
 
 test("camoufoxHeadless defaults true unless headless is false", () => {
@@ -442,6 +451,46 @@ return { mode: host.ns.web.mode, dir: host.ns.web.userDataDir };
   assert.equal(second.value.mode, "persistent");
   assert.equal(first.value.dir, path.resolve(dirA));
   assert.equal(second.value.dir, path.resolve(dirB));
+  assert.equal(hostBrowserSessionCount(), 2);
+  assert.equal(launches, 2);
+});
+
+test("Chrome launch uses the generic Playwright browser surface", async () => {
+  setHostBrowserLaunchForTest(mockLaunch);
+  const result = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "chrome" });
+const page = await host.ns.web.newPage();
+await page.goto("about:chrome");
+return {
+  engine: host.ns.web.engine,
+  mode: host.ns.web.mode,
+  dir: host.ns.web.userDataDir,
+  pages: host.ns.web.pages().map((item) => item.url()),
+};
+`);
+  assert.equal(result.value.engine, "chrome");
+  assert.equal(result.value.mode, "persistent");
+  assert.equal(result.value.dir, DEFAULT_CHROME_PROFILE_DIR);
+  assert.deepEqual(result.value.pages, ["about:chrome"]);
+});
+
+test("same user_data_dir does not share sessions across Chrome and Camoufox", async () => {
+  let launches = 0;
+  setHostBrowserLaunchForTest((opts, pwTimeout) => {
+    launches += 1;
+    return mockLaunch(opts, pwTimeout);
+  });
+  const sharedDir = path.join(os.tmpdir(), "cross-engine-browser-profile");
+  const camoufox = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox", user_data_dir: ${JSON.stringify(sharedDir)} });
+return { engine: host.ns.web.engine, mode: host.ns.web.mode };
+`);
+  const chrome = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "chrome", user_data_dir: ${JSON.stringify(sharedDir)} });
+return { engine: host.ns.web.engine, mode: host.ns.web.mode };
+`);
+  assert.deepEqual(camoufox.value, { engine: "camoufox", mode: "persistent" });
+  assert.deepEqual(chrome.value, { engine: "chrome", mode: "persistent" });
   assert.equal(hostBrowserSessionCount(), 2);
   assert.equal(launches, 2);
 });
