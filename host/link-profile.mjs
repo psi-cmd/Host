@@ -31,11 +31,34 @@ function pwshFrame(command, marker) {
     `Remove-Variable __hostLinkCommand,__hostLinkStatus -ErrorAction SilentlyContinue`;
 }
 
+function cmdFrame(command, marker) {
+  return [
+    String(command),
+    'set "__host_link_status=%errorlevel%"',
+    `echo ${marker}:%__host_link_status%`,
+    'set "__host_link_status="',
+  ].join("\r\n");
+}
+
+function cmdPath(value) {
+  return `"${String(value).replaceAll('"', '""')}"`;
+}
+
 function wrapOneShot(shell, command, cwd) {
   const text = String(cwd ?? "").trim();
   if (shell === "pwsh") {
     if (!text) return `& { ${command} }`;
     return `& { Push-Location -LiteralPath ${psSingleQuote(text)}; try { ${command} } finally { Pop-Location } }`;
+  }
+  if (shell === "cmd") {
+    if (!text) return String(command);
+    return [
+      `pushd ${cmdPath(text)}`,
+      String(command),
+      'set "__host_link_cwd_status=%errorlevel%"',
+      "popd",
+      'cmd.exe /D /C exit /B %__host_link_cwd_status%',
+    ].join("\r\n");
   }
   if (!text) return `(${command})`;
   return `(cd ${shSingleQuote(text)} && ${command})`;
@@ -46,6 +69,9 @@ function initForCwd(shell, cwd) {
   if (shell === "pwsh") {
     return text ? `Set-Location -LiteralPath ${psSingleQuote(text)}; (Get-Location).Path` : "Set-Location $HOME; (Get-Location).Path";
   }
+  if (shell === "cmd") {
+    return text ? `cd /D ${cmdPath(text)}\r\ncd` : "cd";
+  }
   return text ? `cd ${shSingleQuote(text)} && pwd` : "cd ~ && pwd";
 }
 
@@ -53,12 +79,15 @@ export function normalizeHostLinkShell(shell) {
   const value = String(shell ?? "").trim().toLowerCase();
   if (value === "sh" || value === "bash") return "sh";
   if (value === "pwsh" || value === "powershell") return "pwsh";
-  throw new Error(`unsupported HostLink shell ${JSON.stringify(shell)}; expected sh or pwsh`);
+  if (value === "cmd" || value === "cmd.exe") return "cmd";
+  throw new Error(`unsupported HostLink shell ${JSON.stringify(shell)}; expected sh, pwsh, or cmd`);
 }
 
 export function frameHostLinkCommand(shell, command, marker) {
   const normalized = normalizeHostLinkShell(shell);
-  return normalized === "pwsh" ? pwshFrame(command, marker) : shFrame(command, marker);
+  if (normalized === "pwsh") return pwshFrame(command, marker);
+  if (normalized === "cmd") return cmdFrame(command, marker);
+  return shFrame(command, marker);
 }
 
 export function createHostLinkProfileAdapter({ name, shell, host = "127.0.0.1", port }) {

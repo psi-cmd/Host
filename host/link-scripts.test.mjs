@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { renderHostLinkPowerShellScript, renderHostLinkShellScript } from "./link-bootstrap.mjs";
+import {
+  renderHostLinkCmdScript,
+  renderHostLinkPowerShellScript,
+  renderHostLinkShellScript,
+} from "./link-bootstrap.mjs";
 
 const URL_TEXT = "https://h.example/host-link/connect";
 
@@ -15,10 +19,19 @@ function check(t, command, args, input) {
 }
 
 test("rendered templates have every placeholder filled", () => {
+  const nativeHelpers = [{
+    target: "windows-x86_64",
+    url: "https://h.example/host-link/bin/windows-x86_64",
+    sha256: "a".repeat(64),
+  }];
   const shell = renderHostLinkShellScript({ url: URL_TEXT });
   const ps = renderHostLinkPowerShellScript({ url: URL_TEXT });
-  for (const script of [shell, ps]) assert.doesNotMatch(script, /@@[A-Z_]+@@/);
+  const cmd = renderHostLinkCmdScript({ url: URL_TEXT, nativeHelpers });
+  for (const script of [shell, ps, cmd]) assert.doesNotMatch(script, /@@[A-Z_]+@@/);
   assert.match(shell, /\*\) ;;/);
+  assert.doesNotMatch(cmd, /powershell/i);
+  assert.match(cmd, /windows-x86_64/);
+  assert.match(cmd, new RegExp(`HOSTLINK_NATIVE_SHA256=${"a".repeat(64)}`));
 });
 
 test("the POSIX connect script parses with sh -n", (t) => {

@@ -1,15 +1,37 @@
-# HostLink native helper
+# HostLink native helpers
 
-`hostlink-darwin.m` is the zero-runtime-dependency fallback used by `connect.sh` on a clean macOS machine when Python 3 is unavailable.
+HostLink has native zero-runtime helpers for clean recovery/minimal environments as well as normal machines.
 
-The helper dynamically links Apple's Foundation framework and uses `NSURLSessionWebSocketTask`; it does not bundle TLS or a language runtime. At runtime it only needs macOS 10.15 or newer. It opens one HostLink WebSocket, announces `HOSTLINK/1 SHELL <profile> sh files-v1 single-owner-v1`, multiplexes logical `stream.open/data/end/exit` messages, and services the chunked binary file RPC on the same connection. Each logical stream launches `/bin/sh` with `posix_spawn(... POSIX_SPAWN_SETPGROUP ...)`, owns that complete process group, and terminates the group on stream teardown, so independent Host runs/consoles can remain in flight concurrently without leaving descendants behind after cancellation. `control.replaced` terminates the helper with the bootstrap's permanent-replacement exit code so the wrapper does not reconnect; ordinary transport failures still reconnect.
+## macOS
 
-Build release artifacts on macOS with Xcode Command Line Tools:
+`hostlink-darwin.m` is the fallback used by `connect.sh` when Python 3 is unavailable. It dynamically links Apple's Foundation framework and uses `NSURLSessionWebSocketTask`; no Python, Homebrew, Xcode, or bundled TLS/runtime is required on the target. The helper announces `HOSTLINK/1 SHELL <profile> sh files-v1 single-owner-v1`, multiplexes logical shell streams, and services chunked file RPC. Each stream owns a process group so teardown also terminates descendants.
+
+Build the Darwin artifacts on macOS with Xcode Command Line Tools:
 
 ```sh
 host/native/build-darwin.sh all
 ```
 
-This writes protocol-versioned `host/native-bin/darwin-arm64.v3` and `host/native-bin/darwin-x86_64.v3`. Host intentionally ignores older helpers when serving the multiplexed protocol, so a client without the current `files-v1` capability cannot be mistaken for a binary-file-capable helper. The directory is ignored except for its `.gitignore`; deployment can either place v3 binaries there before Host starts or set `HOST_LINK_NATIVE_DIR` to another artifact directory. Host hashes artifacts at sidecar startup and only advertises architectures whose matching v3 artifact actually exists.
+This writes `host/native-bin/darwin-arm64.v3` and `host/native-bin/darwin-x86_64.v3`.
 
-The public bootstrap never installs the helper. It downloads the matching binary to a `mktemp -d` directory, verifies the SHA-256 embedded in the generated script, executes it from that temporary directory, and removes the directory when the bootstrap exits.
+## Windows / WinPE / WinRE
+
+`hostlink-windows.c` is the native x64 Windows client used by `connect.cmd`. It does not require PowerShell, Node.js, Python, or .NET. The built helper imports only Windows system DLLs (`KERNEL32`, `WINHTTP`, `CRYPT32`, and the CRT), uses WinHTTP WebSocket transport, and launches `cmd.exe` logical shells inside kill-on-close Job Objects.
+
+It announces `HOSTLINK/1 SHELL <profile> cmd files-v1 single-owner-v1`, so a WinPE/WinRE profile has `run`, `console`, exact-byte file read/write, and patch support even when PowerShell is absent.
+
+With MinGW-w64 GCC available, build it from cmd with:
+
+```bat
+host\native\build-windows.cmd
+```
+
+This writes `host/native-bin/windows-x86_64.v3.exe`. Set `CC` or `HOST_LINK_NATIVE_OUT` to override the compiler or output directory.
+
+## Serving and bootstrap behavior
+
+`host/native-bin/` is the default helper directory; `HOST_LINK_NATIVE_DIR` may point elsewhere. Host scans that directory on each helper/bootstrap request and hashes the current artifact at request time. Adding or replacing a protocol-versioned helper therefore does not require restarting the Host sidecar.
+
+Bootstrap templates under `host/link-scripts/` are also read on demand, so changes to `connect.sh`, `connect.ps1`, `connect.cmd`, or the embedded Python bridge take effect on the next HTTP request without a Host restart.
+
+The public bootstrap does not install helpers system-wide. POSIX bootstrap downloads to a temporary directory and verifies the advertised SHA-256. `connect.cmd` first accepts `HOSTLINK_EXE` or a helper placed next to the script, otherwise downloads the current `windows-x86_64` helper using `curl.exe` or `certutil.exe` and verifies SHA-256 when `certutil.exe` is available.

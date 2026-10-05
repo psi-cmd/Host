@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -27,7 +28,7 @@ export const HOST_LINK_PYTHON_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}/
 export const HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec.wl`;
 export const HOST_LINK_HTTP_EXEC_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec-http`;
 export const HOST_LINK_INTERNAL_OPEN_PATH = "/__host-link/open";
-export const HOST_LINK_NATIVE_TARGETS = Object.freeze(["darwin-arm64", "darwin-x86_64"]);
+export const HOST_LINK_NATIVE_TARGETS = Object.freeze(["darwin-arm64", "darwin-x86_64", "windows-x86_64"]);
 export const HOST_LINK_NATIVE_PROTOCOL_VERSION = 3;
 const HOST_LINK_FILE_CHUNK_BYTES = 64 * 1024;
 
@@ -120,24 +121,41 @@ function sendText(res, body, { filename = "", status = 200, headers = {} } = {})
   res.end(body);
 }
 
-async function loadNativeHelpers(nativeDir) {
+function nativeTargetFromArtifact(artifact) {
+  const suffixes = [`.v${HOST_LINK_NATIVE_PROTOCOL_VERSION}.exe`, `.v${HOST_LINK_NATIVE_PROTOCOL_VERSION}`];
+  for (const suffix of suffixes) {
+    if (!artifact.endsWith(suffix)) continue;
+    const target = artifact.slice(0, -suffix.length);
+    return /^[a-z0-9_-]+$/.test(target) ? target : "";
+  }
+  return "";
+}
+
+function loadNativeHelpers(nativeDir) {
   const baseUrl = nativeDir instanceof URL
     ? new URL(nativeDir.href.endsWith("/") ? nativeDir.href : `${nativeDir.href}/`)
     : pathToFileURL(`${path.resolve(String(nativeDir))}${path.sep}`);
   const helpers = new Map();
-  for (const target of HOST_LINK_NATIVE_TARGETS) {
-    try {
-      const artifact = `${target}.v${HOST_LINK_NATIVE_PROTOCOL_VERSION}`;
-      const bytes = await fsp.readFile(new URL(artifact, baseUrl));
-      helpers.set(target, {
-        target,
-        artifact,
-        bytes,
-        sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
-      });
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
+  let entries;
+  try {
+    entries = fs.readdirSync(baseUrl, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") return helpers;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const target = nativeTargetFromArtifact(entry.name);
+    if (!target) continue;
+    const bytes = fs.readFileSync(new URL(entry.name, baseUrl));
+    const candidate = {
+      target,
+      artifact: entry.name,
+      bytes,
+      sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
+    };
+    const current = helpers.get(target);
+    if (!current || candidate.artifact.endsWith(".exe")) helpers.set(target, candidate);
   }
   return helpers;
 }
@@ -147,7 +165,6 @@ export async function startHostLinkServer({
   port = Number(process.env.HOST_LINK_HTTP_PORT ?? 0),
   nativeDir = process.env.HOST_LINK_NATIVE_DIR || new URL("./native-bin/", import.meta.url),
 } = {}) {
-  const nativeHelpers = await loadNativeHelpers(nativeDir);
   const endpoints = new Map();
   const httpSessions = new Map();
   let closed = false;
@@ -541,6 +558,7 @@ export async function startHostLinkServer({
     else acceptLegacyProxy(endpoint, proxy, rest);
   };
 
+  const serverSockets = new Set();
   const server = http.createServer((req, res) => {
     let pathname;
     try {
@@ -562,6 +580,7 @@ export async function startHostLinkServer({
       return;
     }
     if (pathname === `${HOST_LINK_PUBLIC_PREFIX}/connect.sh`) {
+      const nativeHelpers = loadNativeHelpers(nativeDir);
       const helpers = [...nativeHelpers.values()].map((helper) => ({
         target: helper.target,
         sha256: helper.sha256,
@@ -578,7 +597,16 @@ export async function startHostLinkServer({
       return;
     }
     if (pathname === `${HOST_LINK_PUBLIC_PREFIX}/connect.cmd`) {
-      sendText(res, renderHostLinkCmdScript({ powershellUrl: publicRequestUrl(req, `${HOST_LINK_PUBLIC_PREFIX}/connect.ps1`, boundPort) }), { filename: "connect.cmd" });
+      const nativeHelpers = loadNativeHelpers(nativeDir);
+      const helpers = [...nativeHelpers.values()].map((helper) => ({
+        target: helper.target,
+        sha256: helper.sha256,
+        url: publicRequestUrl(req, `${HOST_LINK_PUBLIC_PREFIX}/bin/${helper.target}`, boundPort),
+      }));
+      sendText(res, renderHostLinkCmdScript({
+        url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort),
+        nativeHelpers: helpers,
+      }), { filename: "connect.cmd" });
       return;
     }
     const renderExecBootstrap = {
@@ -612,7 +640,7 @@ export async function startHostLinkServer({
     }
     if (pathname.startsWith(`${HOST_LINK_PUBLIC_PREFIX}/bin/`)) {
       const target = pathname.slice(`${HOST_LINK_PUBLIC_PREFIX}/bin/`.length);
-      const helper = nativeHelpers.get(target);
+      const helper = loadNativeHelpers(nativeDir).get(target);
       if (!helper) {
         sendText(res, "HostLink native helper not found\n", { status: 404 });
         return;
@@ -626,6 +654,11 @@ export async function startHostLinkServer({
       return;
     }
     sendText(res, "Not Found\n", { status: 404 });
+  });
+
+  server.on("connection", (socket) => {
+    serverSockets.add(socket);
+    socket.once("close", () => serverSockets.delete(socket));
   });
 
   server.on("upgrade", async (req, socket, head) => {
@@ -731,6 +764,8 @@ export async function startHostLinkServer({
       }
       endpoints.clear();
       httpSessions.clear();
+      for (const socket of serverSockets) socket.destroy();
+      serverSockets.clear();
       await new Promise((resolve) => server.close(() => resolve()));
     },
   });

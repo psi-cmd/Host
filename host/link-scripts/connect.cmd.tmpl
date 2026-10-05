@@ -1,0 +1,76 @@
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+if "%~1"=="" (
+  echo usage: connect.cmd ^<profile-name^> 1>&2
+  exit /b 2
+)
+set "HOSTLINK_PROFILE=%~1"
+set "HOSTLINK_URL=@@HOSTLINK_URL@@"
+set "HOSTLINK_NATIVE_URL=@@NATIVE_URL@@"
+set "HOSTLINK_NATIVE_SHA256=@@NATIVE_SHA256@@"
+
+if defined HOSTLINK_EXE if exist "%HOSTLINK_EXE%" goto run
+if exist "%~dp0hostlink.exe" (
+  set "HOSTLINK_EXE=%~dp0hostlink.exe"
+  goto run
+)
+if exist "%~dp0windows-x86_64.v3.exe" (
+  set "HOSTLINK_EXE=%~dp0windows-x86_64.v3.exe"
+  goto run
+)
+
+if not defined HOSTLINK_NATIVE_URL (
+  echo HostLink native Windows helper is not published by this server. 1>&2
+  exit /b 127
+)
+
+set "HOSTLINK_EXE=%TEMP%\host-link-%RANDOM%-%RANDOM%.exe"
+set "HL_DOWNLOADED="
+
+for %%I in (curl.exe) do set "HL_CURL=%%~$PATH:I"
+if defined HL_CURL (
+  "%HL_CURL%" -fsSL --retry 2 "%HOSTLINK_NATIVE_URL%" -o "%HOSTLINK_EXE%"
+  if errorlevel 1 goto download_failed
+  set "HL_DOWNLOADED=1"
+  goto verify
+)
+
+for %%I in (certutil.exe) do set "HL_CERTUTIL=%%~$PATH:I"
+if defined HL_CERTUTIL (
+  "%HL_CERTUTIL%" -urlcache -split -f "%HOSTLINK_NATIVE_URL%" "%HOSTLINK_EXE%" >nul
+  if errorlevel 1 goto download_failed
+  set "HL_DOWNLOADED=1"
+  goto verify
+)
+
+echo No downloader is available in this Windows environment. 1>&2
+echo Put the native helper next to connect.cmd as hostlink.exe, or set HOSTLINK_EXE. 1>&2
+echo Helper URL: %HOSTLINK_NATIVE_URL% 1>&2
+exit /b 127
+
+:verify
+if not defined HL_CERTUTIL for %%I in (certutil.exe) do set "HL_CERTUTIL=%%~$PATH:I"
+if defined HL_CERTUTIL if defined HOSTLINK_NATIVE_SHA256 (
+  setlocal EnableDelayedExpansion
+  set "HL_ACTUAL_SHA256="
+  for /f "skip=1 tokens=* delims=" %%H in ('certutil.exe -hashfile "%HOSTLINK_EXE%" SHA256 2^>nul') do if not defined HL_ACTUAL_SHA256 set "HL_ACTUAL_SHA256=%%H"
+  set "HL_ACTUAL_SHA256=!HL_ACTUAL_SHA256: =!"
+  if /i not "!HL_ACTUAL_SHA256!"=="!HOSTLINK_NATIVE_SHA256!" (
+    echo HostLink native helper checksum mismatch. 1>&2
+    del /q "!HOSTLINK_EXE!" >nul 2>nul
+    endlocal
+    exit /b 1
+  )
+  endlocal
+)
+
+:run
+"%HOSTLINK_EXE%" "%HOSTLINK_URL%" "%HOSTLINK_PROFILE%"
+set "HOSTLINK_STATUS=%ERRORLEVEL%"
+if defined HL_DOWNLOADED del /q "%HOSTLINK_EXE%" >nul 2>nul
+exit /b %HOSTLINK_STATUS%
+
+:download_failed
+echo Failed to download HostLink native helper. 1>&2
+del /q "%HOSTLINK_EXE%" >nul 2>nul
+exit /b 1
