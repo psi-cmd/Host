@@ -327,16 +327,27 @@ export async function startHostLinkServer({
       },
     };
 
+    // The timeout bounds inactivity rather than total transfer time: every chunk
+    // that moves re-arms it, so a large file over a slow link is not abandoned
+    // (and left streaming orphaned chunks) while it is still making progress.
     const openFileRequest = (kind, { missingOk = false, timeoutMs = 60_000 } = {}) => {
       const id = `f${endpoint.nextFileId++}`;
+      let request = null;
       const promise = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          fileRequests.delete(id);
-          reject(new Error(`HostLink file ${kind} ${id} timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
-        fileRequests.set(id, { id, kind, missingOk, chunks: [], resolve, reject, timer });
+        request = { id, kind, missingOk, chunks: [], resolve, reject, timer: null, touch: null };
+        fileRequests.set(id, request);
       });
-      return { id, promise };
+      request.touch = () => {
+        if (fileRequests.get(id) !== request) return;
+        clearTimeout(request.timer);
+        request.timer = setTimeout(() => {
+          if (fileRequests.get(id) !== request) return;
+          fileRequests.delete(id);
+          request.reject(new Error(`HostLink file ${kind} ${id} timed out after ${timeoutMs}ms without progress`));
+        }, timeoutMs);
+      };
+      request.touch();
+      return { id, promise, touch: request.touch };
     };
 
     const fileOps = Object.freeze({
@@ -352,8 +363,10 @@ export async function startHostLinkServer({
         for (let offset = 0; offset < bytes.length; offset += HOST_LINK_FILE_CHUNK_BYTES) {
           const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + HOST_LINK_FILE_CHUNK_BYTES));
           await endpoint.sendAsync({ type: "file.write.data", id: request.id, data: encodeHostLinkBytes(chunk) });
+          request.touch();
         }
         await endpoint.sendAsync({ type: "file.write.commit", id: request.id });
+        request.touch();
         await request.promise;
       },
       async remove(filePath) {
@@ -367,7 +380,10 @@ export async function startHostLinkServer({
       const id = message?.id == null ? "" : String(message.id);
       if (id && message?.type === "file.data") {
         const request = fileRequests.get(id);
-        if (request?.kind === "read") request.chunks.push(decodeHostLinkBytes(message.data));
+        if (request?.kind === "read") {
+          request.chunks.push(decodeHostLinkBytes(message.data));
+          request.touch();
+        }
         return;
       }
       if (id && message?.type === "file.result") {

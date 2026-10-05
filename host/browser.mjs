@@ -198,6 +198,9 @@ function applyPlaywrightTimeouts(target, timeoutMs) {
 }
 
 async function defaultLaunchFirefox(launchOpts, pwTimeout) {
+  if (!isCamoufoxInstalled()) {
+    throw new Error("Camoufox browser payload is missing; see host/bootstrap/browser.md for the required local browser installation.");
+  }
   if (useWslCamoufoxBackend()) return launchFirefoxViaWsl(launchOpts, pwTimeout);
   ensureCamoufoxInstallDir();
   const { launchOptions } = await import("camoufox-js");

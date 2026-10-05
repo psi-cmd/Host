@@ -121,8 +121,10 @@ When Host starts with `HOST_MEDIA_MODE=handle` or `--media-handles`, observation
 
 ## Optional capabilities
 
+Some optional capabilities have local prerequisites that are deliberately not required for the base Host runtime. When such a capability reports missing prerequisites, consult the matching document under `host/bootstrap/`; those files describe what the machine needs without making optional tooling a Host startup dependency.
+
 - `host.cdp.list/attach/newPage` provides native Chrome DevTools handles. Closing a handle does not close its tab; use `Page.close` or `Target.closeTarget` to destroy the target.
-- `host.browser.launch({ engine: "camoufox", headless? })` returns native Playwright objects and defaults headless unless a visible window is requested. Retain the root browser when persistence matters.
+- `host.browser.launch({ engine: "camoufox"|"chrome", headless? })` returns native Playwright objects and defaults headless unless a visible window is requested. `chrome` uses the installed Google Chrome through Playwright's `channel: "chrome"`; `camoufox` uses the separately fetched Camoufox browser payload. Retain the root browser when persistence matters.
 - `host.desktop` is the browser-like Windows computer-use surface. `process(...).window(...)` returns a lazy window object; `click/type/key/scroll/screenshot/dispatch` may use Umbriel semantic, posted-message, visual, and physical fallbacks.
 - `host.gui` is the mechanism-level Windows GUI surface. Window objects are lazy identity descriptions re-resolved on every operation, not cached HWNDs. Final 0 matches fail absent; multiple matches fail `ambiguous_target`. Use `uia.inspect`/`ui(selector)`, `post.*`, `physical.*`, `capture({via:"printWindow"|"wgc"})`, or `raw.postMessage` when that exact mechanism matters. It never silently changes mechanism or reports message delivery as verified semantic success.
 - `host.frida.list()` lists local processes and `host.frida.attach(pidOrExactName)` returns a native Frida session. `session.eval(source)` is a one-shot probe; `session.script(source)` retains message/RPC state; `session.module(name)` prebinds `Process.getModuleByName(name)` for the same eval/script surface. Injected code is ordinary Frida JavaScript.

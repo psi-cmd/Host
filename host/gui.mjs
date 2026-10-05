@@ -84,7 +84,7 @@ class HostGuiWorkerClient {
   start() {
     const dependencyMarker = path.join(WORKER_DIR, "node_modules", "umbriel", "package.json");
     if (!fs.existsSync(dependencyMarker)) {
-      throw new Error(`host.gui worker dependencies are missing; run "bun install" in ${WORKER_DIR}.`);
+      throw new Error("host.gui worker dependencies are missing; see host/bootstrap/gui.md for the required local tools and packages.");
     }
     const bun = resolveHostGuiBun();
     const child = spawn(bun, [WORKER_PATH], {
