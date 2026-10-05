@@ -207,4 +207,11 @@ test("connect.cmd bootstraps the native Windows helper without PowerShell", {
   );
   assert.equal(result.status, 0);
   assert.match(result.stdout, /cmd-bootstrap-ok/);
+
+  const cachePath = path.join(tempDir, "windows-x86_64.v3.exe");
+  const [cachedHelper, sourceHelper] = await Promise.all([
+    fsp.readFile(cachePath),
+    fsp.readFile(helper),
+  ]);
+  assert.deepEqual(cachedHelper, sourceHelper);
 });

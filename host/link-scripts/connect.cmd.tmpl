@@ -14,9 +14,16 @@ if exist "%~dp0hostlink.exe" (
   set "HOSTLINK_EXE=%~dp0hostlink.exe"
   goto run
 )
-if exist "%~dp0windows-x86_64.v3.exe" (
-  set "HOSTLINK_EXE=%~dp0windows-x86_64.v3.exe"
-  goto run
+
+set "HOSTLINK_CACHE=%~dp0windows-x86_64.v3.exe"
+if defined HOSTLINK_CACHE_DIR (
+  if not exist "%HOSTLINK_CACHE_DIR%" md "%HOSTLINK_CACHE_DIR%" >nul 2>nul
+  set "HOSTLINK_CACHE=%HOSTLINK_CACHE_DIR%\windows-x86_64.v3.exe"
+)
+if exist "%HOSTLINK_CACHE%" (
+  set "HOSTLINK_EXE=%HOSTLINK_CACHE%"
+  set "HL_VERIFY_MODE=cache"
+  goto verify
 )
 
 if not defined HOSTLINK_NATIVE_URL (
@@ -24,22 +31,24 @@ if not defined HOSTLINK_NATIVE_URL (
   exit /b 127
 )
 
-set "HOSTLINK_EXE=%TEMP%\host-link-%RANDOM%-%RANDOM%.exe"
-set "HL_DOWNLOADED="
+:download
+set "HOSTLINK_DOWNLOAD=%HOSTLINK_CACHE%.download-%RANDOM%-%RANDOM%.tmp"
 
 for %%I in (curl.exe) do set "HL_CURL=%%~$PATH:I"
 if defined HL_CURL (
-  "%HL_CURL%" -fsSL --retry 2 "%HOSTLINK_NATIVE_URL%" -o "%HOSTLINK_EXE%"
+  "%HL_CURL%" -fsSL --retry 2 "%HOSTLINK_NATIVE_URL%" -o "%HOSTLINK_DOWNLOAD%"
   if errorlevel 1 goto download_failed
-  set "HL_DOWNLOADED=1"
+  set "HOSTLINK_EXE=%HOSTLINK_DOWNLOAD%"
+  set "HL_VERIFY_MODE=download"
   goto verify
 )
 
 for %%I in (certutil.exe) do set "HL_CERTUTIL=%%~$PATH:I"
 if defined HL_CERTUTIL (
-  "%HL_CERTUTIL%" -urlcache -split -f "%HOSTLINK_NATIVE_URL%" "%HOSTLINK_EXE%" >nul
+  "%HL_CERTUTIL%" -urlcache -split -f "%HOSTLINK_NATIVE_URL%" "%HOSTLINK_DOWNLOAD%" >nul
   if errorlevel 1 goto download_failed
-  set "HL_DOWNLOADED=1"
+  set "HOSTLINK_EXE=%HOSTLINK_DOWNLOAD%"
+  set "HL_VERIFY_MODE=download"
   goto verify
 )
 
@@ -56,21 +65,45 @@ if defined HL_CERTUTIL if defined HOSTLINK_NATIVE_SHA256 (
   for /f "skip=1 tokens=* delims=" %%H in ('certutil.exe -hashfile "%HOSTLINK_EXE%" SHA256 2^>nul') do if not defined HL_ACTUAL_SHA256 set "HL_ACTUAL_SHA256=%%H"
   set "HL_ACTUAL_SHA256=!HL_ACTUAL_SHA256: =!"
   if /i not "!HL_ACTUAL_SHA256!"=="!HOSTLINK_NATIVE_SHA256!" (
-    echo HostLink native helper checksum mismatch. 1>&2
-    del /q "!HOSTLINK_EXE!" >nul 2>nul
     endlocal
-    exit /b 1
+    goto checksum_failed
   )
   endlocal
 )
+if /i "%HL_VERIFY_MODE%"=="download" goto promote_download
+goto run
+
+:promote_download
+move /y "%HOSTLINK_DOWNLOAD%" "%HOSTLINK_CACHE%" >nul
+if errorlevel 1 (
+  echo Warning: could not persist HostLink helper cache at "%HOSTLINK_CACHE%". 1>&2
+  set "HOSTLINK_EXE=%HOSTLINK_DOWNLOAD%"
+  set "HL_EPHEMERAL=1"
+  goto run
+)
+set "HOSTLINK_EXE=%HOSTLINK_CACHE%"
+set "HOSTLINK_DOWNLOAD="
+goto run
+
+:checksum_failed
+if /i "%HL_VERIFY_MODE%"=="cache" (
+  echo Cached HostLink native helper checksum changed; refreshing cache. 1>&2
+  del /q "%HOSTLINK_CACHE%" >nul 2>nul
+  set "HOSTLINK_EXE="
+  set "HL_VERIFY_MODE="
+  goto download
+)
+echo HostLink native helper checksum mismatch. 1>&2
+del /q "%HOSTLINK_DOWNLOAD%" >nul 2>nul
+exit /b 1
 
 :run
 "%HOSTLINK_EXE%" "%HOSTLINK_URL%" "%HOSTLINK_PROFILE%"
 set "HOSTLINK_STATUS=%ERRORLEVEL%"
-if defined HL_DOWNLOADED del /q "%HOSTLINK_EXE%" >nul 2>nul
+if defined HL_EPHEMERAL del /q "%HOSTLINK_EXE%" >nul 2>nul
 exit /b %HOSTLINK_STATUS%
 
 :download_failed
 echo Failed to download HostLink native helper. 1>&2
-del /q "%HOSTLINK_EXE%" >nul 2>nul
+del /q "%HOSTLINK_DOWNLOAD%" >nul 2>nul
 exit /b 1
