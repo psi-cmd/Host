@@ -22,11 +22,11 @@ The repository root is intentionally limited to entrypoints, operator configurat
 - `load-secrets.mjs` — shared `secrets.env` loader.
 - `local_mcp.json` — loopback HTTP/stdio MCP mounts exposed by scope.
 - `host_mcp.json` — optional MCP servers mounted inside `host.ns.mcp`.
-- `gateway/` — gateway assembly, OAuth, logging, article tools, and the page write bridge.
+- `gateway/` — gateway assembly, OAuth, logging, and the page write bridge.
 - `host/` — Host MCP runtime, files, consoles, browser/CDP, observations, and tests.
 - `host-elevated/` — capability-owned implementation, tests, documentation, and resources.
 - `scripts/` — operator scripts and standalone prototypes.
-- `test/` — gateway, article, and configuration integration tests.
+- `test/` — gateway and configuration integration tests.
 - `skills/` — tracked manuals served through `README_FIRST`.
 - `docs/` — detailed operator and protocol documentation.
 - `data/` — runtime logs and OAuth state; not a source-code home.
@@ -66,11 +66,11 @@ npm test
 
 ## MCP surfaces
 
-Builtin scopes are `article_pdf` and `article_content`; shell and file work goes through the `host` scope. Additional scopes come from `local_mcp.json`. A client chooses exposed tools with the endpoint query, for example:
+The gateway has no builtin tools: every scope comes from a `local_mcp.json` mount, and shell and file work goes through the `host` scope. A client chooses exposed tools with the endpoint query, for example:
 
 ```text
 /mcp?scope=host
-/mcp?scope=article_content
+/mcp?scope=host,figma
 ```
 
 `tools/list` exposure and `tools/call` authorization are both scope-aware. ChatGPT bearer tokens terminate at this gateway; southbound MCP credentials are configured separately.

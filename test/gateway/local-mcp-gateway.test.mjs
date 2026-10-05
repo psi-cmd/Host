@@ -84,27 +84,13 @@ test("optional local MCP config warns and continues when a source env variable i
   }
 });
 
-test("parseLocalMcpConfig requires scope and rejects builtin collision", () => {
+test("parseLocalMcpConfig requires a mount scope", () => {
   assert.throws(
     () =>
       parseLocalMcpConfig({
         sources: [{ id: "x", upstream: { type: "http", url: "http://127.0.0.1:9/mcp" } }],
       }),
     /scope/,
-  );
-
-  assert.throws(
-    () =>
-      parseLocalMcpConfig({
-        sources: [
-          {
-            id: "x",
-            scope: "article_pdf",
-            upstream: { type: "http", url: "http://127.0.0.1:9/mcp" },
-          },
-        ],
-      }),
-    /builtin/,
   );
 
   const retiredScope = parseLocalMcpConfig({
@@ -270,7 +256,7 @@ test("registerMountScopes makes normalizeScopeList accept custom scopes", () => 
   registerMountScopes([]);
   assert.deepEqual(normalizeScopeList(["local.files"]), []);
   registerMountScopes(["local.files"]);
-  assert.deepEqual(normalizeScopeList(["local.files", "article_pdf"]), ["local.files", "article_pdf"]);
+  assert.deepEqual(normalizeScopeList(["local.files", "unmounted.scope"]), ["local.files"]);
   registerMountScopes([]);
 });
 

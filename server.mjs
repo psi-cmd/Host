@@ -53,14 +53,6 @@ import {
   setLocalMcpSources,
 } from "./gateway/local-mcp/gateway.mjs";
 
-let articlePdfRuntime = null;
-if (process.env.MCP_ARTICLE_TOOLS_ENABLED === "true") {
-  const { createArticlePdfRuntime } = await import("zotero-pdf-downloader");
-  articlePdfRuntime = await createArticlePdfRuntime();
-} else {
-  console.log("Article tools disabled; set MCP_ARTICLE_TOOLS_ENABLED=true to enable them.");
-}
-
 const localMcpConfig = loadOptionalLocalMcpConfigFile();
 const httpForwarder = createHttpForwarder(localMcpConfig.httpForwards);
 registerMountScopes(localMcpConfig.sources.map((source) => source.scope));
@@ -304,7 +296,6 @@ async function authMiddleware(req, res, next) {
 
 async function handleMcpRequest(req, res) {
   const server = await createToolsServer({
-    articlePdfRuntime,
     enabledAuth: authEnabled,
     exposedScopes: exposedScopesFromRequest(req),
   });
@@ -487,7 +478,6 @@ httpForwarder.attach(httpServer);
 const pageBridgeServer = PAGE_BRIDGE_ENABLED ? startPageBridgeServer() : null;
 const loopbackMcpServer = MCP_LOOPBACK_ENABLED
   ? startLoopbackMcpServer({
-      articlePdfRuntime,
       host: MCP_LOOPBACK_HOST,
       port: MCP_LOOPBACK_PORT,
     })
@@ -502,10 +492,7 @@ function closeServer(server) {
 async function shutdown(signal) {
   console.log(`Received ${signal}; shutting down ${APP_NAME}.`);
   httpForwarder.close();
-  await Promise.all([
-    closeAllGatewaySessions(),
-    articlePdfRuntime?.close(),
-  ]);
+  await closeAllGatewaySessions();
   await Promise.all([
     closeServer(httpServer),
     closeServer(pageBridgeServer),

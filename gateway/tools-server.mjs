@@ -6,8 +6,6 @@ import {
   authEnabled,
   normalizeScopeList,
 } from "../config.mjs";
-import { registerArticleContentTools, ARTICLE_CONTENT_TOOL_REQUIRED_SCOPES } from "./article/content-tools.mjs";
-import { registerArticlePdfTools, ARTICLE_PDF_TOOL_REQUIRED_SCOPES } from "./article/pdf-tools.mjs";
 import {
   gatewayToolRequiresScope,
   getInstructionsForExposedScopes,
@@ -16,35 +14,8 @@ import {
 } from "./local-mcp/gateway.mjs";
 import { resolveUpstreamToolName, toolExposedOnMcp } from "./local-mcp/config.mjs";
 
-export const TOOL_REQUIRED_SCOPES = {
-  ...ARTICLE_PDF_TOOL_REQUIRED_SCOPES,
-  ...ARTICLE_CONTENT_TOOL_REQUIRED_SCOPES,
-};
-
 export function normalizeExposedScopes(scopes) {
   return new Set(normalizeScopeList(scopes));
-}
-
-function skippedToolRegistration() {
-  return {
-    enabled: false,
-    enable() {},
-    disable() {},
-    update() {},
-    remove() {},
-  };
-}
-
-function createScopedToolRegistration(server, exposedScopes) {
-  const allowedScopes = normalizeExposedScopes(exposedScopes);
-
-  return {
-    registerTool(name, config, handler) {
-      const requiredScope = TOOL_REQUIRED_SCOPES[name];
-      if (!requiredScope || !allowedScopes.has(requiredScope)) return skippedToolRegistration();
-      return server.registerTool(name, config, handler);
-    },
-  };
 }
 
 export function requireToolScope(extra, scope, { enabled = authEnabled } = {}) {
@@ -60,9 +31,8 @@ export function requireToolScope(extra, scope, { enabled = authEnabled } = {}) {
 }
 
 /**
- * 挂载工具 (local_mcp source 暴露为 ChatGPT MCP 的) 按挂载 scope 校验, 不落入内置工具名表。
- * 限定在当前 connector 上下文 (exposedScopes) 内, 避免同名冲突:
- *   如挂载工具与内置 read 工具 (scope=read) 同名时。
+ * 挂载工具 (local_mcp source 暴露为 ChatGPT MCP 的) 按挂载 scope 校验。
+ * 限定在当前 connector 上下文 (exposedScopes) 内, 避免不同挂载源的同名工具互相干扰。
  * @returns {{mounted: boolean, missing: string}} mounted=是否挂载工具; missing=缺失的挂载 scope ("" 表示满足)
  */
 function mountedToolScopeInfo(toolName, grantedScopes = [], exposedScopes = []) {
@@ -74,7 +44,7 @@ function mountedToolScopeInfo(toolName, grantedScopes = [], exposedScopes = []) 
   if (exposingScopes.length === 0) return { mounted: false, missing: "" };
   const inContext =
     exposedScopes.length > 0 ? exposingScopes.filter((s) => exposedScopes.includes(s)) : exposingScopes;
-  if (inContext.length === 0) return { mounted: false, missing: "" }; // 当前 connector 上下文没有该挂载工具 → 走内置表
+  if (inContext.length === 0) return { mounted: false, missing: "" }; // 当前 connector 上下文没有该挂载工具
   const accepted = [...new Set(inContext)];
   return {
     mounted: true,
@@ -89,19 +59,10 @@ export function missingToolScopeForMcpBody(body, grantedScopes = [], exposedScop
     if (!message || message.method !== "tools/call") continue;
     const toolName = message.params?.name;
 
-    // 挂载工具优先 (按当前 connector 上下文的挂载 scope); 通过后跳过内置表
+    // 挂载工具按当前 connector 上下文的挂载 scope 校验
     const mountedInfo = mountedToolScopeInfo(toolName, grantedScopes, exposedScopes);
     if (mountedInfo.mounted) {
       if (mountedInfo.missing) return mountedInfo.missing;
-      continue;
-    }
-
-    const requiredScope = TOOL_REQUIRED_SCOPES[toolName];
-    if (requiredScope) {
-      const acceptedScopes = ACCEPTED_SCOPE_ALIASES[requiredScope] ?? [requiredScope];
-      if (!acceptedScopes.some((acceptedScope) => grantedScopes.includes(acceptedScope))) {
-        return requiredScope;
-      }
       continue;
     }
 
@@ -113,41 +74,21 @@ export function missingToolScopeForMcpBody(body, grantedScopes = [], exposedScop
 }
 
 export async function createToolsServer({
-  articlePdfRuntime,
   enabledAuth = authEnabled,
   exposedScopes = [],
 } = {}) {
   const exposedList = normalizeScopeList(exposedScopes);
-  const allowedScopes = normalizeExposedScopes(exposedList);
   const instructions = getInstructionsForExposedScopes(exposedList);
   const server = new McpServer(
     { name: APP_NAME, version: APP_VERSION },
     instructions ? { instructions } : undefined,
   );
-  const toolRegistration = createScopedToolRegistration(server, exposedList);
   const scopedRequireToolScope = (extra, scope) => requireToolScope(extra, scope, { enabled: enabledAuth });
-
-  if (articlePdfRuntime) {
-    registerArticlePdfTools(toolRegistration, {
-      requireToolScope: scopedRequireToolScope,
-      runtime: articlePdfRuntime,
-    });
-    registerArticleContentTools(toolRegistration, {
-      requireToolScope: scopedRequireToolScope,
-      runtime: articlePdfRuntime,
-    });
-  }
-
-  const registeredToolNames = new Set(
-    Object.entries(TOOL_REQUIRED_SCOPES)
-      .filter(([, scope]) => allowedScopes.has(scope))
-      .map(([name]) => name),
-  );
 
   await registerGatewayTools(server, {
     exposedScopes: exposedList,
     enabledAuth,
-    registeredToolNames,
+    registeredToolNames: new Set(),
     requireToolScope: scopedRequireToolScope,
   });
 

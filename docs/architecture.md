@@ -12,7 +12,7 @@ says which one is wrong.
 | Layer | Directory | Purpose | May import |
 |---|---|---|---|
 | Root | `*.mjs` at the top level | Process wiring (`server.mjs`), configuration, helpers shared by several layers (`load-secrets.mjs`, `mcp-config-common.mjs`) | root, `gateway/`, `host/` |
-| Gateway | `gateway/` | Network edge: HTTP, OAuth, IP bans, access logs, MCP mounts, the page write bridge, article tools | root, `gateway/` |
+| Gateway | `gateway/` | Network edge: HTTP, OAuth, IP bans, access logs, MCP mounts, the page write bridge | root, `gateway/` |
 | Host kernel | `host/` | The Host console substrate: execution profiles, files, flow namespaces, mail/task, capability loading, observation | root, `host/` |
 | Capabilities | `host-elevated/<name>/` | One capability per directory: its factory, runtime, doc and tests | root, `host/`, its own directory, `host-elevated/shared/` |
 | Shared capability helpers | `host-elevated/shared/` | Helpers used by two or more capabilities | root, `host/`, `host-elevated/shared/` |

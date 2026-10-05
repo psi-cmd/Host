@@ -3,9 +3,6 @@ import { loadLocalSecrets } from "./load-secrets.mjs";
 
 loadLocalSecrets();
 
-export const ARTICLE_CONTENT_SCOPE = "article_content";
-export const ARTICLE_PDF_SCOPE = "article_pdf";
-
 export const APP_NAME = "chatgpt-tools-app";
 export const APP_VERSION = "0.1.0";
 export const MCP_PATH = "/mcp";
@@ -14,17 +11,14 @@ export const port = Number(process.env.PORT ?? 8787);
 export const host = process.env.HOST ?? "0.0.0.0";
 export const authEnabled = process.env.MCP_REQUIRE_AUTH !== "false";
 
-/** Builtin scopes only; local_mcp mount scopes are registered separately at runtime. */
-export const BUILTIN_OAUTH_SCOPES = [
-  ARTICLE_PDF_SCOPE,
-  ARTICLE_CONTENT_SCOPE,
-];
+/**
+ * Builtin scopes only; local_mcp mount scopes are registered separately at runtime.
+ * The gateway currently has no builtin tools, so every scope comes from a mount.
+ */
+export const BUILTIN_OAUTH_SCOPES = [];
 /** @deprecated Prefer BUILTIN_OAUTH_SCOPES or getKnownScopes(); kept as builtin list for compatibility. */
 export const OAUTH_SCOPES = BUILTIN_OAUTH_SCOPES;
-export const ACCEPTED_SCOPE_ALIASES = {
-  [ARTICLE_PDF_SCOPE]: [ARTICLE_PDF_SCOPE],
-  [ARTICLE_CONTENT_SCOPE]: [ARTICLE_CONTENT_SCOPE],
-};
+export const ACCEPTED_SCOPE_ALIASES = {};
 
 const extraKnownScopes = new Set();
 

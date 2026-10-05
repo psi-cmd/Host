@@ -7,7 +7,6 @@
 - `local-mcp/gateway.mjs` manages southbound clients, catalog rewrites, and tool proxying.
 - `oauth/` contains provider storage and discovery helpers.
 - `logging/` contains HTTP access and page-bridge JSONL logging.
-- `article/` contains article PDF and structured-content tool handlers.
 - `http-forward.mjs` provides generic configured HTTP/Upgrade forwarding to loopback services. It has no HostLink-specific behavior.
 
 ## HostLink reverse profiles
@@ -64,10 +63,7 @@ The bootstrap scripts derive their HostLink URLs inside Host from the incoming r
 
 ## Scopes
 
-Builtin OAuth scopes are:
-
-- `article_pdf` for PDF job start, wait, and cancel.
-- `article_content` for structured article start, wait, get, and cancel.
+The gateway has no builtin tools or builtin OAuth scopes; every scope is a `local_mcp.json` mount scope.
 
 No `scope` query means no tools are exposed. Repeated and comma-separated values are accepted. Tool descriptors retain action-specific security metadata, and calls are checked independently of catalog exposure.
 
@@ -123,10 +119,8 @@ curl -sS -X POST "http://127.0.0.1:10820/v1/local-mcp/reload?scope=host"
 
 The gateway also provides `GET_FUNCTION_SCHEMA` for fetching real schemas on demand. A source may expose its own upstream `README_FIRST` instead of using the synthetic mechanism; Host does this.
 
-## Article tools
+## Retired tools
 
 The former `wsl.shell`, `wsl.shell.control`, and `read` shell/PTY tools were retired in favour of the Host console (`scope=host`).
 
-Article PDF and structured-content tools share one `zotero-pdf-downloader` runtime and browser session. Start a job, poll its wait tool, and page completed structured content with `article_content_get` rather than requesting an entire paper in one response.
-
-Article tools are disabled unless `MCP_ARTICLE_TOOLS_ENABLED=true` is set. Enabling them requires `zotero-pdf-downloader` to be available to Node.js; it is not part of the standard dependency install.
+The former builtin article tools (`article_pdf_*`, `article_content_*` under the `article_pdf` / `article_content` scopes) were removed together with the gateway's `zotero-pdf-downloader` dependency. That project is archived; the gateway no longer bundles domain tools.
