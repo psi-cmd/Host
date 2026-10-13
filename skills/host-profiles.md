@@ -39,6 +39,25 @@ The `timeout` argument of `host_apply` limits that apply, not an already-started
 
 `host.profiles.protocols` provides reusable `bash`, `pwsh`, `node`, and `python` framing for process-backed REPLs. `host.profiles.helpers.ssh.bash(...)` and `.pwsh(...)` build SSH-backed adapters from an SSH-config alias or an option object with fields such as `port`, `identityFile`, `proxyJump`, `configFile`, `sshArgs`, `scpExe`, `scpArgs`, and executable overrides. SSH helpers also expose exact-byte file operations, so registered SSH profiles gain `read`, `readBytes`, `write`, `writeBytes`, and `patch`. Exact file payloads use SCP; write operations upload to a same-directory temporary name and finish with a short remote rename command, while remove/rename control commands may use a forced PTY when needed. Binary file bytes are never encoded into shell text.
 
+`host.profiles.helpers.cdp.page(page)` converts a `host.cdp.attach(...)` or `host.cdp.newPage(...)` handle into a flow-local JavaScript execution adapter. It returns an adapter, not a registered profile: register it explicitly with `host.profiles.register(name, adapter)`. Retain the CDP handle directly on a top-level `host.ns.*` key, since capturing it inside an adapter alone does not prevent apply cleanup from closing the connection:
+
+~~~js
+host.ns.page = await host.cdp.attach({ index: 0 });
+host.profiles.register("chrome-page", host.profiles.helpers.cdp.page(host.ns.page));
+host.ns.chrome = await host.open({ on: "chrome-page" });
+~~~
+
+Later applies may execute unquoted, multiline page JavaScript with a raw console cell:
+
+~~~text
+! host.ns.chrome result
+({ title: document.title, buttons: document.querySelectorAll("button").length })
+! <EOF>
+return result.value;
+~~~
+
+The helper uses CDP `Runtime.evaluate` with `replMode`, `awaitPromise`, and `returnByValue`, allowing top-level `await` and `let` re-declaration as in Chrome DevTools Console. The page execution context persists across calls to the same page, while navigation resets page-side bindings. The run's `value` is JSON-serializable when Chrome can provide one; otherwise the CDP result descriptor is returned. The evaluated value is also printed to stdout for unbound bang cells. Browser `console.log` events remain available on the CDP handle (`on`/`readEvents`) but are not translated into per-command stdout. Closing the Host console does not close the CDP page; closing the CDP handle invalidates the adapter.
+
 Flow-local adapters may provide a `fileOps` object implementing `read`, `readBytes`, `write`, `writeBytes`, and `patch`. Host then routes `{ on: profile }` file APIs through that adapter and advertises the matching capabilities. Adapters without `fileOps` remain execution-only.
 
 ## HostLink-connected profiles

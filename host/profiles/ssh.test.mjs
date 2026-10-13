@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeSshHelperInput, PROFILE_HELPERS } from "./ssh.mjs";
+import { normalizeSshHelperInput } from "./ssh.mjs";
+import { PROFILE_HELPERS } from "./helpers.mjs";
 
 test("ssh options map to both ssh and scp spellings", () => {
   const ssh = normalizeSshHelperInput({

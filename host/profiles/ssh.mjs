@@ -232,9 +232,7 @@ function createSshPowerShellProfile(input = {}) {
   };
 }
 
-export const PROFILE_HELPERS = Object.freeze({
-  ssh: Object.freeze({
-    bash: createSshBashProfile,
-    pwsh: createSshPowerShellProfile,
-  }),
+export const SSH_PROFILE_HELPERS = Object.freeze({
+  bash: createSshBashProfile,
+  pwsh: createSshPowerShellProfile,
 });

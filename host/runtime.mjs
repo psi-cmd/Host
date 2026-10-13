@@ -81,7 +81,7 @@ import {
   failedRunRecord,
   truncateText,
 } from "./profiles/session.mjs";
-import { PROFILE_HELPERS } from "./profiles/ssh.mjs";
+import { PROFILE_HELPERS } from "./profiles/helpers.mjs";
 import { adapterProfileDriver, normalizeDynamicProfile } from "./profiles/adapter.mjs";
 import {
   assertFlowProfileNameFree,
