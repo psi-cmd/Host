@@ -11,6 +11,7 @@ import { startHostAttachServer } from "./attach-server.mjs";
 import { startHostLinkServer } from "./link-server.mjs";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
 import { logHostApply, logHostReadme } from "./apply-log.mjs";
+import { restoreChatGPTMailAtStartup } from "./chatgpt-mail-startup.mjs";
 import { getHostMedia } from "./media-store.mjs";
 import {
   allocateFlowId,
@@ -359,6 +360,9 @@ async function startStdio() {
     );
     startupPhase = "stdio-mcp-startup";
     await server.connect(transport);
+    // Register durable ChatGPT receive-flow listeners even if no agent reloads
+    // its elevated capability after Host restarts. Do not block MCP startup.
+    void restoreChatGPTMailAtStartup().catch((error) => logHostMcpUnhandled("chatgpt-mail-restore", error));
   } catch (error) {
     logHostMcpUnhandled(startupPhase, error);
     await attachServer?.close().catch(() => {});
