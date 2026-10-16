@@ -61,6 +61,7 @@ import { seekText } from "./seek.mjs";
 import { appendHostMail, readHostMailHistory } from "./mail-store.mjs";
 import { readLastHostApplyAt } from "./apply-log.mjs";
 import { processServices } from "./services.mjs";
+import { selfBindingStore } from "./self-binding-store.mjs";
 import {
   completeHostTask,
   getHostTask,
@@ -365,15 +366,30 @@ function setInboxOnMailListener(flowId, callback) {
   return { armed: true, persistent: true, event: "mail", id };
 }
 
-function bindHostSelf(flowId, { provider, activeReceive } = {}) {
+function bindHostSelf(flowId, { provider, activeReceive, target = null, senders = undefined, transfer = false } = {}) {
   const kind = String(provider || "").trim();
   if (!kind) throw new HostEditError("host self binding requires a provider.", flowId);
+  const store = kind === "chatgpt" || kind === "claude" ? selfBindingStore() : null;
+  const persisted = store?.get(flowId) || null;
   const current = hostSelfBindings.get(flowId);
-  if (current && current.provider !== kind) {
-    throw new HostEditError(`Host flow ${flowId} is already bound to ${current.provider}.`, flowId, {
+  const priorProvider = current?.provider || persisted?.provider || null;
+  if (priorProvider && priorProvider !== kind && transfer !== true) {
+    throw new HostEditError(`Host flow ${flowId} is already bound to ${priorProvider}. Explicit provider transfer required.`, flowId, {
       code: "HOST_SELF_ALREADY_BOUND",
     });
   }
+  // Explicit self transfer changes only the provider delivery endpoint. The
+  // Host flow identity and directed mail subscription graph do not change.
+  if (store) {
+    // Promote existing provider-specific sender lists into the Host-owned Self
+    // graph on first bind, then retain that graph on all later transfers.
+    let senderAllowlist = persisted?.senders;
+    if (!senderAllowlist && current?.activeReceive?.list) {
+      senderAllowlist = current.activeReceive.list();
+    }
+    store.set(flowId, { provider: kind, target, senders: senderAllowlist || senders });
+  }
+  if (priorProvider && priorProvider !== kind) setInboxOnMailListener(flowId, null);
   hostSelfBindings.set(flowId, { provider: kind, activeReceive });
   return { id: flowId, provider: kind, activeReceive: Boolean(activeReceive) };
 }
@@ -381,7 +397,7 @@ function bindHostSelf(flowId, { provider, activeReceive } = {}) {
 function createHostSelfApi(flowId) {
   return Object.freeze({
     get id() { return flowId; },
-    get provider() { return hostSelfBindings.get(flowId)?.provider || null; },
+    get provider() { return hostSelfBindings.get(flowId)?.provider || selfBindingStore().get(flowId)?.provider || null; },
     get activeReceive() {
       const implementation = hostSelfBindings.get(flowId)?.activeReceive;
       if (!implementation || ["add", "remove", "list"].some((name) => typeof implementation[name] !== "function")) {
