@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import createGitNexus from './create.mjs';
 
-function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, codingStatus = status, statusError = null, codingStatusError = null, metadataPresent = true, metadata = { pdg: true, stats: { embeddings: 1 } }, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true, repoRoot = null, queryResult = { definitions: [] }, sourceFiles = {} } = {}) {
+function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, codingStatus = status, statusError = null, codingStatusError = null, metadataPresent = true, metadata = { pdg: true, stats: { embeddings: 1 } }, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true, repoRoot = null, hooksDir = null, queryResult = { definitions: [] }, sourceFiles = {} } = {}) {
   const calls = [];
   const backendCalls = [];
   const files = new Map(Object.entries(sourceFiles));
@@ -58,7 +62,7 @@ function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, codingS
         return { status: 0, stdout: repoRoot || profile.cwd, stderr: '' };
       }
       if (line.includes("'git' 'rev-parse' '--path-format=absolute' '--git-path' 'hooks'")) {
-        return { status: 0, stdout: `${profile.cwd}/.git/hooks`, stderr: '' };
+        return { status: 0, stdout: hooksDir || `${profile.cwd}/.git/hooks`, stderr: '' };
       }
       if (line.includes("'git' 'rev-parse' '--path-format=absolute' '--git-path' 'info/exclude'")) {
         return { status: 0, stdout: `${profile.cwd}/.git/info/exclude`, stderr: '' };
@@ -224,6 +228,7 @@ test('analyze returns ready and ensures hook without starting refresh when index
   assert.equal(calls.find(call => call.line.includes("'git' 'rev-parse' 'HEAD'")).profile.timeoutMs, 2500);
   assert.equal(calls.some(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs')), false);
   assert.match(files.get('C:/repo/atlas/.git/hooks/post-commit'), /gitnexus-host-auto-index/);
+  assert.match(files.get('C:/repo/atlas/.git/hooks/post-merge'), /gitnexus-host-auto-index/);
 });
 
 test('analyze uses metadata fast-path for a clean current index', async () => {
@@ -292,9 +297,10 @@ test('analyze treats a bounded coding-status failure as unknown without starting
   assert.equal(calls.some(call => call.line.includes("'node'") && call.line.includes('gitnexus-auto-index.cjs')), false);
 });
 
-test('installHook inserts before a trailing shell exit 0', async () => {
+test('installHook preserves existing commit and merge hooks before a trailing shell exit 0', async () => {
   const { host, files } = mockHost();
   files.set('C:/repo/atlas/.git/hooks/post-commit', '#!/bin/sh\necho existing\nexit 0\n');
+  files.set('C:/repo/atlas/.git/hooks/post-merge', '#!/bin/sh\necho existing-merge\nexit 0\n');
   const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const result = await g.installHook('C:/repo/atlas');
   assert.equal(result.status, 'installed');
@@ -304,12 +310,82 @@ test('installHook inserts before a trailing shell exit 0', async () => {
   assert.ok(marker > 0);
   assert.ok(marker < exit);
   assert.match(hook, /echo existing/);
+  const mergeHook = files.get('C:/repo/atlas/.git/hooks/post-merge');
+  assert.match(mergeHook, /echo existing-merge/);
+  assert.ok(mergeHook.indexOf('# gitnexus-host-auto-index') < mergeHook.lastIndexOf('exit 0'));
   const helper = files.get('C:/repo/atlas/.git/hooks/gitnexus-auto-index.cjs');
   assert.match(helper, /GITNEXUS_ANALYZER_IDENTITY_CACHE_DIR/);
   assert.match(helper, /GITNEXUS_ANALYZER_IDENTITY_IN_PROCESS_GUARDS/);
   assert.match(helper, /GITNEXUS_LBUG_BUFFER_POOL_SIZE/);
   assert.ok(helper.includes('4 * 1024 * 1024 * 1024'));
   assert.match(helper, /--embedding-device', 'dml/);
+});
+
+test('installHook upgrades a commit-only installation in a custom hooksPath and is idempotent', async () => {
+  const hooksDir = 'C:/repo/atlas/.scratch/custom hooks';
+  const existing = '#!/bin/sh\n# gitnexus-host-auto-index\nnode existing-helper.cjs\n';
+  const { host, files, calls } = mockHost({ hooksDir });
+  files.set(`${hooksDir}/post-commit`, existing);
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
+  assert.equal((await g.installHook('C:/repo/atlas')).status, 'installed');
+  assert.equal(files.get(`${hooksDir}/post-commit`), existing);
+  assert.match(files.get(`${hooksDir}/post-merge`), /gitnexus-host-auto-index/);
+  const snapshot = new Map(files);
+  const second = await g.installHook('C:/repo/atlas');
+  assert.equal(second.status, 'present');
+  assert.equal(second.helperUpdated, false);
+  assert.deepEqual(files, snapshot);
+  const chmod = calls.find(call => call.line.includes("'chmod' '+x'"));
+  assert.ok(chmod.line.includes(`${hooksDir}/post-commit`));
+  assert.ok(chmod.line.includes(`${hooksDir}/post-merge`));
+});
+
+for (const event of ['post-commit', 'post-merge']) {
+  test(`installHook reports an incompatible ${event} without partially installing hooks`, async () => {
+    const { host, files } = mockHost();
+    const hookPath = `C:/repo/atlas/.git/hooks/${event}`;
+    const existing = '#!/usr/bin/env python3\nprint("keep me")\n';
+    files.set(hookPath, existing);
+    const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
+    const result = await g.installHook('C:/repo/atlas');
+    assert.equal(result.status, 'conflict');
+    assert.equal(result.reason, `existing-${event}-is-not-shell`);
+    assert.equal(files.get(hookPath), existing);
+    const other = event === 'post-commit' ? 'post-merge' : 'post-commit';
+    assert.equal(files.has(`C:/repo/atlas/.git/hooks/${other}`), false);
+  });
+}
+
+test('installed hooks dispatch direct commits and fast-forward merges to the shared helper', async t => {
+  const scratchRoot = fileURLToPath(new URL('../../.scratch/', import.meta.url));
+  mkdirSync(scratchRoot, { recursive: true });
+  const repoRoot = mkdtempSync(path.join(scratchRoot, 'gitnexus-hooks-'));
+  assert.equal(path.dirname(repoRoot), path.resolve(scratchRoot));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  const hooksDir = path.join(repoRoot, 'custom hooks');
+  mkdirSync(hooksDir);
+  const git = (...args) => execFileSync('git', [
+    '-c', `core.hooksPath=${hooksDir.replaceAll('\\', '/')}`,
+    '-c', 'user.name=Hook Test', '-c', 'user.email=hook-test@example.invalid',
+    '-c', 'commit.gpgSign=false', ...args,
+  ], { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+  git('init', '-q', '-b', 'main');
+  git('commit', '-q', '--allow-empty', '-m', 'initial');
+  const { host, files } = mockHost();
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
+  await g.installHook('C:/repo/atlas');
+  for (const event of ['post-commit', 'post-merge']) {
+    writeFileSync(path.join(hooksDir, event), files.get(`C:/repo/atlas/.git/hooks/${event}`), { mode: 0o755 });
+  }
+  writeFileSync(path.join(hooksDir, 'gitnexus-auto-index.cjs'),
+    "require('node:fs').appendFileSync(require('node:path').join(process.argv[2], 'events.log'), JSON.stringify(process.argv.slice(2)) + '\\n');\n");
+  git('checkout', '-q', '-b', 'topic');
+  git('commit', '-q', '--allow-empty', '-m', 'topic');
+  git('checkout', '-q', 'main');
+  git('merge', '-q', '--ff-only', 'topic');
+  const events = readFileSync(path.join(repoRoot, 'events.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(events.map(event => event[1]), ['post-commit', 'post-merge']);
+  for (const event of events) assert.equal(path.resolve(event[0]), repoRoot);
 });
 
 test('analyze defaults detached builds to index-only with PDG and uncapped embeddings', async () => {

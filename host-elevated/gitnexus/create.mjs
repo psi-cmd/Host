@@ -607,22 +607,28 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
       }
       const joinPath = (base, name) => String(base).replace(/[\/]+$/, "") + "/" + name;
       const helperPath = joinPath(hooksDir, "gitnexus-auto-index.cjs");
-      const postCommitPath = joinPath(hooksDir, "post-commit");
       const profile = { on: rt.on };
       let helperCurrent = null;
       try { helperCurrent = (await host.read(profile, helperPath)).text; } catch {}
       const helperUpdated = helperCurrent !== AUTO_INDEX_SOURCE;
       if (helperUpdated) await host.write(profile, helperPath, AUTO_INDEX_SOURCE);
 
-      let current = "";
-      try { current = (await host.read(profile, postCommitPath)).text; } catch {}
-      let status = "present";
-      if (!current.includes(HOOK_MARKER) && !current.includes("gitnexus-auto-index.cjs")) {
+      const hooks = [];
+      for (const name of ["post-commit", "post-merge"]) {
+        const hookPath = joinPath(hooksDir, name);
+        let current = "";
+        try { current = (await host.read(profile, hookPath)).text; } catch {}
+        const present = current.includes(HOOK_MARKER) || current.includes("gitnexus-auto-index.cjs");
         const firstLine = current.split(/\r?\n/, 1)[0] || "";
         const shellCompatible = !current || /^#!.*(?:\bsh\b|\bbash\b)/.test(firstLine);
-        if (!shellCompatible) {
-          return { status: "conflict", reason: "existing-post-commit-is-not-shell", repoRoot, hooksDir, helperPath, helperUpdated };
+        if (!present && !shellCompatible) {
+          return { status: "conflict", reason: `existing-${name}-is-not-shell`, repoRoot, hooksDir, helperPath, helperUpdated };
         }
+        hooks.push({ hookPath, current, present });
+      }
+      let status = "present";
+      for (const { hookPath, current, present } of hooks) {
+        if (present) continue;
         const block = [
           HOOK_MARKER,
           'repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0',
@@ -630,17 +636,17 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
           "",
         ].join("\n");
         if (!current) {
-          await host.write(profile, postCommitPath, "#!/bin/sh\n" + block);
+          await host.write(profile, hookPath, "#!/bin/sh\n" + block);
         } else if (/(?:^|\n)[ \t]*exit[ \t]+0[ \t]*(?:\n)?$/.test(current)) {
           const next = current.replace(/([ \t]*exit[ \t]+0[ \t]*(?:\n)?)$/, block + "$1");
-          await host.write(profile, postCommitPath, next);
+          await host.write(profile, hookPath, next);
         } else {
           const prefix = current.endsWith("\n") ? "" : "\n";
-          await host.write(profile, postCommitPath, current + prefix + block);
+          await host.write(profile, hookPath, current + prefix + block);
         }
         status = "installed";
       }
-      try { await exec(rt.on, repoRoot, ["chmod", "+x", helperPath, postCommitPath], { timeoutMs: 2500 }); } catch {}
+      try { await exec(rt.on, repoRoot, ["chmod", "+x", helperPath, ...hooks.map(hook => hook.hookPath)], { timeoutMs: 2500 }); } catch {}
       return { status, repoRoot, hooksDir, helperPath, helperUpdated };
     },
     analyze: async (path, o = {}) => {

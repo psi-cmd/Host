@@ -9,6 +9,8 @@ host.ns.repo ??= (await host.elevated.load('gitnexus')).repo(path)
 const result = await host.ns.repo.query('structural question')
 ```
 
+`repo.installHook()` installs both `post-commit` and `post-merge` in Git's effective hooks directory, including a configured `core.hooksPath`. Re-running it upgrades older commit-only installations without duplicating hooks. Successful merges, including fast-forwards, enqueue the same detached index refresh as direct commits. Existing shell hooks are preserved; incompatible hook interpreters are reported as conflicts.
+
 Keep the bound repository facade on a stable top-level `host.ns` key across applies. The `??=` form above only loads GitNexus on first use of that flow; later applies reuse the same facade directly. If one flow works with multiple repositories, give each binding a distinct `host.ns` key rather than overwriting one binding with another.
 
 `repo(path)` binds repository identity synchronously and returns an immediately usable facade. Do **not** await it in normal code; an old `await gitnexus.repo(path)` remains harmless because awaiting a plain object returns that object immediately. Canonicalization through `git rev-parse --show-toplevel` and `.gitnexus/` local-state governance are resolved lazily once by the first real repository operation, then cached by that facade. Windows-hosted paths use windows-bash; native WSL paths use wsl-ubuntu. Bound graph calls reject repo/cwd overrides; bind another object for another repository.
