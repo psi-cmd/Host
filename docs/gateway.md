@@ -134,10 +134,11 @@ under its own scope:
   whole manual instead of the pinned section.
 - `workspace` is pinned at the start of every apply. In a realm flow `host.workspace` has only
   `get()`.
-- A realm call without `id` allocates a flow of that realm; with an `id` it must name a flow of
-  the same realm (otherwise `HOST_REALM_FLOW_MISMATCH`). The binding is stored in
-  `.cache/host-realms.json` and belongs to the flow, so the flow keeps its realm even when it is
-  later reached through the full `host` scope.
+- A realm call without `id` allocates a flow of that realm; with an `id` it adopts that flow into
+  the realm, so its next `README_FIRST` returns the realm manual in full. Set `"strict": true` to
+  accept only flows created in the realm (others fail with `HOST_REALM_FLOW_MISMATCH`). The
+  binding is stored in `.cache/host-realms.json` and belongs to the flow, so the flow keeps its
+  realm even when it is later reached through the full `host` scope.
 - A realm and `host` both name their tools `README_FIRST`/`host_apply`; one connector request
   should mount only one of them, or rename one through `toolOverrides`.
 
