@@ -378,6 +378,7 @@ function parseLocalMcpSource(entry, index, { filePath, configDir, seenIds, seenS
       ? ""
       : assertNonEmptyString(entry.shareUpstreamWith, `${sourceLabel}.shareUpstreamWith`),
     ensure,
+    upstreamMeta: validateUpstreamMeta(entry.upstreamMeta, sourceLabel),
     README_FIRST: readmeFirstPath,
     upstream: parsedUpstream,
     upstreamAuth,
@@ -386,6 +387,15 @@ function parseLocalMcpSource(entry, index, { filePath, configDir, seenIds, seenS
   seenIds.add(id);
   seenScopes.add(scope);
   return source;
+}
+
+// Opaque per-mount request metadata; the gateway forwards it as tools/call _meta.
+function validateUpstreamMeta(raw, sourceLabel) {
+  if (raw == null) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`${sourceLabel}: upstreamMeta must be an object.`);
+  }
+  return Object.keys(raw).length ? JSON.parse(JSON.stringify(raw)) : null;
 }
 
 /**

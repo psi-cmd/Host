@@ -798,6 +798,16 @@ function handleUpstreamFailure(session, error) {
   return error;
 }
 
+// A mount's upstreamMeta travels as request _meta so a shared upstream can tell
+// which mount a call came through; the gateway does not interpret it.
+function upstreamToolRequest(source, upstreamName, args) {
+  return {
+    name: upstreamName,
+    arguments: remapToolArguments(source, upstreamName, args ?? {}),
+    ...(source.upstreamMeta ? { _meta: source.upstreamMeta } : {}),
+  };
+}
+
 async function callUpstreamTool(session, request) {
   try {
     return await session.client.callTool(request);
@@ -898,10 +908,7 @@ export async function callGatewayTool(scope, name, args = {}) {
   }
 
   const session = await ensureSession(source);
-  return callUpstreamTool(session, {
-    name: upstreamName,
-    arguments: remapToolArguments(source, upstreamName, args ?? {}),
-  });
+  return callUpstreamTool(session, upstreamToolRequest(source, upstreamName, args));
 }
 
 /** Page-bridge path: invoke a write tool by flattened name (scope resolved from catalog). */
@@ -924,10 +931,7 @@ export async function callPageBridgeWriteTool(name, args = {}) {
   }
 
   const session = await ensureSession(source);
-  return callUpstreamTool(session, {
-    name: upstreamName,
-    arguments: remapToolArguments(source, upstreamName, args ?? {}),
-  });
+  return callUpstreamTool(session, upstreamToolRequest(source, upstreamName, args));
 }
 
 function instructionsForExposedScopes(exposedScopeList) {

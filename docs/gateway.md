@@ -98,6 +98,50 @@ original MCP error code. Intentional closes do not
 invoke the supervisor: config reload keeps using its existing probe/restart path, while normal
 gateway shutdown does not start a replacement.
 
+A source with `"shareUpstreamWith": "<owner scope>"` reuses the owner's upstream session
+instead of starting its own; it must repeat the owner's `upstream`/`upstreamAuth` and exposes
+only its own `export` selection. Because the process is shared, a sharing source cannot change
+how the upstream starts. It can instead declare `upstreamMeta`, an object the gateway attaches
+unchanged as `_meta` on every `tools/call` it forwards for that mount. The gateway does not
+interpret it; the upstream uses it to tell which mount a call came through.
+
+### Host realms
+
+Host reads `upstreamMeta["host/realm"]` to serve a narrowed view of the same Host process
+under its own scope:
+
+```json
+{
+  "id": "js-shell-example",
+  "scope": "host.example",
+  "shareUpstreamWith": "host",
+  "upstreamMeta": {
+    "host/realm": {
+      "name": "example",
+      "README_FIRST": "skills/host-realms/example.md",
+      "workspace": { "on": "windows-bash", "cwd": "C:/Users/me/projects/ExampleProject" }
+    }
+  },
+  "upstream": { "...": "same as host" },
+  "export": { "allowTools": ["README_FIRST", "host_eval"] }
+}
+```
+
+- `README_FIRST` (relative to the Host repository root) replaces the Host manual. It may use
+  `{{elevated_catalog}}`. Without a `## Pinned invariants` section, a repeated `README_FIRST`
+  returns the whole manual instead of the pinned section.
+- `workspace` is pinned at the start of every apply. In a realm flow `host.workspace` has only
+  `get()`.
+- A realm call without `id` allocates a flow of that realm; with an `id` it must name a flow of
+  the same realm (otherwise `HOST_REALM_FLOW_MISMATCH`). The binding is stored in
+  `.cache/host-realms.json` and belongs to the flow, so the flow keeps its realm even when it is
+  later reached through the full `host` scope.
+- A realm and `host` both name their tools `README_FIRST`/`host_apply`; one connector request
+  should mount only one of them, or rename one through `toolOverrides`.
+
+A realm shapes what an agent is told and where it starts. It is not a security boundary: Host
+code runs in `node:vm`, and shell profiles can leave the workspace. Use it for trusted agents.
+
 Reload mounts without restarting the HTTP gateway:
 
 ```bash

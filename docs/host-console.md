@@ -35,6 +35,8 @@ Copy/paste interactive bootstraps are served at `/host-link/exec.js?profile=<nam
 
 Use `host.read`, `host.readBytes`, `host.replace`, `host.write`, `host.writeBytes`, and `host.patch`. `read`/`write` are UTF-8 text views; `readBytes`/`writeBytes` preserve exact bytes. Relative paths on built-in file profiles require the flow-local `host.workspace` to be set; absolute paths describe themselves. Current HostLink SHELL clients advertise `files-v1` and move file bytes over a dedicated chunked message channel instead of embedding payloads in shell source; older SHELL clients remain compatible but expose only the legacy text write/patch lowering. Prefer absolute paths when targeting a connected profile. `host.patch` accepts complete Codex V4A patches.
 
+A flow created through a Host realm mount (see [gateway.md](gateway.md#host-realms)) gets that realm's README_FIRST manual and a workspace pinned at the start of every apply; its `host.workspace` exposes only `get()`.
+
 Every apply-local string has synchronous `seek(patterns, { maxChars? })`, which projects literal/RegExp matches into a bounded plain string with source coordinates and context. The default budget is 12,000 characters.
 
 ## Raw cells

@@ -600,6 +600,36 @@ test("a media-style scope shares its owner's process but exposes only its own to
   }
 });
 
+test("a sharing scope forwards its upstreamMeta as tools/call _meta", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const upstream = { command: process.execPath, args: [fixture], env: { FAKE_STDIO_SHARED_STATE: "true" } };
+  const realm = { "host/realm": { name: "lab", workspace: { on: "windows-bash", cwd: "C:/lab" } } };
+  const { sources } = parseLocalMcpConfig({ sources: [
+    { id: "owner", scope: "local.owner", upstream, export: { allowTools: ["meta_stdio"] } },
+    {
+      id: "lab", scope: "local.lab", shareUpstreamWith: "local.owner", upstream,
+      upstreamMeta: realm, export: { allowTools: ["meta_stdio"] },
+    },
+  ] });
+  assert.equal(sources[0].upstreamMeta, null);
+  registerMountScopes(sources.map((source) => source.scope));
+  setLocalMcpSources(sources);
+  try {
+    const owner = await callGatewayTool("local.owner", "meta_stdio", {});
+    assert.equal(JSON.parse(owner.content[0].text)?.["host/realm"], undefined);
+    const lab = await callGatewayTool("local.lab", "meta_stdio", {});
+    assert.deepEqual(JSON.parse(lab.content[0].text)["host/realm"], realm["host/realm"]);
+  } finally {
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+  }
+  assert.throws(
+    () => parseLocalMcpConfig({ sources: [{ id: "bad", scope: "local.bad", upstream, upstreamMeta: [] }] }),
+    /upstreamMeta must be an object/,
+  );
+});
+
 test("gateway automatically respawns a stdio upstream after it exits", async () => {
   const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-ensure-"));

@@ -151,7 +151,7 @@ export function buildHostApplyEntry({
   return entry;
 }
 
-export function buildHostReadmeEntry({ id, full, effectiveManualSha256 } = {}) {
+export function buildHostReadmeEntry({ id, full, effectiveManualSha256, realm } = {}) {
   return {
     at: new Date().toISOString(),
     pid: process.pid,
@@ -159,6 +159,7 @@ export function buildHostReadmeEntry({ id, full, effectiveManualSha256 } = {}) {
     id: id == null ? null : String(id),
     mode: full ? "full" : "pinned",
     effectiveManualSha256: effectiveManualSha256 == null ? null : String(effectiveManualSha256),
+    ...(realm ? { realm: String(realm) } : {}),
   };
 }
 

@@ -43,6 +43,11 @@ if (process.env.FAKE_STDIO_SHARED_STATE === "true") {
     { description: "Recall the string from this process", inputSchema: {} },
     async () => ({ content: [{ type: "text", text: `${remembered}:${process.pid}` }] }),
   );
+  server.registerTool(
+    "meta_stdio",
+    { description: "Echo the request _meta seen by this process", inputSchema: {} },
+    async (_args, extra) => ({ content: [{ type: "text", text: JSON.stringify(extra?._meta ?? null) }] }),
+  );
 }
 if (process.env.FAKE_STDIO_ENABLE_CRASH === "true") {
   server.registerTool(
