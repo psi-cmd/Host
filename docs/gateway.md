@@ -128,8 +128,10 @@ under its own scope:
 ```
 
 - `README_FIRST` (relative to the Host repository root) replaces the Host manual. It may use
-  `{{elevated_catalog}}`. Without a `## Pinned invariants` section, a repeated `README_FIRST`
-  returns the whole manual instead of the pinned section.
+  `{{elevated_catalog}}` for the whole catalog or `{{elevated_catalog:gitnexus,chatgpt}}` for
+  only the named capabilities. This trims the manual only; `host.elevated` still loads any
+  capability. Without a `## Pinned invariants` section, a repeated `README_FIRST` returns the
+  whole manual instead of the pinned section.
 - `workspace` is pinned at the start of every apply. In a realm flow `host.workspace` has only
   `get()`.
 - A realm call without `id` allocates a flow of that realm; with an `id` it must name a flow of

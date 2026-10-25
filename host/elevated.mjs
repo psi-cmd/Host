@@ -121,10 +121,17 @@ export function renderElevatedCatalog(items = []) {
   return lines.length > 0 ? lines.join("\n") : "*(none)*";
 }
 
+// `{{elevated_catalog}}` lists every capability; `{{elevated_catalog:a,b}}`
+// lists only the named ones, in that order.
+const ELEVATED_CATALOG_PATTERN = /\{\{elevated_catalog(?::([^}]*))?\}\}/g;
+
 export function applyElevatedCatalogToSkill(skillText, items = listElevatedCapabilities()) {
   const text = String(skillText ?? "");
-  if (!text.includes(ELEVATED_CATALOG_TOKEN)) return text;
-  return text.split(ELEVATED_CATALOG_TOKEN).join(renderElevatedCatalog(items));
+  return text.replace(ELEVATED_CATALOG_PATTERN, (_token, names) => {
+    if (names == null) return renderElevatedCatalog(items);
+    const selected = names.split(",").map((name) => name.trim()).filter(Boolean);
+    return renderElevatedCatalog(selected.map((name) => items.find((item) => item?.name === name)).filter(Boolean));
+  });
 }
 
 export function storedSourceToRegisterable(source) {

@@ -87,6 +87,19 @@ test("applyElevatedCatalogToSkill replaces the skill token", () => {
   assert.equal(applyElevatedCatalogToSkill("no token", [{ name: "lab", usageLine: "x" }]), "no token");
 });
 
+test("applyElevatedCatalogToSkill can list only named capabilities", () => {
+  const items = [
+    { name: "lab", usageLine: "lab line." },
+    { name: "repo", usageLine: "repo line." },
+    { name: "mail", usageLine: "mail line." },
+  ];
+  assert.equal(
+    applyElevatedCatalogToSkill("{{elevated_catalog: repo, lab, missing }}", items),
+    "- `repo` — repo line.\n- `lab` — lab line.",
+  );
+  assert.equal(applyElevatedCatalogToSkill("{{elevated_catalog:missing}}", items), "*(none)*");
+});
+
 test("host-console skill has the elevated catalog token", () => {
   const skill = fs.readFileSync(new URL("../skills/host-console.md", import.meta.url), "utf8");
   assert.equal(skill.includes(ELEVATED_CATALOG_TOKEN), true);
