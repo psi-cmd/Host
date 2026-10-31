@@ -1,3 +1,4 @@
+import { finishApplyEffects, abortApplyEffects } from './apply-effects.mjs';
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -1661,9 +1662,15 @@ async function runEphemeralJs(
   try {
     return await turnstileApplyGate.run(gateStore, () => {
       const run = vm.runInContext(`(async (${dispatcherName}) => {\n${source}\n})`, sandbox);
-      const pending = run(dispatcher);
+      const pending = run(dispatcher).then(value => finishApplyEffects(value, applyGate), error => {
+        abortApplyEffects(applyGate, error);
+        throw error;
+      });
       return Promise.race([pending, deadline.expired, applyTimers.errored]);
     });
+  } catch (error) {
+    abortApplyEffects(applyGate, error);
+    throw error;
   } finally {
     applyTimers.dispose();
     deadline.dispose();
