@@ -91,12 +91,23 @@ Each source declares a unique non-builtin `scope` and either a loopback HTTP ups
 HTTP upstreams must be loopback. Stdio upstreams accept Cursor-style `command`, `args`, `env`, and `cwd`; `${ENV_VAR}` interpolation uses the gateway environment. ChatGPT bearer tokens never pass through to an upstream. HTTP credentials use `upstreamAuth` (`none`, `bearer`, or `header`); stdio sources do not use it.
 
 Gateway-owned stdio sources may opt into supervision with
-`"ensure": { "restart": true, "disconnectHint": "..." }`. Unexpected child exits and MCP
-request timeouts evict the unhealthy session, close its transport, and start one replacement.
+`"ensure": { "restart": true, "disconnectHint": "..." }`. Unexpected child exits and
+catalog/liveness request timeouts evict the unhealthy session, close its transport, and start one replacement.
+An individual `tools/call` timeout does not retire a healthy upstream or discard its
+in-process state: the operation's outcome is unknown and it is never replayed automatically.
 `disconnectHint` is optional; when set, it is appended to the failure without replacing the
 original MCP error code. Intentional closes do not
 invoke the supervisor: config reload keeps using its existing probe/restart path, while normal
 gateway shutdown does not start a replacement.
+
+An owning source may set `requestTimeoutMs` for forwarded `tools/call` requests
+(positive integer, at most 2147483647 ms; omitted uses the SDK's 60000 ms default).
+Shared mounts inherit the owner's limit. Host uses 900000 ms so bounded external
+waits can outlive its separately paused local JavaScript deadline. This is a total
+request wall-clock limit, not the Host `timeout` argument or a capability's own
+operation timeout. It does not disable those bounds, guarantee rollback on timeout,
+or change the deadline of the client calling the gateway. Zero/null/Infinity do not
+disable the SDK timer and are rejected; no progress-reset or retry loop is added.
 
 A source with `"shareUpstreamWith": "<owner scope>"` reuses the owner's upstream session
 instead of starting its own; it must repeat the owner's `upstream`/`upstreamAuth` and exposes

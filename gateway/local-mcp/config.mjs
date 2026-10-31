@@ -343,6 +343,11 @@ function parseLocalMcpSource(entry, index, { filePath, configDir, seenIds, seenS
   }
 
   const parsedUpstream = validateUpstream(entry.upstream, sourceLabel, { configDir });
+  const requestTimeoutMs = entry.requestTimeoutMs;
+  if (requestTimeoutMs !== undefined &&
+      (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0 || requestTimeoutMs > 2_147_483_647)) {
+    throw new Error(`${sourceLabel}.requestTimeoutMs must be a positive integer no greater than 2147483647.`);
+  }
   const upstreamAuth = validateUpstreamAuth(entry.upstreamAuth, sourceLabel);
   let ensure = null;
   if (entry.ensure != null) {
@@ -378,6 +383,7 @@ function parseLocalMcpSource(entry, index, { filePath, configDir, seenIds, seenS
       ? ""
       : assertNonEmptyString(entry.shareUpstreamWith, `${sourceLabel}.shareUpstreamWith`),
     ensure,
+    ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }),
     upstreamMeta: validateUpstreamMeta(entry.upstreamMeta, sourceLabel),
     README_FIRST: readmeFirstPath,
     upstream: parsedUpstream,

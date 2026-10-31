@@ -785,8 +785,8 @@ async function refreshUpstreamTools(session, { forceRefresh = false } = {}) {
   rebuildToolScopeIndex();
 }
 
-function handleUpstreamFailure(session, error) {
-  if (error?.code === ErrorCode.RequestTimeout && session.source.ensure?.restart) {
+function handleUpstreamFailure(session, error, { retireOnTimeout = true } = {}) {
+  if (retireOnTimeout && error?.code === ErrorCode.RequestTimeout && session.source.ensure?.restart) {
     void retireSession(session, { restart: true });
   }
 
@@ -810,9 +810,14 @@ function upstreamToolRequest(source, upstreamName, args) {
 
 async function callUpstreamTool(session, request) {
   try {
-    return await session.client.callTool(request);
+    return await session.client.callTool(request, undefined, {
+      timeout: session.source.requestTimeoutMs,
+    });
   } catch (error) {
-    throw handleUpstreamFailure(session, error);
+    // A tool may still be doing useful bounded external work. Its caller's
+    // deadline is not evidence that the transport or process died; never kill
+    // shared namespaces or replay the operation merely because its reply is late.
+    throw handleUpstreamFailure(session, error, { retireOnTimeout: false });
   }
 }
 

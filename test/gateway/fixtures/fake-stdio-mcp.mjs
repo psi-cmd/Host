@@ -30,6 +30,22 @@ server.registerTool(
 );
 if (process.env.FAKE_STDIO_SHARED_STATE === "true") {
   let remembered = "";
+  let mutations = 0;
+  server.registerTool(
+    "slow_remember_stdio",
+    { description: "Mutate once before delayed reply", inputSchema: { text: z.string(), delay: z.number() } },
+    async ({ text, delay }) => {
+      remembered = text;
+      mutations += 1;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      return { content: [{ type: "text", text: JSON.stringify({ remembered, mutations, pid: process.pid }) }] };
+    },
+  );
+  server.registerTool(
+    "state_stdio",
+    { description: "Inspect process state without mutation", inputSchema: {} },
+    async () => ({ content: [{ type: "text", text: JSON.stringify({ remembered, mutations, pid: process.pid }) }] }),
+  );
   server.registerTool(
     "remember_stdio",
     { description: "Remember a string in this process", inputSchema: { text: z.string() } },

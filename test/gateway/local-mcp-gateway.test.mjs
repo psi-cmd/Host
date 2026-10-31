@@ -220,6 +220,51 @@ test("parseLocalMcpConfig accepts stdio command/args/env like Cursor mcp.json", 
   );
 });
 
+test("source tool request timeout is explicit, bounded, and defaults to SDK behavior", () => {
+  const entry = { id: "bounded", scope: "local.bounded", upstream: { url: "http://127.0.0.1:7101/mcp" } };
+  const parse = value => parseLocalMcpConfig({ sources: [{ ...entry, ...value }] }).sources[0];
+  assert.equal(parse({}).requestTimeoutMs, undefined);
+  assert.equal(parse({ requestTimeoutMs: 900000 }).requestTimeoutMs, 900000);
+  for (const requestTimeoutMs of [null, 0, -1, 1.5, Infinity, NaN, 2147483648, "900000"]) {
+    assert.throws(() => parse({ requestTimeoutMs }), /requestTimeoutMs/);
+  }
+});
+
+test("slow tool timeout preserves shared upstream state; configured longer wait succeeds without replay", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const owner = {
+    id: "bounded-owner", scope: "local.bounded-owner", requestTimeoutMs: 40,
+    ensure: { restart: true, disconnectHint: "STATE LOST" },
+    upstream: { type: "stdio", command: process.execPath, args: [fixture], env: { FAKE_STDIO_SHARED_STATE: "true" } },
+    upstreamAuth: { type: "none" }, export: { allowTools: ["*"], toolOverrides: {} },
+  };
+  const shared = { ...owner, id: "bounded-shared", scope: "local.bounded-shared", shareUpstreamWith: owner.scope,
+    requestTimeoutMs: 1, ensure: null };
+  const state = async () => JSON.parse((await callGatewayTool(shared.scope, "state_stdio", {})).content[0].text);
+  registerMountScopes([owner.scope, shared.scope]);
+  setLocalMcpSources([owner, shared]);
+  try {
+    await listGatewayToolsForScope(owner.scope);
+    const before = await state();
+    await assert.rejects(callGatewayTool(shared.scope, "slow_remember_stdio", { text: "late", delay: 120 }), error => {
+      assert.equal(error.code, ErrorCode.RequestTimeout);
+      assert.doesNotMatch(error.message, /STATE LOST/);
+      assert.equal(error.data.timeout, 40, "shared mount uses owner timeout");
+      return true;
+    });
+    const during = await state();
+    assert.deepEqual(during, { remembered: "late", mutations: 1, pid: before.pid });
+    setLocalMcpSources([{ ...owner, requestTimeoutMs: 1000 }, shared]);
+    const completed = JSON.parse((await callGatewayTool(shared.scope, "slow_remember_stdio", { text: "finished", delay: 150 })).content[0].text);
+    assert.deepEqual(completed, { remembered: "finished", mutations: 2, pid: before.pid });
+    assert.deepEqual(await state(), completed, "late completion does not re-execute prior mutation");
+  } finally {
+    await closeAllGatewaySessions();
+    setLocalMcpSources([]);
+    registerMountScopes([]);
+  }
+});
+
 test("stdioTransportEnv restores Windows command-resolution variables", () => {
   const env = stdioTransportEnv(
     { CUSTOM: "yes" },
