@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { applyDeadlineGate } from './turnstile.mjs';
 import { finishApplyEffects, abortApplyEffects, registerApplyEffect, registerApplyValue } from './apply-effects.mjs';
 
@@ -22,4 +23,19 @@ test('abort reaches only current apply effects; cross-flow and expired calls rej
     const cause=new Error('failure');abortApplyEffects(gate,cause);assert.equal(aborted,cause);
     gate.active=false;assert.throws(()=>registerApplyEffect({},'f'),{code:'HOST_APPLY_INACTIVE'});
   });
+});
+
+test('deferred results traverse VM data records without flattening capability instances',async()=>{
+  class Capability {
+    constructor() { Object.defineProperty(this, 'unsafe', {enumerable:true,get(){throw Error('must not traverse capability');}}); }
+    method(){return 'retained';}
+  }
+  const capability=new Capability(), deferred={};
+  registerApplyValue(deferred,async()=>7);
+  const value=vm.runInNewContext('({nested:[deferred,capability],plain:Object.create(null)})',{deferred,capability});
+  const result=await finishApplyEffects(value,{active:true});
+  assert.equal(result.nested[0],7);
+  assert.equal(result.nested[1],capability);
+  assert.equal(result.nested[1].method(),'retained');
+  assert.deepEqual(result.plain,{});
 });

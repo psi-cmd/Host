@@ -26,7 +26,13 @@ export async function finishApplyEffects(value, gate) {
     const resolver = resolvers.get(item);
     if (resolver) return visit(await resolver());
     if (seen.has(item)) return seen.get(item);
-    if (!Array.isArray(item) && Object.prototype.toString.call(item) !== '[object Object]') return item;
+    // Only traverse data containers. Preserve class/capability identity for the
+    // existing JSON projector (for example Playwright Page -> its public stub).
+    // VM-created records have another realm's Object.prototype.
+    const prototype = Object.getPrototypeOf(item);
+    if (!Array.isArray(item) && prototype !== null &&
+        (Object.getPrototypeOf(prototype) !== null ||
+         Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value?.name !== 'Object')) return item;
     const result = Array.isArray(item) ? [] : {};
     seen.set(item, result);
     for (const key of Object.keys(item)) Object.defineProperty(result, key, { value: await visit(item[key]), enumerable: true, writable: true, configurable: true });
