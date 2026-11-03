@@ -468,8 +468,9 @@ app.use((req, res) => {
   res.status(404).type("text/plain").send("Not Found");
 });
 
-const httpServer = app.listen(port, host, () => {
-  console.log(`${APP_NAME} listening on http://${host}:${port}${MCP_PATH}`);
+const httpServer = app.listen({ port, host, ipv6Only: false }, () => {
+  const displayHost = host.includes(":") ? `[${host}]` : host;
+  console.log(`${APP_NAME} listening on http://${displayHost}:${httpServer.address().port}${MCP_PATH}`);
   console.log(`Public MCP URL: ${mcpUrl.href}`);
   console.log(`OAuth ${authEnabled ? `enabled with issuer ${issuerUrl.href}` : "disabled"}`);
   console.log(`HTTP access log: ${MCP_HTTP_LOG_FILE}`);

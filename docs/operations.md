@@ -17,6 +17,12 @@ npm install
 
 The wrappers retain deployment defaults for port `10820`, public origin `https://home.example.com/`, and log redirection. Set `MCP_PUBLIC_ORIGIN` to move the deployment to another public hostname; MCP, OAuth, and HostLink public URLs are derived from that one origin. Plain `npm start` uses the configuration defaults from `config.mjs`, including port `8787`.
 
+All entry points default the public listener to `HOST=::` with dual-stack support,
+accepting both IPv6 and IPv4 connections. Both wrappers respect explicit `HOST`
+and `PORT` settings; set `HOST=127.0.0.1` for IPv4 loopback or `HOST=0.0.0.0` for
+IPv4-only service. The wrapper paths can be invoked from any working directory.
+The page bridge and loopback MCP listeners keep their separate loopback defaults.
+
 ## OAuth
 
 OAuth is enabled by default. Discovery, dynamic registration, authorization, token, and revocation routes are served by the gateway. `/authorize` displays a passcode form; the passcode belongs in `secrets.env`, not in the public issuer URL.

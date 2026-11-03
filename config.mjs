@@ -8,7 +8,7 @@ export const APP_VERSION = "0.1.0";
 export const MCP_PATH = "/mcp";
 
 export const port = Number(process.env.PORT ?? 8787);
-export const host = process.env.HOST ?? "0.0.0.0";
+export const host = process.env.HOST ?? "::";
 export const authEnabled = process.env.MCP_REQUIRE_AUTH !== "false";
 
 /**
