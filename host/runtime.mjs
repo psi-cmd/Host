@@ -1155,22 +1155,22 @@ export function createHostApi(
     gui: createHostGuiApi(),
     desktop: createHostDesktopApi(),
     frida: {
-      async list() {
+      async list(options) {
         if (!applyGate.active) {
           throw new HostEditError("host.frida.list is only valid during this apply", flowId);
         }
         try {
-          return await listHostFridaProcesses();
+          return await listHostFridaProcesses(options);
         } catch (error) {
           throw HostEditError.wrap(error, flowId);
         }
       },
-      async attach(target) {
+      async attach(target, options) {
         if (!applyGate.active) {
           throw new HostEditError("host.frida.attach is only valid during this apply", flowId);
         }
         try {
-          const handle = await attachHostFrida(target);
+          const handle = await attachHostFrida(target, options);
           applyGate.extraIds.add(handle.id);
           return handle;
         } catch (error) {

@@ -126,9 +126,40 @@ function modulePrelude(name) {
   return `const module = Process.getModuleByName(${JSON.stringify(String(name))});\n`;
 }
 
+// An explicit control endpoint selects the Frida device another owner already
+// exposes (for example ExampleProject's target.status().fridaControl.endpoint.address),
+// so scripts run in that owner's agent. Naming one never falls back to local
+// injection: a second agent in the same process is what the endpoint avoids.
+function controlEndpoint(options) {
+  if (options == null) return null;
+  if (typeof options !== "object" || Array.isArray(options)) {
+    throw new Error("host.frida options must be an object such as { address: '127.0.0.1:PORT' }.");
+  }
+  if (!("address" in options)) {
+    if ("token" in options) throw new Error("host.frida token requires an address.");
+    return null;
+  }
+  const address = typeof options.address === "string" ? options.address.trim() : "";
+  if (!/^[^\s:]+:\d{1,5}$/.test(address) || Number(address.slice(address.lastIndexOf(":") + 1)) > 65535) {
+    throw new Error("host.frida address must be 'HOST:PORT' naming an existing Frida control endpoint; local injection is not used as a fallback.");
+  }
+  if (options.token != null && typeof options.token !== "string") throw new Error("host.frida token must be a string.");
+  return { address, token: options.token ?? null };
+}
+
+async function fridaDevice(endpoint) {
+  if (!endpoint) return fridaImpl.getLocalDevice();
+  try {
+    return await fridaImpl.getDeviceManager().addRemoteDevice(endpoint.address, endpoint.token == null ? {} : { token: endpoint.token });
+  } catch (error) {
+    throw new Error(`Frida control endpoint ${endpoint.address} is not reachable: ${error?.message || error}`);
+  }
+}
+
 class HostFridaSession {
-  constructor({ id, device, session, process }) {
+  constructor({ id, device, session, process, address = null }) {
     this.id = id;
+    this.address = address;
     this.device = device;
     this.session = session;
     this.pid = Number(process.pid);
@@ -323,6 +354,7 @@ function createSessionHandle(owner) {
     id: owner.id,
     pid: owner.pid,
     processName: owner.processName,
+    address: owner.address,
     get closed() {
       return owner.closed || boolMember(owner.session, "isDetached");
     },
@@ -376,17 +408,31 @@ export function setHostFridaForTest(value) {
   fridaImpl = value || frida;
 }
 
-export async function listHostFridaProcesses() {
-  const device = await fridaImpl.getLocalDevice();
-  const processes = await device.enumerateProcesses();
+export async function listHostFridaProcesses(options) {
+  const endpoint = controlEndpoint(options);
+  const device = await fridaDevice(endpoint);
+  let processes;
+  try {
+    processes = await device.enumerateProcesses();
+  } catch (error) {
+    if (!endpoint) throw error;
+    throw new Error(`Frida control endpoint ${endpoint.address} is not reachable: ${error?.message || error}`);
+  }
   return processes.map(publicProcess).sort((a, b) => a.pid - b.pid);
 }
 
-export async function attachHostFrida(target) {
-  const device = await fridaImpl.getLocalDevice();
-  const process = await resolveTarget(device, target);
-  const session = await device.attach(process.pid);
-  const owner = new HostFridaSession({ id: allocateFridaId(), device, session, process });
+export async function attachHostFrida(target, options) {
+  const endpoint = controlEndpoint(options);
+  const device = await fridaDevice(endpoint);
+  let process, session;
+  try {
+    process = await resolveTarget(device, target);
+    session = await device.attach(process.pid);
+  } catch (error) {
+    if (!endpoint) throw error;
+    throw new Error(`Frida control endpoint ${endpoint.address}: ${error?.message || error}`);
+  }
+  const owner = new HostFridaSession({ id: allocateFridaId(), device, session, process, address: endpoint?.address ?? null });
   sessions.set(owner.id, owner);
   return createSessionHandle(owner);
 }

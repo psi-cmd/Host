@@ -185,3 +185,35 @@ test("Frida eval results carry bytes as hex instead of losing them in JSON", () 
   const standalone = new Function(`return (${encodeFridaEvalValue.toString()})`)();
   assert.deepEqual(standalone(new Uint8Array([1, 2]).buffer, 16), { bytes: 2, hex: "0102" });
 });
+
+test("an explicit control endpoint attaches through that device and never injects locally", async () => {
+  const fake = fakeFrida();
+  const calls = [];
+  setHostFridaForTest({
+    getLocalDevice: () => assert.fail("must never fall back to local injection"),
+    getDeviceManager: () => ({
+      async addRemoteDevice(address, options) {
+        calls.push([address, options]);
+        if (address === "127.0.0.1:1") throw new Error("connection refused");
+        return fake.runtime.getLocalDevice();
+      },
+    }),
+  });
+  try {
+    assert.deepEqual(await listHostFridaProcesses({ address: " 127.0.0.1:31941 " }), [{ pid: 10, name: "alpha.exe" }, { pid: 20, name: "beta.exe" }]);
+    const handle = await attachHostFrida("alpha.exe", { address: "127.0.0.1:31941", token: "t" });
+    assert.equal(handle.address, "127.0.0.1:31941");
+    assert.equal(handle.pid, 10);
+    assert.deepEqual((await handle.eval("return 1;")).value, { answer: 42 });
+    assert.deepEqual(calls, [["127.0.0.1:31941", {}], ["127.0.0.1:31941", { token: "t" }]]);
+    await handle.close();
+    assert.equal(fake.attached[0].isDetached, true);
+    await assert.rejects(() => attachHostFrida(10, { address: "127.0.0.1:1" }), /control endpoint 127\.0\.0\.1:1 is not reachable: connection refused/);
+    for (const bad of [{ address: "" }, { address: 27042 }, { address: "127.0.0.1" }, { address: "127.0.0.1:99999" }, { address: null }, { token: "t" }, "127.0.0.1:1"]) {
+      await assert.rejects(() => attachHostFrida(10, bad), /host\.frida/);
+    }
+  } finally {
+    await closeAllHostFridaSessions();
+    setHostFridaForTest();
+  }
+});
