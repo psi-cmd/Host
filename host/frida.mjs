@@ -71,14 +71,46 @@ function connectSignal(signal, handler) {
   };
 }
 
+// Runs inside the target's Frida runtime (embedded with toString()), so it must
+// stay self-contained. JSON alone turns an ArrayBuffer into {} and a typed
+// array into an index-keyed object; bytes cross as { bytes, hex } instead.
+// Values with their own toJSON (NativePointer, Int64, UInt64) are left to it.
+export function encodeFridaEvalValue(value, maxBytes) {
+  const seen = [];
+  const visit = (item) => {
+    if (item instanceof ArrayBuffer || ArrayBuffer.isView(item)) {
+      const view = item instanceof ArrayBuffer ? new Uint8Array(item) : new Uint8Array(item.buffer, item.byteOffset, item.byteLength);
+      if (view.length > maxBytes) {
+        throw new Error("Frida eval result holds " + view.length + " bytes; the inline limit is " + maxBytes + ". Read in smaller ranges.");
+      }
+      let hex = "";
+      for (let i = 0; i < view.length; i++) hex += (view[i] < 16 ? "0" : "") + view[i].toString(16);
+      return { bytes: view.length, hex };
+    }
+    if (item === null || typeof item !== "object" || typeof item.toJSON === "function") return item;
+    if (seen.indexOf(item) !== -1) throw new Error("Frida eval result is cyclic.");
+    seen.push(item);
+    let out;
+    if (Array.isArray(item)) out = item.map(visit);
+    else {
+      out = {};
+      for (const key of Object.keys(item)) out[key] = visit(item[key]);
+    }
+    seen.pop();
+    return out;
+  };
+  return visit(value);
+}
+
 function evalWrapper(source, token) {
   return `
 (async () => {
   try {
+    const __hostEncode = ${encodeFridaEvalValue.toString()};
     const __hostValue = await (async () => {
 ${String(source)}
     })();
-    send({ __hostFridaEval: ${JSON.stringify(token)}, ok: true, value: __hostValue === undefined ? null : __hostValue });
+    send({ __hostFridaEval: ${JSON.stringify(token)}, ok: true, value: __hostValue === undefined ? null : __hostEncode(__hostValue, ${MAX_FRIDA_INLINE_DATA_BYTES}) });
   } catch (__hostError) {
     send({
       __hostFridaEval: ${JSON.stringify(token)},
