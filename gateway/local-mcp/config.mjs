@@ -87,7 +87,14 @@ function validateHttpForwards(value, filePath) {
     if (upstream.pathname !== "/" || upstream.search || upstream.hash) {
       throw new Error(`${label}.upstream must name only a loopback HTTP origin; request paths are preserved.`);
     }
-    return { path: normalizedPath, upstream: upstream.origin };
+    if (entry.stripPrefix != null && typeof entry.stripPrefix !== "boolean") {
+      throw new Error(`${label}.stripPrefix must be a boolean.`);
+    }
+    return {
+      path: normalizedPath,
+      upstream: upstream.origin,
+      ...(entry.stripPrefix != null ? { stripPrefix: entry.stripPrefix } : {}),
+    };
   });
 }
 

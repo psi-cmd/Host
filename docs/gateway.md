@@ -69,7 +69,19 @@ No `scope` query means no tools are exposed. Repeated and comma-separated values
 
 ## `local_mcp.json`
 
-Each source declares a unique non-builtin `scope` and either a loopback HTTP upstream or a stdio command. Top-level `httpForwards` optionally maps public path prefixes to loopback HTTP origins; request paths are preserved and standard WebSocket Upgrade traffic is proxied transparently. The default file remains at the repository root; override it with `MCP_LOCAL_MCP_FILE`.
+Each source declares a unique non-builtin `scope` and either a loopback HTTP upstream or a stdio command. Top-level `httpForwards` optionally maps public path prefixes to loopback HTTP origins; request paths are preserved by default and standard WebSocket Upgrade traffic is proxied transparently. Set `stripPrefix: true` on a route to remove its public prefix for both HTTP and Upgrade requests (`/pi-web` and `/pi-web/` become `/`, `/pi-web/api/x?q=1` becomes `/api/x?q=1`). This does not rewrite response bodies, redirects, or cookies. The default file remains at the repository root; override it with `MCP_LOCAL_MCP_FILE`.
+
+### Pi Web in WSL
+
+The checked-in forwards expose `/pi-web` at Pi Web's default `http://127.0.0.1:30141` through WSL localhost forwarding. Start Pi Web separately inside WSL:
+
+```bash
+PI_WEB_ALLOWED_HOSTS=home.example.com pi-web --no-open
+```
+
+Include any other public proxy hostnames in `PI_WEB_ALLOWED_HOSTS` (comma-separated). The gateway does not manage the Pi Web process or apply MCP OAuth to HTTP forwards; Pi Web's own `PI_WEB_PASSWORD` controls its authentication.
+
+Pi Web 0.16.0 is built for the origin root: its scripts, API calls and public assets use absolute paths. The config therefore also forwards `/_next`, `/api`, `/login`, `/icons`, `/favicon.ico`, `/provider-icons.svg`, `/manifest.webmanifest`, `/sw.js`, and `/offline.html` to the same port. Reserve those paths for Pi Web. The gateway root remains its health page; upstream links that navigate to `/` (including PWA launch and default post-login destinations) reach that page. Use `/login?next=/pi-web` for password login. A fully isolated subpath, including PWA links, requires upstream base-path support.
 
 `local_mcp.json` is optional. A source that fails validation is skipped with a warning while valid sources remain mounted. If the file itself or its top-level configuration is invalid, the gateway warns and starts without local MCP mounts or HTTP forwards.
 

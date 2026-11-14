@@ -38,13 +38,21 @@ test("local_mcp config accepts generic loopback HTTP forwards", () => {
   });
   assert.deepEqual(parsed.httpForwards, [{ path: "/host-link", upstream: "http://127.0.0.1:8792" }]);
   assert.throws(() => parseLocalMcpConfig({ httpForwards: [{ path: "/x", upstream: "http://example.com" }], sources: [] }), /loopback/);
+  assert.deepEqual(parseLocalMcpConfig({
+    httpForwards: [{ path: "/pi-web/", upstream: "http://127.0.0.1:30141", stripPrefix: true }], sources: [],
+  }).httpForwards, [{ path: "/pi-web", upstream: "http://127.0.0.1:30141", stripPrefix: true }]);
+  assert.throws(() => parseLocalMcpConfig({
+    httpForwards: [{ path: "/x", upstream: "http://127.0.0.1:30141", stripPrefix: "true" }], sources: [],
+  }), /stripPrefix must be a boolean/);
 });
 
-test("generic HTTP forward proxies ordinary requests and Upgrade streams", async (t) => {
+for (const stripPrefix of [false, true]) {
+test(`generic HTTP forward proxies ordinary requests and Upgrade streams (stripPrefix=${stripPrefix})`, async (t) => {
   const upstream = http.createServer((req, res) => {
     res.end(`${req.url}|${req.headers["x-forwarded-host"] || ""}`);
   });
   upstream.on("upgrade", (req, socket, head) => {
+    assert.equal(req.url, stripPrefix ? "/connect?token=a%2Fb" : "/bridge/connect?token=a%2Fb");
     socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n");
     if (head.length) socket.write(head);
     socket.pipe(socket);
@@ -52,7 +60,7 @@ test("generic HTTP forward proxies ordinary requests and Upgrade streams", async
   const upstreamAddress = await listen(upstream);
   t.after(() => upstream.close());
 
-  const forwarder = createHttpForwarder([{ path: "/bridge", upstream: `http://127.0.0.1:${upstreamAddress.port}` }]);
+  const forwarder = createHttpForwarder([{ path: "/bridge", upstream: `http://127.0.0.1:${upstreamAddress.port}`, stripPrefix }]);
   const outer = http.createServer((req, res) => forwarder.handle(req, res, () => { res.statusCode = 404; res.end("no"); }));
   forwarder.attach(outer);
   const outerAddress = await listen(outer);
@@ -66,11 +74,19 @@ test("generic HTTP forward proxies ordinary requests and Upgrade streams", async
       res.on("end", () => resolve(text));
     }).once("error", reject);
   });
-  assert.equal(body, "/bridge/a?b=1|public.example");
+  assert.equal(body, `${stripPrefix ? "/a" : "/bridge/a"}?b=1|public.example`);
+  for (const path of ["/bridge", "/bridge/", "/bridge?x=a%2Fb", "/bridge-other"]) {
+    const response = await fetch(`http://127.0.0.1:${outerAddress.port}${path}`);
+    if (path === "/bridge-other") {
+      assert.equal(response.status, 404);
+    } else {
+      assert.equal(await response.text(), `${stripPrefix ? path.replace(/^\/bridge/, "").replace(/^(\?|$)/, "/$1") : path}|127.0.0.1:${outerAddress.port}`);
+    }
+  }
 
   const client = net.createConnection({ host: "127.0.0.1", port: outerAddress.port });
   await new Promise((resolve, reject) => { client.once("connect", resolve); client.once("error", reject); });
-  client.write("GET /bridge/connect HTTP/1.1\r\nHost: public.example\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\nfirst");
+  client.write("GET /bridge/connect?token=a%2Fb HTTP/1.1\r\nHost: public.example\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\nfirst");
   const upgraded = await readUntil(client, Buffer.from("\r\n\r\n"));
   assert.match(upgraded.head.toString("utf8"), /^HTTP\/1\.1 101/);
   let echoed = upgraded.rest.toString("utf8");
@@ -81,6 +97,7 @@ test("generic HTTP forward proxies ordinary requests and Upgrade streams", async
   assert.equal(second, "second");
   client.destroy();
 });
+}
 
 test("generic HTTP forward replays a JSON body already consumed by Express", async (t) => {
   const upstream = http.createServer((req, res) => {

@@ -21,7 +21,7 @@ function upstreamOptions(route, req) {
     hostname: upstream.hostname,
     port: upstream.port || undefined,
     method: req.method,
-    path: `${incoming.pathname}${incoming.search}`,
+    path: `${route.stripPrefix ? incoming.pathname.slice(route.path.length) || "/" : incoming.pathname}${incoming.search}`,
     headers,
   };
 }
