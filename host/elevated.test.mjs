@@ -100,14 +100,12 @@ test("applyElevatedCatalogToSkill can list only named capabilities", () => {
   assert.equal(applyElevatedCatalogToSkill("{{elevated_catalog:missing}}", items), "*(none)*");
 });
 
-test("host-console skill has the elevated catalog token", () => {
-  const skill = fs.readFileSync(new URL("../skills/host-console.md", import.meta.url), "utf8");
-  assert.equal(skill.includes(ELEVATED_CATALOG_TOKEN), true);
-  assert.match(skill, /### Available/);
-  assert.match(skill, /For a new capability, first inspect one peer's/);
-  assert.match(skill, /await host\.elevated\.register/);
-  assert.match(skill, /Host-process ESM factory/);
-  assert.match(skill, /npm root -g/);
+test("capability authoring guidance is available on demand", async () => {
+  const result = await runHostEdit('return host.doc("elevated");');
+  assert.match(result.value, /For a new capability, first inspect one peer's/);
+  assert.match(result.value, /await host\.elevated\.register/);
+  assert.match(result.value, /Host-process ESM factory/);
+  assert.match(result.value, /npm root -g/);
 });
 
 test("importElevatedFactory refreshes the full transitive capability module graph", async () => {

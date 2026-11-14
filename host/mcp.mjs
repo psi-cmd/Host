@@ -134,7 +134,9 @@ function readmeTelemetry(flowId) {
 
 export function buildHostReadmeFirstManual(realm = null) {
   const manual = fs.readFileSync(realm?.readme || HOST_SKILL_PATH, "utf8");
-  return applyElevatedCatalogToSkill(manual, listElevatedCapabilities());
+  return manual.includes("{{elevated_catalog")
+    ? applyElevatedCatalogToSkill(manual, listElevatedCapabilities())
+    : manual;
 }
 
 function realmErrorResult(id, error) {
@@ -305,7 +307,7 @@ export function createJsShellMcpServer({ mediaMode = "inline" } = {}) {
     {
       title: "README_FIRST",
       description:
-        "Bootstrap/orient one Host flow. Omit id to allocate a flow id and receive the full Host manual. Call once before the first normal Host use of that flow, then reuse the same id directly for later Host calls; do not call README_FIRST merely between tool-result continuations or host_apply calls. Call it again only when Host or an explicit handoff/subtask contract requires re-orientation.",
+        "Bootstrap/orient one Host flow. Omit id to allocate a flow id and receive the Host startup guide. Read host.doc(topic) for detailed contracts. Call once before the first normal Host use of that flow, then reuse the same id directly for later Host calls; do not call README_FIRST merely between tool-result continuations or host_apply calls. Call it again only when Host or an explicit handoff/subtask contract requires re-orientation.",
       inputSchema: {
         id: z
           .string()
@@ -328,13 +330,13 @@ export function createJsShellMcpServer({ mediaMode = "inline" } = {}) {
     {
       title: "Host eval",
       description:
-        "JavaScript host-console edit with access to the 'host' global and bounded String.prototype.seek(patterns, { maxChars? }) context projection. Before the first normal use of a Host flow, call README_FIRST once for the syntax; do not repeat it between host_apply calls. First-column bang raw cells can embed unescaped run, console, write, and complete V4A patch payloads. Example: 'const r = await host.run({ on: \"windows-bash\" }, \"pwd\"); return r;'",
+        "JavaScript host-console edit with access to the 'host' global and bounded String.prototype.seek(patterns, { maxChars? }) context projection. Before the first normal use of a Host flow, call README_FIRST once for the startup guide; do not repeat it between host_apply calls. Use host.doc(topic) for detailed contracts. First-column bang raw cells can embed unescaped run, console, write, and complete V4A patch payloads. Example: 'const r = await host.run({ on: \"windows-bash\" }, \"pwd\"); return r;'",
       inputSchema: {
         code: z
           .string()
           .min(1)
           .describe(
-            "JavaScript host-console edit. host is in scope and every string has seek(patterns, { maxChars? }) for bounded relevant context. Before the first normal use of a Host flow, call README_FIRST once for the complete grammar; do not repeat it between host_apply calls. First-column '! <profile> run|console|write|patch ...' raw cells end at '! <EOF>' and keep their payload outside JavaScript string escaping. Profiles are windows-bash, windows-pwsh, or wsl-<distro>.",
+            "JavaScript host-console edit. host is in scope and every string has seek(patterns, { maxChars? }) for bounded relevant context. Before the first normal use of a Host flow, call README_FIRST once to start the flow; do not repeat it between host_apply calls. Read host.doc('bang') for full raw-cell grammar. First-column '! <profile> run|console|write|patch ...' raw cells end at '! <EOF>' and keep their payload outside JavaScript string escaping. Profiles are windows-bash, windows-pwsh, or wsl-<distro>.",
           ),
         timeout: z
           .number()

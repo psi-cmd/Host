@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   bangHintForFailure,
+  buildHostReadmeFirstManual,
   createJsShellMcpServer,
   handleHostEvalTool,
   handleHostMediaTool,
@@ -159,6 +160,33 @@ test("README_FIRST returns full text once per flow per effective manual hash", (
 
   const otherFlow = resolveReadmeFirst({ id: "hreadme02", manualText: changedManual });
   assert.equal(otherFlow.full, true);
+});
+
+test("catalog changes leave default startup receipts alone but update opted-in realm manuals", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "host-doc-catalog-"));
+  const previous = process.env.HOST_ELEVATED_DIR;
+  process.env.HOST_ELEVATED_DIR = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HOST_ELEVATED_DIR;
+    else process.env.HOST_ELEVATED_DIR = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.join(root, "fixture"));
+  const metaFile = path.join(root, "fixture", "meta.json");
+  const writeMeta = (usageLine) => fs.writeFileSync(metaFile, JSON.stringify({ name: "fixture", usageLine }));
+  writeMeta("catalog version one");
+  const realmFile = path.join(root, "realm.md");
+  fs.writeFileSync(realmFile, README_FIXTURE + "\n{{elevated_catalog:fixture}}\n");
+  const realm = { readme: realmFile };
+  const startup = resolveReadmeFirst({ manualText: buildHostReadmeFirstManual() });
+  const realmStartup = resolveReadmeFirst({ manualText: buildHostReadmeFirstManual(realm) });
+  assert.doesNotMatch(startup.text, /catalog version one/);
+  assert.match(realmStartup.text, /catalog version one/);
+  writeMeta("catalog version two");
+  assert.equal(resolveReadmeFirst({ id: startup.id, manualText: buildHostReadmeFirstManual() }).full, false);
+  const changedRealm = resolveReadmeFirst({ id: realmStartup.id, manualText: buildHostReadmeFirstManual(realm) });
+  assert.equal(changedRealm.full, true);
+  assert.match(changedRealm.text, /catalog version two/);
 });
 
 test("current Host flow can invalidate its README receipt for conversation handoff", async () => {

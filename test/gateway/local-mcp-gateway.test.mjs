@@ -959,11 +959,10 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     assert.match(skillText, /Pinned invariants/);
     assert.match(skillText, /host\.ns/);
     assert.match(skillText, /host\.observe\.image/);
-    assert.match(skillText, /Large strings/);
     assert.match(skillText, /seek\(patterns/);
-    assert.match(skillText, /host\.message/);
-    assert.match(skillText, /mail:\[\{from,text\}\]/);
-    assert.match(skillText, /### Available/);
+    assert.match(skillText, /host\.doc/);
+    assert.match(skillText, /host\.elevated\.list/);
+    assert.doesNotMatch(skillText, /### Available/);
     assert.doesNotMatch(skillText, /\{\{elevated_catalog\}\}/);
     assert.doesNotMatch(skillText, /Write tools \(live catalog\)/);
     assert.doesNotMatch(skillText, /persistent realm/);
@@ -977,6 +976,15 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     assert.ok(pinnedSection, "the full manual has a separate pinned section");
     assert.equal(compactReadme.content[0].text.split("\n\n").slice(1).join("\n\n"), pinnedSection);
     assert.doesNotMatch(compactReadmeText, /console\.log\(r\.stdout\)/);
+
+    const topicResult = await callGatewayTool("host", "host_apply", {
+      id: readmeFlow,
+      edit: 'return { tasks: host.doc("tasks"), messaging: host.doc("messaging") };',
+    });
+    const topicPayload = JSON.parse(topicResult.content[0].text);
+    assert.equal(topicPayload.id, readmeFlow);
+    assert.match(topicPayload.value.tasks, /producerFlowId/);
+    assert.match(topicPayload.value.messaging, /mail:\[\{from,text\}\]/);
 
     const onboardedApply = await callGatewayTool("host", "host_apply", {
       id: readmeFlow,

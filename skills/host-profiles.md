@@ -1,6 +1,6 @@
 # Host profiles
 
-Use this manual when the ordinary Windows/WSL choices in `README_FIRST` are not enough. `host.profiles.list()` discovers the execution worlds currently visible to the flow, `host.profiles.get(name)` inspects one entry, and `host.profiles.doc()` returns this document.
+Read this manual before using persistent/admin consoles or advanced execution features. `host.profiles.list()` discovers the execution worlds currently visible to the flow, `host.profiles.get(name)` inspects one entry, and `host.profiles.doc()` (also `host.doc("profiles")`) returns this document.
 
 ## Model
 
@@ -18,16 +18,37 @@ Profile rows expose `capabilities`. Connected interactive profiles also expose `
 
 - `windows-bash` — native Git Bash. Prefer it for ordinary Windows repository and CLI work when Bash syntax is convenient.
 - `windows-pwsh` — native PowerShell 7. Prefer it for Windows-native administration and PowerShell syntax.
-- `windows-pwsh-admin` — elevated PowerShell 7. It is console-only. JavaScript may create and bind its console with `host.open({ on: "windows-pwsh-admin" })`, but privileged commands must execute through first-column raw bang console cells. If UAC outlives an apply deadline, approve the existing prompt and reclaim the same flow-scoped console; never issue a second UAC request for that pending session.
+- `windows-pwsh-admin` — elevated PowerShell 7, console-only. Read Administrative consoles below before use.
 - `wsl-<distro>` — Bash inside the named WSL distribution, for example `wsl-ubuntu`. Use this when the command or filesystem semantics should belong to that Linux guest rather than Windows.
 
 Built-ins lock shell syntax, quoting, cwd conversion, and launcher. Do not pass transport overrides such as `kind`, `distro`, `shell`, or `via` to `host.run`/`host.open`; select the intended profile with `on` instead.
 
 ## Running and retaining execution
 
-`host.run({ on, cwd?, timeoutMs?, maxOutputChars? }, source)` is one-shot. A `cd` performed inside one run does not mutate later runs. `host.open({ on, cwd? })` creates a persistent console/session; retain it on a top-level `host.ns.*` key if it must survive the current apply.
+`host.run({ on, cwd?, timeoutMs?, maxOutputChars? }, line)` starts a fresh process each time; its `cd` does not affect later calls. Chain dependent commands in one payload, use a workspace, or keep a console. Independent runs may use `Promise.all`. Run records contain `status` plus a serialized JavaScript `error`: normal process exits, including nonzero statuses, have `error: null`; timeouts have `error.name === "TimeoutError"` and `error.code === "HOST_COMMAND_TIMEOUT"`; spawn, stream, and capture failures retain their JavaScript error name and available system fields. One-shot output may be a tail; inspect `stdoutTruncated`, `stderrTruncated`, or `outputTruncated` and raise `maxOutputChars` when needed.
 
-The `timeout` argument of `host_apply` limits that apply, not an already-started child command. Use a command/profile timeout when the child itself must stop. Runs return status/stdout/stderr/error metadata and interactive direct-execution profiles may additionally return a JSON-safe `value`.
+`host.open({ on, cwd? })` creates a persistent console/session; retain it directly on a top-level `host.ns.*` key. Interactive direct-execution profiles may additionally return a JSON-safe `value` in their run record.
+
+A console exposes readonly profile metadata, accumulated `output`, `lastResult`, and `read() -> { text, truncated }`, which drains unread output. `lastResult` preserves the most recent terminal run record even when its originating apply already timed out. Runs on one console are queued. `close()` drops that console; `await host.close()` drops this flow's user namespace, workspace, retained handles, and local profiles.
+
+`timeout` on `host_apply` is only the apply execution deadline and does not cancel an in-flight console command. Pending admin startup is also preserved; see Administrative consoles below for UAC recovery. If a child itself must stop by a deadline, use an OS-level timeout or leave work on a retained console and poll later. A lone `exit` closes a persistent console; use a child such as `bash -c "exit 7"` when only its status matters.
+
+## Administrative consoles
+
+Read `host.doc("bang")` for the raw-cell grammar and result binding.
+
+`windows-pwsh-admin` is console-only. JavaScript may create/bind it with `host.open`; direct `host.run`, admin handle `.run`, and admin `host.ns.console.run` command execution are rejected with a bang-syntax hint. Execute privileged commands as literal raw cells:
+
+~~~text
+host.ns.admin = await host.open({ on: "windows-pwsh-admin" });
+! host.ns.admin adminResult
+$path = 'C:\Program Files'
+Get-ChildItem -LiteralPath $path | Select-Object -First 3
+! <EOF>
+return { status: adminResult.status, stdout: adminResult.stdout, stderr: adminResult.stderr };
+~~~
+
+Reuse this console with `! host.ns.admin result` (bound record), `! host.ns.admin` (unbound summary), or the full profile form. If the apply deadline arrives before approval, Host reports `waiting for UAC` and keeps the pending startup alive. Approve the existing prompt, then repeat the `host.open(...)` binding above on the same flow; Host reuses that session. Do not issue a second UAC request.
 
 ## Flow-local adapters
 

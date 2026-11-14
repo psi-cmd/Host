@@ -44,6 +44,7 @@ import {
 } from "./profiles/protocols.mjs";
 import { FLOW_ID_RULE, isValidFlowId } from "./flow-id.mjs";
 import { errorCodeOf, GENERIC_ERROR_CODE, HostError } from "./errors.mjs";
+import { readHostDoc } from "./docs.mjs";
 import {
   forgetFlowApplyActivity,
   hasFlowApplyActivity,
@@ -448,8 +449,6 @@ export { detachConnectedProfile, listConnectedProfiles };
 export function normalizeSpawnProfile(opts = {}, dynamicProfiles = null) {
   return bindProfile(opts, dynamicProfiles).target;
 }
-
-const HOST_PROFILES_DOC_PATH = new URL("../skills/host-profiles.md", import.meta.url);
 
 function publicJsError(value) {
   if (value == null) return null;
@@ -1009,6 +1008,7 @@ export function createHostApi(
     return { ...decoded.stub, id: media.id };
   };
   const hostApi = {
+    doc: readHostDoc,
     get id() {
       return flowId;
     },
@@ -1023,7 +1023,7 @@ export function createHostApi(
       protocols: PROFILE_PROTOCOLS,
       helpers: PROFILE_HELPERS,
       doc() {
-        return fs.readFileSync(HOST_PROFILES_DOC_PATH, "utf8");
+        return readHostDoc("profiles");
       },
       list() {
         return listFlowProfiles(flowId);

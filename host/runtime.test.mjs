@@ -1004,7 +1004,14 @@ return { workspace: host.workspace.get(), here: here.stdout.trim() };
 });
 
 test("host.profiles.doc exposes advanced profile guidance while README keeps common built-ins inline", async () => {
-  const result = await runHostEdit(`return { doc: host.profiles.doc(), profiles: host.profiles.list() };`);
+  const result = await runHostEdit(`return {
+    doc: host.profiles.doc(),
+    sameDoc: host.doc("profiles"),
+    topics: host.doc(),
+    profiles: host.profiles.list()
+  };`);
+  assert.equal(result.value.doc, result.value.sameDoc);
+  assert.match(result.value.topics, /host\.doc\("tasks"\)/);
   assert.match(result.value.doc, /# Host profiles/);
   assert.match(result.value.doc, /HostLink-connected profiles/);
   assert.match(result.value.doc, /Run Package|package execution context/);
@@ -1018,6 +1025,14 @@ test("host.profiles.doc exposes advanced profile guidance while README keeps com
   assert.match(readme, /`wsl-<distro>`/);
   assert.match(readme, /host\.profiles\.doc\(\)/);
   assert.doesNotMatch(readme, /\/host-link\/exec\.wl\?profile=/);
+});
+
+test("host.doc failures expose the topic error and discovery names through apply", async () => {
+  await assert.rejects(runHostEdit('return host.doc("../secrets.env");'), (error) => {
+    assert.equal(error.code, "HOST_DOC_TOPIC_UNKNOWN");
+    assert.ok(error.details.topics.includes("profiles"));
+    return true;
+  });
 });
 
 test("host.profiles.inject caches helper source under .cache/profile and reuses state", async () => {
