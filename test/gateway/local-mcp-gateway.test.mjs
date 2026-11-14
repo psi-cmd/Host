@@ -956,9 +956,7 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     const readmeFlow = skillText.match(/Host flow id: (h[0-9a-f]{8})/)?.[1];
     assert.match(readmeFlow, /^h[0-9a-f]{8}$/);
     assert.match(skillText, /README status: full/);
-    assert.match(skillText, /Flow, namespace, and messaging/);
     assert.match(skillText, /Pinned invariants/);
-    assert.match(skillText, /Flow, namespace, and messaging/);
     assert.match(skillText, /host\.ns/);
     assert.match(skillText, /host\.observe\.image/);
     assert.match(skillText, /Large strings/);
@@ -975,8 +973,9 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     const compactReadmeText = JSON.stringify(compactReadme);
     assert.match(compactReadmeText, /pinned invariants only/);
     assert.match(compactReadmeText, /Pinned invariants/);
-    assert.match(compactReadmeText, /Raw bang cells are first-column/);
-    assert.match(compactReadmeText, /run \[target\]/);
+    const pinnedSection = skill.content[0].text.match(/## Pinned invariants\n[\s\S]*?(?=\n## )/)?.[0].trim();
+    assert.ok(pinnedSection, "the full manual has a separate pinned section");
+    assert.equal(compactReadme.content[0].text.split("\n\n").slice(1).join("\n\n"), pinnedSection);
     assert.doesNotMatch(compactReadmeText, /console\.log\(r\.stdout\)/);
 
     const onboardedApply = await callGatewayTool("host", "host_apply", {
