@@ -16,6 +16,7 @@ import {
   resolveReadmeFirst,
 } from "./mcp.mjs";
 import { clearHostMedia } from "./media-store.mjs";
+import { readHostDoc } from "./docs.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
 
 function runInlineModule(source) {
@@ -162,7 +163,7 @@ test("README_FIRST returns full text once per flow per effective manual hash", (
   assert.equal(otherFlow.full, true);
 });
 
-test("catalog changes leave default startup receipts alone but update opted-in realm manuals", (t) => {
+test("catalog changes update default startup and opted-in realm manuals and receipts", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "host-doc-catalog-"));
   const previous = process.env.HOST_ELEVATED_DIR;
   process.env.HOST_ELEVATED_DIR = root;
@@ -180,13 +181,25 @@ test("catalog changes leave default startup receipts alone but update opted-in r
   const realm = { readme: realmFile };
   const startup = resolveReadmeFirst({ manualText: buildHostReadmeFirstManual() });
   const realmStartup = resolveReadmeFirst({ manualText: buildHostReadmeFirstManual(realm) });
-  assert.doesNotMatch(startup.text, /catalog version one/);
+  assert.match(startup.text, /catalog version one/);
   assert.match(realmStartup.text, /catalog version one/);
-  writeMeta("catalog version two");
   assert.equal(resolveReadmeFirst({ id: startup.id, manualText: buildHostReadmeFirstManual() }).full, false);
+  writeMeta("catalog version two");
+  const changedStartup = resolveReadmeFirst({ id: startup.id, manualText: buildHostReadmeFirstManual() });
+  assert.equal(changedStartup.full, true);
+  assert.match(changedStartup.text, /catalog version two/);
+  assert.doesNotMatch(changedStartup.text, /catalog version one/);
   const changedRealm = resolveReadmeFirst({ id: realmStartup.id, manualText: buildHostReadmeFirstManual(realm) });
   assert.equal(changedRealm.full, true);
   assert.match(changedRealm.text, /catalog version two/);
+});
+
+test("startup exposes every core topic directly without inlining detailed contracts", () => {
+  const manual = buildHostReadmeFirstManual();
+  const topics = [...readHostDoc().matchAll(/^- host\.doc\("([^"]+)"\)/gm)].map((match) => match[1]);
+  assert.ok(topics.length > 0);
+  for (const topic of topics) assert.ok(manual.includes(`host.doc("${topic}")`), topic);
+  assert.doesNotMatch(manual, /Memory\.patchCode|HOST_TASK_STALE_MS|onMailAfterApplyOnce/);
 });
 
 test("current Host flow can invalidate its README receipt for conversation handoff", async () => {

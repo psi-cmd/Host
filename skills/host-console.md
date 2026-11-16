@@ -52,13 +52,27 @@ Results carry the flow `id`, returned `value`, and any logs, mail, or errors. A 
 
 Use `seek(patterns, {maxChars?})` on large strings instead of returning entire files/logs. Use `host.observe.image(...)` / `host.observe.audio(...)` for media; do not return raw buffers or base64.
 
-Read only the topic relevant to the next operation:
+## Core documentation index
 
-- `host.doc()` — topic index; `host.doc("runtime")` — state, timers, failure traces, and output projection.
-- `host.profiles.doc()` — execution profiles, consoles, UAC, SSH, and HostLink.
-- `host.doc("bang")` / `host.doc("files")` — raw grammar and file contracts.
-- `host.doc("messaging")` / `host.doc("tasks")` — peer mail, Self, and persistent work coordination.
-- `host.doc("observe")`, `host.doc("automation")`, `host.doc("frida")` — media, browser/desktop, native instrumentation.
-- `host.doc("mcp")`, `host.doc("elevated")`, `host.doc("attach")` — nested MCP, capability authoring, operator REPL.
+The topic index is listed here so you can choose directly. Read only the topic relevant to the next operation; `host.doc()` also returns this index.
 
-Prefer an existing elevated capability for domain work. Discover with `host.elevated.list()`, read `host.elevated.doc(name)`, then `await host.elevated.load(name)`; use its `skill()` when it supplies workflow guidance. Capability-specific contracts and recovery policies belong in that capability's document.
+- `host.doc("runtime")` — state, timers, failure traces, and output projection.
+- `host.doc("profiles")` / `host.profiles.doc()` — execution profiles, consoles, UAC, SSH, and HostLink.
+- `host.doc("bang")` — raw run/console/write/patch grammar and result binding.
+- `host.doc("files")` — workspace routing, text/bytes, patches, and source discovery.
+- `host.doc("messaging")` — peer mail, history, listeners, and Self provider binding.
+- `host.doc("tasks")` — persistent work, claims, reports, threads, and timeout observation.
+- `host.doc("observe")` — images/audio and inline versus media-handle transport.
+- `host.doc("automation")` — browser, CDP, desktop, and GUI handle semantics.
+- `host.doc("frida")` — native sessions, control endpoints, byte results, and probes.
+- `host.doc("mcp")` — configured nested MCP clients and their README latch.
+- `host.doc("elevated")` — capability loading, authoring, factories, and routines.
+- `host.doc("attach")` — operator Node REPL attachment and detach lifecycle.
+
+## Elevated capabilities
+
+Prefer an existing capability from the generated catalog below for domain work. Read `host.elevated.doc(name)`, then `await host.elevated.load(name)`; use its `skill()` when it supplies workflow guidance. `host.elevated.list()` can refresh the catalog during a flow. Detailed contracts and recovery policies belong in the capability's document.
+
+### Available
+
+{{elevated_catalog}}

@@ -962,7 +962,7 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     assert.match(skillText, /seek\(patterns/);
     assert.match(skillText, /host\.doc/);
     assert.match(skillText, /host\.elevated\.list/);
-    assert.doesNotMatch(skillText, /### Available/);
+    assert.match(skillText, /### Available/);
     assert.doesNotMatch(skillText, /\{\{elevated_catalog\}\}/);
     assert.doesNotMatch(skillText, /Write tools \(live catalog\)/);
     assert.doesNotMatch(skillText, /persistent realm/);
