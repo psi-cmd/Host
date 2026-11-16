@@ -4,7 +4,7 @@ The Host console is an independent stdio MCP implemented in `host/`, commonly mo
 
 ## Documentation ownership
 
-[Startup instructions](../skills/host-console.md) contain the minimum needed to begin a flow, the core topic index, and the generated capability catalog. `README_FIRST()` exposes these indexes directly; `host.doc()` also lists the core topics. `host.doc(topic)` synchronously reads one topic; unknown names fail with `HOST_DOC_TOPIC_UNKNOWN` and the available names. There is no filesystem-path input.
+[Startup instructions](../skills/host-console.md) contain flow setup, behavior-critical rules, the core topic index, and the generated capability catalog. `README_FIRST()` exposes these rules and indexes directly; `host.doc()` also lists the core topics. `host.doc(topic)` synchronously reads one topic; unknown names fail with `HOST_DOC_TOPIC_UNKNOWN` and the available names. There is no filesystem-path input.
 
 - [Runtime](../skills/host/runtime.md): namespaces, timers, errors, output projection.
 - [Profiles](../skills/host-profiles.md): `host.profiles.doc()` and `host.doc("profiles")` share this single document, including execution, consoles, UAC, and HostLink.
@@ -13,7 +13,9 @@ The Host console is an independent stdio MCP implemented in `host/`, commonly mo
 - [Nested MCP](../skills/host/mcp.md), [capability authoring](../skills/host/elevated.md), and [operator REPL](../skills/host/attach.md).
 - Domain contracts stay under `host-elevated/<name>/doc.md`, exposed through `host.elevated.doc(name)`; `host.elevated.list()` provides discovery.
 
-Add feature details to the owning topic, keeping README limited to first-use requirements and visible indexes. Keep the core topic names/purposes and generated capability catalog in README so agents can choose without an extra discovery call. Do not copy a topic's contract into this operator overview. Keep capability `usageLine` short; recovery policies and authoring details belong in the full document.
+Keep rules in README when omitting them could change tool selection, success/failure interpretation, retry behavior, ownership, or lifecycle before an agent decides to open a topic. Examples include nonzero command status with no transport error, commands surviving an apply deadline, task timeout not releasing a claim, and Frida endpoint selection avoiding duplicate injection. Summarize these decision rules directly; a document link alone is insufficient. Do not optimize startup length by hiding them.
+
+Keep full parameter tables, grammar, implementation mechanisms, and extended examples in the owning topic. README directs agents to read that topic before first subsystem use when it is not already in context, without repeated reads on every apply. Keep core topic names/purposes and the generated capability catalog visible so agents can choose without an extra discovery call. Do not copy contracts into this operator overview. Capability `usageLine` remains a discovery hint; domain-specific recovery and authoring details belong in the capability's full document.
 
 ## Flow bootstrap and realms
 

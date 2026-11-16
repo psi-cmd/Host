@@ -10,8 +10,9 @@ Call `README_FIRST()` once to allocate a flow, then pass its exact returned `id`
 - Retain live handles directly on top-level `host.ns.*`; nested or unretained handles close at cleanup.
 - Every launch needs an explicit `on` profile. `host.run` is one-shot.
 - Raw cells start in column 1 and end with `! <EOF>`. Prefer raw `patch`/`write` for source edits; do not base64-wrap source to avoid quoting.
-- Await asynchronous operations. Diagnose failures using `code` and `traceback`; bound large output with `.seek(...)`.
-- Before using an unfamiliar API, read its topic with `host.doc(topic)`; `host.doc()` lists topics. Capabilities have `host.elevated.doc(name)`.
+- Await asynchronous operations. A command's `error: null` does not imply exit success: inspect `status` too. Diagnose apply failures using `code` and `traceback`; bound large output with `.seek(...)`.
+- An apply deadline does not stop an in-flight console command. Inspect its state before retrying side effects. Apply-scoped timers cannot schedule work after the apply ends.
+- Before first use of a subsystem, read its relevant topic below unless that document is already in context. Familiarity with the underlying library does not replace Host's contract. Capabilities have `host.elevated.doc(name)`.
 
 ## Run a command
 
@@ -32,7 +33,13 @@ Get-ChildItem -LiteralPath $path | Select-Object -First 3
 return r.stdout;
 ~~~
 
-Use `await host.open({on})` and retain the console on `host.ns` when process state must survive calls. Read `host.profiles.doc()` before using consoles, SSH, custom adapters, or HostLink. `windows-pwsh-admin` is console-only and requires raw bang commands; read that profile document for its UAC binding/recovery procedure.
+With ordinary shell profiles, `host.run` starts a fresh process each time: a `cd` or shell variable does not survive to the next run. Put dependent commands in one payload, set the workspace, or use `await host.open({on})` and retain the console directly on `host.ns`. Interactive/direct-execution profiles may reuse an existing runtime; follow their profile contract for state. Batch independent runs with `Promise.all`; runs on the same persistent console are queued, so separate calls to it do not run in parallel.
+
+Inspect both `status` and `error`. Normal process exits, including nonzero statuses, have `error: null`. Output can be a tail: check `stdoutTruncated`, `stderrTruncated`, or `outputTruncated` before treating it as complete. Read `host.profiles.doc()` for run options and before using consoles, SSH, custom adapters, or HostLink.
+
+`windows-pwsh-admin` is console-only and requires raw bang commands. Read the profile document for its UAC binding procedure. If an apply ends with `waiting for UAC`, approve the existing prompt and repeat the `host.open(...)` binding on the same flow; pending startup is preserved. Do not request a second elevation.
+
+Raw cells are recognized at column 1 before JavaScript parsing, even inside comments or template strings. An unbound `run` or `console` cell emits a bounded result summary; bind its result when later JavaScript needs the full record. For a missing `! <EOF>` on an otherwise complete long cell, retry the complete cell once before splitting it into many writes. Read `host.doc("bang")` before composing raw file edits or console bindings.
 
 ## Read and edit files
 
@@ -44,17 +51,39 @@ const file = await host.read("README.md");
 return file.text.seek("setup", { maxChars: 2000 });
 ~~~
 
-Prefer raw `write` for a whole file and raw `patch` for a complete V4A patch. Read `host.doc("bang")` for framing and `host.doc("files")` for routing, patch/replace semantics, and byte APIs. Do not overwrite reserved `host.ns.console`, `host.ns.workspace`, or `host.ns.mcp`.
+Prefer raw `patch` for source edits and raw `write` for creating or replacing a whole file. Do not default to rewrite scripts, shell redirection, or base64 merely to avoid quoting. `host.patch` / `host.replace` are appropriate when the edit is already naturally structured or clearly simpler. `write` replaces the whole file; `replace` requires one exact match unless `replaceAll` is requested; a V4A patch preflights all hunks and changes nothing if any hunk fails.
+
+Read `host.doc("files")` for routing, hunk diagnostics, and byte APIs. Custom execution adapters expose only their declared file capabilities; do not assume shared filesystems or automatic path translation. Do not overwrite reserved `host.ns.console`, `host.ns.workspace`, or `host.ns.mcp`.
+
+### Choose the search surface
+
+- Within a known repository/tree, use `rg`, file lookup, and targeted reads for exact text or symbol occurrences.
+- For structural navigation, ownership/dependencies, impact, or multi-hop reasoning in a repository already admitted to GitNexus, prefer its repo-bound `query` / `context` / `impact` / `trace`, then read source for implementation detail. Do not follow a successful structural query with precautionary `rg`; use exact search when exhaustive occurrences/absence matter or the evidence suggests a concrete missing token. Consult the capability's `skill()` before admitting a repository for sustained structural work.
+- Outside a known tree, use indexed discovery instead of recursive whole-machine scans: Windows `es.exe` for filenames and `ATGUI.ps1` for file contents; WSL `locate` for filenames.
 
 ## Results and documentation
 
-Results carry the flow `id`, returned `value`, and any logs, mail, or errors. A failed apply includes `code` and a bounded operation `traceback`. The apply deadline does not itself stop an in-flight console command.
+Results carry the flow `id`, returned `value`, and any logs, mail, or errors. A failed apply includes a stable `code` and a bounded operation `traceback` showing completed, failed, and in-flight operations. Use those to decide what can be retried; failure does not roll back earlier side effects. The history row's `apis` list is only a static source index, not evidence of which operation failed.
 
-Use `seek(patterns, {maxChars?})` on large strings instead of returning entire files/logs. Use `host.observe.image(...)` / `host.observe.audio(...)` for media; do not return raw buffers or base64.
+The apply deadline does not itself stop an in-flight console command. Inspect the retained console's output and `lastResult` before rerunning it; `read()` drains unread output. If the child must stop at a deadline, arrange an OS-level timeout. `await host.close()` clears the flow's namespace, workspace, retained handles, and local profiles; it is not just a console close.
+
+`setTimeout` / `clearTimeout` are apply-scoped: awaited timers work, but pending timers are cancelled when the apply ends. Do not use an un-awaited timer to schedule future background work.
+
+Use `seek(patterns, {maxChars?})` on large strings instead of returning entire files/logs. It projects bounded matching context, not exhaustive search results. Use `host.observe.image(...)` / `host.observe.audio(...)` for media; do not return raw buffers or base64. Their JSON stub is not the image/audio itself: inline mode emits sibling media blocks; handle mode requires the direct Host `media({ids})` tool to retrieve the content.
+
+## Coordination and automation boundaries
+
+These rules affect the next action even before you need a subsystem's full API reference:
+
+- **Mail and wake:** `host.message(targetId,text)` confirms queuing, not that an agent has read or acted on the message. Receiving applies claim queued mail once, in order; persistent history can be read again. Listeners notify without consuming mail, and the one-shot post-apply hook is cancelled if a later apply consumes it first. Agent wake needs a provider-managed receiver and the appropriate subscriptions; queued mail alone does not configure them. Self and managed-child receivers have different binding paths: read `host.doc("messaging")` and the provider's capability document before configuring listeners, receivers, or handoff.
+- **Tasks:** await every `host.task.*` operation. `peek` is a compact index; use `get` for side-effect-free full text, or `pick` to atomically claim and receive full text before doing work. `timedOut` is only an observation: Host does not release or reassign that claim. Read `host.doc("tasks")` before task coordination.
+- **Browser and GUI:** retain the root browser for persistence; browser launch defaults headless, so request visibility when needed. Closing a CDP handle does not close its tab; destroying the target requires an explicit CDP close command. `host.desktop` may use semantic, posted-message, visual, and physical fallbacks; `host.gui` uses the requested mechanism without silently switching. Message delivery alone is not verified semantic success. Read `host.doc("automation")` before choosing the surface or managing targets.
+- **Frida:** when an existing owner publishes a control endpoint, pass that address explicitly to list/attach. Plain local `attach(pid)` can inject a second agent whose hooks/patches collide with the owner's. Host neither detects the owner nor falls back to local injection when an address is supplied. Read `host.doc("frida")` before attaching or patching; owner-specific discovery belongs in its capability document.
+- **Nested MCP:** inspect `host.ns.mcp["server-name"].list()` and call the nested server's `README_FIRST` before other tools if it exposes one. The outer Host receipt does not satisfy that server's latch. Read `host.doc("mcp")` before nested calls.
 
 ## Core documentation index
 
-The topic index is listed here so you can choose directly. Read only the topic relevant to the next operation; `host.doc()` also returns this index.
+The topic index is listed here so you can choose directly. Read the relevant document before first use of that subsystem when it is not already in context; do not reread it on every apply or preload unrelated topics. The rules above guide selection and prevent common wrong assumptions; the documents supply full contracts. `host.doc()` also returns this index.
 
 - `host.doc("runtime")` — state, timers, failure traces, and output projection.
 - `host.doc("profiles")` / `host.profiles.doc()` — execution profiles, consoles, UAC, SSH, and HostLink.
@@ -72,6 +101,8 @@ The topic index is listed here so you can choose directly. Read only the topic r
 ## Elevated capabilities
 
 Prefer an existing capability from the generated catalog below for domain work. Read `host.elevated.doc(name)`, then `await host.elevated.load(name)`; use its `skill()` when it supplies workflow guidance. `host.elevated.list()` can refresh the catalog during a flow. Detailed contracts and recovery policies belong in the capability's document.
+
+Calling `load(name, opts)` again reloads/refreshes the capability: use the newly returned object. Retain live capability handles directly on `host.ns` when they must survive an apply. Inspect `source(name)` or use `register(...)` only when the user explicitly asks to revise/create a capability; ordinary use or troubleshooting does not grant capability-authoring scope. Read `host.doc("elevated")` before authoring or changing lifecycle behavior. `remove(name)` is not an unregister/delete API.
 
 ### Available
 
