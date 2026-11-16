@@ -11,7 +11,7 @@ const REGISTRY_DIR =
 const REMOTE_VALUE = Symbol("host-attach.remote-value");
 
 function usage() {
-  return "Usage: npm run host:attach -- <flow-id>\n   or: node host/attach.mjs <flow-id>";
+  return "Usage: npm run host:attach -- [flow-id] [--pid <host-pid>]\n   or: node host/attach.mjs [flow-id] [--pid <host-pid>]\nOmit flow-id to create a new flow. Use --pid when multiple Host runtimes are live.";
 }
 
 async function requestJson(baseUrl, pathname, { method = "GET", body, timeoutMs } = {}) {
@@ -56,10 +56,9 @@ async function registryEntries() {
   return entries;
 }
 
-async function discoverFlow(flowId) {
+async function discoverFlow(flowId = "", pid) {
   const entries = await registryEntries();
-  const live = [];
-  for (const entry of entries) {
+  const probes = await Promise.all(entries.map(async (entry) => {
     const baseUrl = `http://${entry.host || "127.0.0.1"}:${entry.port}`;
     try {
       const probe = await requestJson(
@@ -67,21 +66,32 @@ async function discoverFlow(flowId) {
         `/v1/host-attach/probe?flowId=${encodeURIComponent(flowId)}`,
         { timeoutMs: 800 },
       );
-      live.push({ entry, baseUrl, probe });
+      return { entry, baseUrl, probe };
     } catch {
       await fsp.unlink(entry.file).catch(() => {});
+      return null;
     }
-  }
+  }));
+  const live = probes.filter(Boolean);
 
-  const matches = live.filter((item) => item.probe.present);
-  if (matches.length === 1) return matches[0];
+  const matches = live.filter((item) =>
+    (!flowId || item.probe.present) && (pid === undefined || item.probe.pid === pid));
+  if (matches.length === 1) {
+    if (!flowId && !matches[0].probe.canCreateFlow) {
+      throw new Error("This Host runtime does not support creating a flow through attach. Restart/reload it first.");
+    }
+    return matches[0];
+  }
   if (matches.length > 1) {
     throw new Error(
-      `Flow ${flowId} is present in multiple Host runtimes: ${matches.map((item) => item.probe.pid).join(", ")}.`,
+      `${flowId ? "Flow " + flowId + " is present in multiple" : "Multiple live"} Host runtimes: ${matches.map((item) => item.probe.pid).join(", ")}. Select one with --pid <host-pid>.`,
     );
   }
   if (live.length === 0) {
     throw new Error("No live Host attach server was found. Restart/reload the Host MCP process after installing this feature.");
+  }
+  if (pid !== undefined) {
+    throw new Error(`No matching Host runtime for --pid ${pid}${flowId ? " and flow " + flowId : ""} (live pids: ${live.map((item) => item.probe.pid).join(", ")}).`);
   }
   throw new Error(
     `Flow ${flowId} is not live in any discovered Host runtime (live pids: ${live.map((item) => item.probe.pid).join(", ")}).`,
@@ -101,14 +111,23 @@ function printSideEffects(result) {
 }
 
 async function main() {
-  const [flowId] = process.argv.slice(2).filter((arg) => arg !== "--");
-  if (!flowId || flowId === "-h" || flowId === "--help") {
+  const { values, positionals } = util.parseArgs({
+    args: process.argv.slice(2).filter((arg) => arg !== "--"),
+    allowPositionals: true,
+    options: { pid: { type: "string" }, help: { type: "boolean", short: "h" } },
+  });
+  if (values.help) {
     process.stderr.write(`${usage()}\n`);
-    process.exitCode = flowId ? 0 : 2;
     return;
   }
+  if (positionals.length > 1) throw new Error(usage());
+  const [flowId] = positionals;
+  const pid = values.pid === undefined ? undefined : Number(values.pid);
+  if (pid !== undefined && (!/^\d+$/.test(values.pid) || !Number.isSafeInteger(pid) || pid <= 0)) {
+    throw new Error("--pid must be a positive integer.");
+  }
 
-  const target = await discoverFlow(flowId);
+  const target = await discoverFlow(flowId, pid);
   const created = await requestJson(target.baseUrl, "/v1/host-attach/session", {
     method: "POST",
     body: { flowId },
@@ -116,7 +135,7 @@ async function main() {
   const sessionPath = `/v1/host-attach/session/${encodeURIComponent(created.sessionId)}`;
 
   process.stderr.write(
-    `[host-attach] flow ${created.flowId} -> Host pid ${created.pid}. Globals: host, flowId, hostApply(). Top-level await is enabled.\n`,
+    `[host-attach] ${created.createdFlow ? "created flow" : "flow"} ${created.flowId} -> Host pid ${created.pid}. Globals: host, flowId, hostApply(). Top-level await is enabled.\n`,
   );
 
   let remoteQueue = Promise.resolve();

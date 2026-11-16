@@ -4,7 +4,7 @@ import fsp from "node:fs/promises";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { createHostAttachSession } from "./attach-session.mjs";
-import { hasHostFlow } from "./runtime.mjs";
+import { allocateFlowId, hasHostFlow } from "./runtime.mjs";
 
 export const HOST_ATTACH_PROTOCOL_VERSION = 1;
 export const DEFAULT_HOST_ATTACH_REGISTRY_DIR =
@@ -75,6 +75,7 @@ export async function startHostAttachServer({
         sendJson(res, 200, {
           pid: process.pid,
           protocol: HOST_ATTACH_PROTOCOL_VERSION,
+          canCreateFlow: true,
           flowId,
           present: hasHostFlow(flowId),
         });
@@ -83,14 +84,15 @@ export async function startHostAttachServer({
 
       if (req.method === "POST" && url.pathname === "/v1/host-attach/session") {
         const body = await readJson(req);
-        const flowId = String(body.flowId || "").trim();
-        if (!hasHostFlow(flowId)) {
+        const createdFlow = body.flowId === undefined;
+        const flowId = createdFlow ? allocateFlowId() : String(body.flowId || "").trim();
+        if (!createdFlow && !hasHostFlow(flowId)) {
           sendJson(res, 404, { error: `Flow ${JSON.stringify(flowId)} is not live in this Host runtime.` });
           return;
         }
         const sessionId = newSessionId();
         sessions.set(sessionId, createHostAttachSession(flowId));
-        sendJson(res, 201, { sessionId, flowId, pid: process.pid, protocol: HOST_ATTACH_PROTOCOL_VERSION });
+        sendJson(res, 201, { sessionId, flowId, createdFlow, pid: process.pid, protocol: HOST_ATTACH_PROTOCOL_VERSION });
         return;
       }
 
