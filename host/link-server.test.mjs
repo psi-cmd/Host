@@ -8,6 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 import { startHostLinkServer } from "./link-server.mjs";
 import { createHostApi, listConnectedProfiles } from "./runtime.mjs";
+import { describeActiveHostLinkTransfers } from "./profiles/hostlink.mjs";
 
 async function waitFor(predicate, { timeoutMs = 3000, intervalMs = 20 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -441,6 +442,52 @@ test("HostLink message shell file RPC transfers exact bytes without shell source
 
   remote.close();
   await waitFor(() => !listConnectedProfiles().some((row) => row.on === "file-box"));
+});
+
+test("HostLink in-flight file transfers are listed and named in the apply deadline error", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  let remote = null;
+  t.after(() => {
+    try { remote?.close(); } catch {}
+    void server.close();
+  });
+
+  const commits = [];
+  remote = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
+  remote.binaryType = "arraybuffer";
+  await waitWebSocketOpen(remote);
+  remote.send("HOSTLINK/1 SHELL slow-box sh files-v1\n");
+  let receiveBuffer = "";
+  remote.addEventListener("message", (event) => {
+    receiveBuffer += typeof event.data === "string" ? event.data : Buffer.from(event.data).toString("utf8");
+    while (receiveBuffer.includes("\n")) {
+      const index = receiveBuffer.indexOf("\n");
+      const message = JSON.parse(receiveBuffer.slice(0, index));
+      receiveBuffer = receiveBuffer.slice(index + 1);
+      if (message.type === "file.write.commit") commits.push(String(message.id));
+    }
+  });
+
+  await waitFor(() => listConnectedProfiles().find((row) => row.on === "slow-box"));
+  const host = createHostApi("host-link-transfer-visibility-test-flow");
+  t.after(async () => { await host.close(); });
+  assert.equal(host.profiles.get("slow-box").transfers, undefined);
+
+  const body = Buffer.alloc(200 * 1024, 7);
+  const pending = host.writeBytes({ on: "slow-box" }, "/virtual/big.bin", body);
+  await waitFor(() => commits.length === 1);
+
+  const [transfer] = host.profiles.get("slow-box").transfers;
+  assert.equal(transfer.direction, "write");
+  assert.equal(transfer.path, "/virtual/big.bin");
+  assert.equal(transfer.bytes, body.length);
+  assert.equal(transfer.totalBytes, body.length);
+  assert.match(describeActiveHostLinkTransfers(), /still in progress and were not cancelled: slow-box write \/virtual\/big\.bin/);
+
+  remote.send(`${JSON.stringify({ type: "file.result", id: commits[0], status: 0 })}\n`);
+  await pending;
+  assert.equal(host.profiles.get("slow-box").transfers, undefined);
+  assert.equal(describeActiveHostLinkTransfers(), "");
 });
 
 test("HostLink HTTP long-poll execution transport routes an interactive profile", async (t) => {

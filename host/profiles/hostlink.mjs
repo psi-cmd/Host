@@ -35,6 +35,7 @@ export function attachConnectedProfile(name, adapter, metadata = {}, { isFlowPro
     language: String(metadata.language || ""),
     kind: String(metadata.kind || "execution"),
     fileOps,
+    transfers: typeof metadata.transfers === "function" ? metadata.transfers : null,
     description: metadata.description == null ? profile.description : String(metadata.description),
   });
   connectedProfiles.set(profile.on, connected);
@@ -65,6 +66,7 @@ export function listConnectedProfiles() {
 }
 
 function connectedProfileInfo(profile) {
+  const transfers = profile.transfers?.() ?? [];
   return {
     on: profile.on,
     dynamic: false,
@@ -74,7 +76,29 @@ function connectedProfileInfo(profile) {
     shell: profile.shell,
     language: profile.language,
     kind: profile.kind,
+    ...(transfers.length ? { transfers } : {}),
   };
+}
+
+function formatBytes(bytes) {
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(0, Math.round(bytes / 1024))} KB`;
+}
+
+/**
+ * A one-sentence note naming HostLink file transfers still moving, or "". An
+ * apply deadline abandons the caller but never cancels these transfers, so the
+ * deadline error uses this to say they are still running.
+ */
+export function describeActiveHostLinkTransfers() {
+  const rows = [...connectedProfiles.values()].flatMap((profile) =>
+    (profile.transfers?.() ?? []).map((transfer) => {
+      const progress = transfer.totalBytes == null
+        ? formatBytes(transfer.bytes)
+        : `${formatBytes(transfer.bytes)}/${formatBytes(transfer.totalBytes)}`;
+      return `${profile.on} ${transfer.direction} ${transfer.path} (${progress})`;
+    }));
+  if (!rows.length) return "";
+  return `HostLink file transfers are still in progress and were not cancelled: ${rows.join("; ")}. Check host.profiles.get(name).transfers before retrying the same path.`;
 }
 
 // An open console on a HostLink profile always talks to the connection that

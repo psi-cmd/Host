@@ -330,11 +330,14 @@ export async function startHostLinkServer({
     // The timeout bounds inactivity rather than total transfer time: every chunk
     // that moves re-arms it, so a large file over a slow link is not abandoned
     // (and left streaming orphaned chunks) while it is still making progress.
-    const openFileRequest = (kind, { missingOk = false, timeoutMs = 60_000 } = {}) => {
+    const openFileRequest = (kind, { path = "", size = null, missingOk = false, timeoutMs = 60_000 } = {}) => {
       const id = `f${endpoint.nextFileId++}`;
       let request = null;
       const promise = new Promise((resolve, reject) => {
-        request = { id, kind, missingOk, chunks: [], resolve, reject, timer: null, touch: null };
+        request = {
+          id, kind, path, size, transferred: 0, startedAt: Date.now(),
+          missingOk, chunks: [], resolve, reject, timer: null, touch: null,
+        };
         fileRequests.set(id, request);
       });
       request.touch = () => {
@@ -347,22 +350,23 @@ export async function startHostLinkServer({
         }, timeoutMs);
       };
       request.touch();
-      return { id, promise, touch: request.touch };
+      return { id, promise, touch: request.touch, advance: (bytes) => { request.transferred += bytes; } };
     };
 
     const fileOps = Object.freeze({
       async readBytes(filePath, { missingOk = false } = {}) {
-        const request = openFileRequest("read", { missingOk });
+        const request = openFileRequest("read", { path: String(filePath), missingOk });
         await endpoint.sendAsync({ type: "file.read", id: request.id, path: String(filePath) });
         return request.promise;
       },
       async writeBytes(filePath, value) {
         const bytes = Buffer.from(value);
-        const request = openFileRequest("write");
+        const request = openFileRequest("write", { path: String(filePath), size: bytes.length });
         await endpoint.sendAsync({ type: "file.write.open", id: request.id, path: String(filePath), size: bytes.length });
         for (let offset = 0; offset < bytes.length; offset += HOST_LINK_FILE_CHUNK_BYTES) {
           const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + HOST_LINK_FILE_CHUNK_BYTES));
           await endpoint.sendAsync({ type: "file.write.data", id: request.id, data: encodeHostLinkBytes(chunk) });
+          request.advance(chunk.length);
           request.touch();
         }
         await endpoint.sendAsync({ type: "file.write.commit", id: request.id });
@@ -381,7 +385,9 @@ export async function startHostLinkServer({
       if (id && message?.type === "file.data") {
         const request = fileRequests.get(id);
         if (request?.kind === "read") {
-          request.chunks.push(decodeHostLinkBytes(message.data));
+          const bytes = decodeHostLinkBytes(message.data);
+          request.chunks.push(bytes);
+          request.transferred += bytes.length;
           request.touch();
         }
         return;
@@ -415,12 +421,23 @@ export async function startHostLinkServer({
       }
     });
 
+    const transfers = () => [...fileRequests.values()]
+      .filter((request) => request.kind === "read" || request.kind === "write")
+      .map(({ id, kind, path, size, transferred, startedAt }) => ({
+        id,
+        direction: kind,
+        path,
+        bytes: transferred,
+        ...(size == null ? {} : { totalBytes: size }),
+        startedAt,
+      }));
+
     const adapter = createHostLinkProfileAdapter({ name, shell, host, port: boundPort });
     attachConnectedProfile(name, adapter, {
       connectionId: endpoint.connectionId,
       shell,
       files: true,
-      ...(supportsFileRpc ? { fileOps } : {}),
+      ...(supportsFileRpc ? { fileOps, transfers } : {}),
       kind: "shell",
       language: shell === "pwsh" ? "powershell" : "shell",
       description: `connected HostLink ${shell} multiplexed profile`,

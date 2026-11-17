@@ -100,6 +100,7 @@ import {
 } from "./profiles/registry.mjs";
 import {
   attachConnectedProfile as attachHostLinkProfile,
+  describeActiveHostLinkTransfers,
   detachConnectedProfile,
   listConnectedProfiles,
 } from "./profiles/hostlink.mjs";
@@ -1346,7 +1347,8 @@ function createDeadlineControl(deadlineMs, sessionId) {
   function fail() {
     if (settled) return;
     settled = true;
-    rejectExpired(new HostEditError(`host apply deadline exceeded after ${deadlineMs}ms`, sessionId));
+    const transfers = describeActiveHostLinkTransfers();
+    rejectExpired(new HostEditError(`host apply deadline exceeded after ${deadlineMs}ms${transfers ? `. ${transfers}` : ""}`, sessionId));
   }
   function clearTimer() {
     if (timer) {
