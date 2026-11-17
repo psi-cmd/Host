@@ -2,6 +2,12 @@
 
 Every apply result carries the flow `id`, including failures. A flow identifies a namespace/trajectory, not a console.
 
+## Optional task-scoped documentation routing
+
+`README_FIRST({task:"..."})` can ask the OpenAI Decisions API to select up to four additional Host topic or elevated-capability manuals for the current task, in addition to the always-present base manual. It is opt-in: without `task`, no model call is made. Configure `HOST_DOC_ROUTER_API_KEY` (or `OPENAI_API_KEY`) in the Host process, optionally `HOST_DOC_ROUTER_MODEL` and `HOST_DOC_ROUTER_ENDPOINT`. The default is `gpt-6-luna` at `https://api.openai.com/v1/decisions`. A routing failure leaves the base manual intact. Selection does not change the README receipt hash.
+
+Within an existing flow, `await host.routeDocs(task, { threshold, maxDocs })` returns `{ status, selected, text }`; `text` contains the selected full Host topic or elevated-capability documents. An absent key returns `status:"unavailable"`, without speculative selection. Use `host.doc(topic)` or `host.elevated.doc(name)` when you already know the needed document or when routing is unavailable. The Decision model only chooses among the Host topic and installed capability catalogs; it does not search arbitrary project documents or guarantee that every necessary document will be selected.
+
 The sandbox is `{ host, console }`; there is no direct `fs` or `fetch`. `setTimeout`/`clearTimeout` are apply-scoped: awaited timers work normally, while pending timers are cancelled when the apply ends. Put retained live handles directly on a top-level user key such as `host.ns.dev`; nesting a handle inside another object does not retain it. Reserved keys must not be overwritten:
 
 - `host.ns.console` — this flow's default persistent console.

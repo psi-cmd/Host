@@ -18,6 +18,10 @@ const topics = new Map([
   ["attach", ["Operator Node REPL attachment and detach lifecycle", "host/attach.md"]],
 ]);
 
+export function listHostDocTopics() {
+  return [...topics].map(([name, [summary]]) => ({ name, summary }));
+}
+
 const index = [
   "# Host documentation",
   "",
