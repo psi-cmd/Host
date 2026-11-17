@@ -16,6 +16,9 @@ test("adapter capabilities follow what the adapter provides", () => {
   assert.deepEqual(caps({ oneShot() {} }), ["run"]);
   assert.deepEqual(caps({ console: { spawn() {}, frame() {} } }), ["console"]);
   assert.deepEqual(caps({ fileOps }), ["read", "readBytes", "write", "writeBytes", "patch"]);
+  assert.deepEqual(caps({ fileOps: { ...fileOps, replace: async () => ({}) } }), [
+    "read", "readBytes", "write", "writeBytes", "replace", "patch",
+  ]);
 });
 
 test("adapters are validated when registered", () => {
@@ -23,6 +26,7 @@ test("adapters are validated when registered", () => {
   assert.throws(() => normalizeDynamicProfile("p", {}), /must provide oneShot, execute, console, and\/or fileOps/);
   assert.throws(() => normalizeDynamicProfile("p", { console: { spawn() {} } }), /console\.frame must be a function/);
   assert.throws(() => normalizeDynamicProfile("p", { fileOps: { read() {} } }), /fileOps\.readBytes must be a function/);
+  assert.throws(() => normalizeDynamicProfile("p", { fileOps: { ...fileOps, replace: "x" } }), /fileOps\.replace must be a function/);
 });
 
 test("binding accepts only per-call fields", () => {

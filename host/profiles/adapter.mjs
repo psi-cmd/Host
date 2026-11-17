@@ -121,7 +121,14 @@ export function normalizeDynamicProfile(name, input) {
         throw new Error(`profile ${JSON.stringify(on)} fileOps.${method} must be a function`);
       }
     }
-    fileOps = Object.freeze(Object.fromEntries(required.map((method) => [method, input.fileOps[method].bind(input.fileOps)])));
+    // replace is optional so adapters written before it existed still register;
+    // without it host.replace on this profile reports the missing capability.
+    const replace = input.fileOps.replace;
+    if (replace != null && typeof replace !== "function") {
+      throw new Error(`profile ${JSON.stringify(on)} fileOps.replace must be a function`);
+    }
+    const methods = replace ? [...required, "replace"] : required;
+    fileOps = Object.freeze(Object.fromEntries(methods.map((method) => [method, input.fileOps[method].bind(input.fileOps)])));
   }
   if (typeof oneShot !== "function" && typeof execute !== "function" && !consoleAdapter && !fileOps) {
     throw new Error(`profile ${JSON.stringify(on)} must provide oneShot, execute, console, and/or fileOps`);
@@ -130,7 +137,7 @@ export function normalizeDynamicProfile(name, input) {
   const capabilities = Object.freeze([
     ...(typeof oneShot === "function" || typeof execute === "function" ? ["run"] : []),
     ...(consoleAdapter || typeof execute === "function" ? ["console"] : []),
-    ...(fileOps ? ["read", "readBytes", "write", "writeBytes", "patch"] : []),
+    ...(fileOps ? ["read", "readBytes", "write", "writeBytes", ...(fileOps.replace ? ["replace"] : []), "patch"] : []),
   ]);
   return Object.freeze({
     on,

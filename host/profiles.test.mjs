@@ -193,6 +193,31 @@ return {
   assert.deepEqual(first.value.patch, { patched: true });
 });
 
+test("host.replace routes to an adapter's optional fileOps.replace", async () => {
+  const result = await runHostEdit(`
+const fileOps = {
+  read: async () => ({}),
+  readBytes: async () => Uint8Array.of(),
+  write: async () => ({}),
+  writeBytes: async () => ({}),
+  patch: async () => ({}),
+};
+host.profiles.register("tp-replace", {
+  execute: async () => ({ status: 0, stdout: "" }),
+  fileOps: { ...fileOps, replace: async (p, oldText, newText, opts) => ({ path: p, oldText, newText, opts }) },
+});
+host.profiles.register("tp-no-replace", { execute: async () => ({ status: 0, stdout: "" }), fileOps });
+const missing = await host.replace({ on: "tp-no-replace" }, "/x.txt", "a", "b").catch((e) => e.message);
+return {
+  caps: host.profiles.get("tp-replace").capabilities,
+  replaced: await host.replace({ on: "tp-replace" }, "/r.txt", "old", "new", { replaceAll: true }),
+  missing,
+};`);
+  assert.deepEqual(result.value.caps, ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"]);
+  assert.deepEqual(result.value.replaced, { path: "/r.txt", oldText: "old", newText: "new", opts: { replaceAll: true } });
+  assert.equal(result.value.missing, 'profile "tp-no-replace" does not provide files');
+});
+
 test("a connected execute console follows a replaced connection and reports it offline", async () => {
   const on = "tp-conn-swap";
   attachConnectedProfile(on, { execute: echoExecute("old") }, { connectionId: "c-old", kind: "interactive" });

@@ -40,7 +40,7 @@ test("ssh adapters declare run, console and file operations", () => {
     const adapter = make("lab");
     assert.equal(typeof adapter.oneShot, "function");
     assert.equal(typeof adapter.console.spawn, "function");
-    for (const method of ["read", "readBytes", "write", "writeBytes", "patch"]) {
+    for (const method of ["read", "readBytes", "write", "writeBytes", "replace", "patch"]) {
       assert.equal(typeof adapter.fileOps[method], "function", method);
     }
   }

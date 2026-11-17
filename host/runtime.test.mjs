@@ -1313,7 +1313,7 @@ return { bashShot, bashConsole, pwshShot, pwshConsole, registered };
     assert.deepEqual(result.value.bashShot.args, ["-T", "gpu-lab", "bash", "-s"]);
     assert.match(result.value.bashShot.stdin, /cd '\/srv\/app' && pwd/);
     assert.deepEqual(result.value.bashConsole, ["ssh", "-T", "gpu-lab", "bash", "--login"]);
-    assert.deepEqual(result.value.registered.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "patch"]);
+    assert.deepEqual(result.value.registered.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"]);
 
     const args = result.value.pwshShot.args;
     assert.deepEqual(args.slice(0, 12), [
