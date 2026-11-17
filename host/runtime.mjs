@@ -1094,7 +1094,8 @@ export function createHostApi(
       return remote ? remote.writeBytes(args[1], args[2]) : fsFor().writeBytes(...args);
     },
     replace(...args) {
-      return fsFor().replace(...args);
+      const remote = remoteFilesFor(args[0], "replace");
+      return remote ? remote.replace(args[1], args[2], args[3], args[4]) : fsFor().replace(...args);
     },
     patch(...args) {
       const remote = remoteFilesFor(args[0], "patch");

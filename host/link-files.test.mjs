@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   applyHostLinkPatch,
+  createHostLinkFileOps,
   hostLinkDeleteCommand,
   hostLinkReadTextCommand,
   hostLinkWriteTextCommand,
@@ -105,6 +106,95 @@ test("HostLink V4A patch hunk mismatch performs no remote mutations", async () =
   assert.deepEqual(backend.removes, []);
 });
 
+function memoryFileOps(seed = {}) {
+  const files = new Map(Object.entries(seed).map(([path, text]) => [path, Buffer.from(text, "utf8")]));
+  const writes = [];
+  return {
+    files,
+    writes,
+    async readBytes(path, { missingOk } = {}) {
+      if (files.has(path)) return files.get(path);
+      if (missingOk) return null;
+      throw new Error(`missing ${path}`);
+    },
+    async writeBytes(path, bytes) {
+      writes.push(path);
+      files.set(path, Buffer.from(bytes));
+    },
+    async remove(path) {
+      files.delete(path);
+    },
+  };
+}
+
+test("HostLink replace keeps host.replace's exact-match contract", async () => {
+  const fileOps = memoryFileOps({ "/r/a.txt": "one two one\n", "/r/b.txt": "alpha\n" });
+  const ops = createHostLinkFileOps({ shell: "sh", fileOps });
+  const text = (path) => fileOps.files.get(path).toString("utf8");
+
+  assert.deepEqual(await ops.replace("/r/b.txt", "alpha", "beta"), { path: "/r/b.txt", bytes: 5, replaced: 1 });
+  assert.equal(text("/r/b.txt"), "beta\n");
+
+  await assert.rejects(() => ops.replace("/r/a.txt", "one", "1"), (error) => {
+    assert.equal(error.code, "HOST_REPLACE_AMBIGUOUS_MATCH");
+    assert.deepEqual(error.details, { matches: 2 });
+    assert.match(error.message, /\/r\/a\.txt/);
+    return true;
+  });
+  await assert.rejects(() => ops.replace("/r/a.txt", "three", "3"), { code: "HOST_REPLACE_NO_MATCH" });
+  await assert.rejects(() => ops.replace("/r/a.txt", "", "x"), /non-empty/);
+  await assert.rejects(() => ops.replace("/r/missing.txt", "a", "b"), /file not found: \/r\/missing\.txt/);
+  assert.equal(text("/r/a.txt"), "one two one\n");
+  assert.deepEqual(fileOps.writes, ["/r/b.txt"]);
+
+  assert.deepEqual(await ops.replace("/r/a.txt", "one", "1", { replaceAll: true }), {
+    path: "/r/a.txt",
+    bytes: 8,
+    replaced: 2,
+  });
+  assert.equal(text("/r/a.txt"), "1 two 1\n");
+});
+
+test("host.replace routes to a connected profile instead of the Host filesystem", async (t) => {
+  const name = "replace-files-test";
+  const connectionId = "replace-files-test-connection";
+  const shellExe = process.platform === "win32"
+    ? resolveHostEnvironment({ on: "windows-bash" }).exe
+    : "/bin/sh";
+  const shellArgs = process.platform === "win32"
+    ? (command) => ["--noprofile", "--norc", "-c", command]
+    : (command) => ["-c", command];
+  attachConnectedProfile(name, {
+    description: "test connected sh profile",
+    oneShot(command) {
+      return { exe: shellExe, args: shellArgs(command) };
+    },
+  }, { connectionId, shell: "sh" });
+  t.after(() => detachConnectedProfile(name, connectionId));
+
+  const dir = `/tmp/host-link-replace-${process.pid}`;
+  const file = `${dir}/CMakeLists.txt`;
+  const on = JSON.stringify({ on: name });
+  const source = [
+    `! ${name} write ${file}`,
+    "if(TQLLM_BW)",
+    "  set(ARCH ${TQLLM_BW_ARCH})",
+    "endif()",
+    "! <EOF>",
+    `const replaced = await host.replace(${on}, ${JSON.stringify(file)}, "set(ARCH", "list(APPEND ARCH");`,
+    "let ambiguous = null;",
+    `try { await host.replace(${on}, ${JSON.stringify(file)}, "ARCH", "X"); } catch (error) { ambiguous = error.code; }`,
+    `const read = await host.run({ on: ${JSON.stringify(name)} }, ${JSON.stringify(`cat < '${file}'`)});`,
+    `await host.run({ on: ${JSON.stringify(name)} }, ${JSON.stringify(`rm -rf '${dir}'`)});`,
+    "return { replaced, ambiguous, text: read.stdout };",
+  ].join("\n");
+  const result = await runHostEdit(source);
+  assert.equal(result.error ?? null, null);
+  assert.deepEqual(result.value.replaced, { path: file, bytes: 58, replaced: 1 });
+  assert.equal(result.value.ambiguous, "HOST_REPLACE_AMBIGUOUS_MATCH");
+  assert.equal(result.value.text, "if(TQLLM_BW)\n  list(APPEND ARCH ${TQLLM_BW_ARCH})\nendif()\n");
+});
+
 test("connected profile raw bang write and patch lower through the profile shell", async (t) => {
   const name = "bang-files-test";
   const connectionId = "bang-files-test-connection";
@@ -145,7 +235,7 @@ test("connected profile raw bang write and patch lower through the profile shell
     "return { row, status: read.status, text: read.stdout };",
   ].join("\n");
   const result = await runHostEdit(source);
-  assert.deepEqual(result.value.row.capabilities, ["run", "write", "patch"]);
+  assert.deepEqual(result.value.row.capabilities, ["run", "write", "replace", "patch"]);
   assert.equal(result.value.status, 0);
   assert.equal(result.value.text, "'single' \"double\" `tick` ${literal}\nnew\n");
 });
@@ -185,7 +275,7 @@ test("connected pwsh profile raw bang write and patch use built-in PowerShell fi
     "return { row: host.profiles.get('bang-files-pwsh-test'), status: read.status, text: read.stdout };",
   ].join("\n");
   const result = await runHostEdit(source);
-  assert.deepEqual(result.value.row.capabilities, ["run", "write", "patch"]);
+  assert.deepEqual(result.value.row.capabilities, ["run", "write", "replace", "patch"]);
   assert.equal(result.value.status, 0);
   assert.equal(result.value.text, "alpha ${literal}\nnew\n");
 });

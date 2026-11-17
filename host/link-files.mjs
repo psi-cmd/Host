@@ -1,6 +1,7 @@
 import { applyChunksToText, parsePatch } from "./v4a.mjs";
 import { normalizeHostLinkShell } from "./link-profile.mjs";
 import { psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
+import { assertReplaceArgs, replaceExactText } from "./text-replace.mjs";
 
 const REMOTE_MISSING_STATUS = 44;
 const REMOTE_IO_OUTPUT_CHARS = 12_000_000;
@@ -240,6 +241,20 @@ export function createHostLinkFileOps({ shell, execute, fileOps = null }) {
       const bytes = normalizeBytes(body);
       await backend.writeBytes(path, bytes);
       return { path, bytes: bytes.length };
+    },
+    // Read, match and write back whole: a match failure leaves the remote file
+    // untouched, and the write commits atomically like host.write.
+    async replace(filePath, oldText, newText, opts = {}) {
+      assertReplaceArgs(oldText, newText);
+      const path = normalizePath(filePath);
+      const text = await backend.readOptional(path);
+      if (text == null) throw new Error(`file not found: ${path}`);
+      const { text: next, replaced } = replaceExactText(text, oldText, newText, {
+        replaceAll: Boolean(opts?.replaceAll),
+        label: path,
+      });
+      await backend.write(path, next);
+      return { path, bytes: byteLength(next), replaced };
     },
     patch(v4aText) {
       return applyHostLinkPatch(v4aText, backend);

@@ -111,7 +111,7 @@ test("Windows native HostLink helper exposes a cmd shell without PowerShell", {
 
   const profile = host.profiles.get("win-native-test");
   assert.equal(profile.shell, "cmd");
-  assert.deepEqual(profile.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "patch"]);
+  assert.deepEqual(profile.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"]);
 
   const ok = await host.run(
     { on: "win-native-test", timeoutMs: 5000 },

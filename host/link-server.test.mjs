@@ -175,7 +175,7 @@ test("HostLink WebSocket connection becomes a runtime-wide profile and routes ho
 
   const listed = host.profiles.list().find((row) => row.on === "lab-box");
   assert.equal(listed?.connected, true);
-  assert.deepEqual(listed?.capabilities, ["run", "console", "write", "patch"]);
+  assert.deepEqual(listed?.capabilities, ["run", "console", "write", "replace", "patch"]);
 
   const consoleHandle = await host.open({ on: "lab-box" });
   const consoleResult = await consoleHandle.run("printf console");
@@ -232,7 +232,7 @@ test("HostLink SHELL multiplexes independent logical streams on one connection",
   });
 
   const muxProfile = await waitFor(() => listConnectedProfiles().find((row) => row.on === "mux-box"));
-  assert.deepEqual(muxProfile.capabilities, ["run", "console", "write", "patch"]);
+  assert.deepEqual(muxProfile.capabilities, ["run", "console", "write", "replace", "patch"]);
 
   const openProxy = () => new Promise((resolve, reject) => {
     const req = http.request({
@@ -347,7 +347,7 @@ test("HostLink newer same-name message shell permanently replaces the older conn
     new Promise((_, reject) => setTimeout(() => reject(new Error("replaced connection did not close")), 3000)),
   ]);
   const listed = await waitFor(() => listConnectedProfiles().find((row) => row.on === "replace-box"));
-  assert.deepEqual(listed.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "patch"]);
+  assert.deepEqual(listed.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"]);
 
   legacy = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
   await waitWebSocketOpen(legacy);
@@ -421,7 +421,7 @@ test("HostLink message shell file RPC transfers exact bytes without shell source
   const host = createHostApi("host-link-file-rpc-test-flow");
   t.after(async () => { await host.close(); });
   const listed = host.profiles.get("file-box");
-  assert.deepEqual(listed?.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "patch"]);
+  assert.deepEqual(listed?.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"]);
 
   const binary = Uint8Array.from([0, 1, 2, 10, 13, 127, 128, 255]);
   const writeBinary = await host.writeBytes({ on: "file-box" }, "/virtual/blob.bin", binary);
@@ -838,7 +838,7 @@ test("Windows PowerShell bootstrap connects with ClientWebSocket", { skip: proce
   assert.match(fastResult.stdout, /fast/);
   assert.deepEqual(order, ["fast", "slow"]);
   const listed = host.profiles.get("win-ws");
-  assert.deepEqual(listed?.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "patch"]);
+  assert.deepEqual(listed?.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"]);
   const binaryPath = path.join(dir, "roundtrip.bin");
   const binary = Uint8Array.from([0, 1, 2, 10, 13, 127, 128, 255]);
   const write = await host.writeBytes({ on: "win-ws" }, binaryPath, binary);

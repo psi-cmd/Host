@@ -27,7 +27,7 @@ export function attachConnectedProfile(name, adapter, metadata = {}, { isFlowPro
     ...profile,
     capabilities: Object.freeze([
       ...profile.capabilities,
-      ...(fileOps ? ["read", "readBytes", "write", "writeBytes", "patch"] : providesFiles ? ["write", "patch"] : []),
+      ...(fileOps ? ["read", "readBytes", "write", "writeBytes", "replace", "patch"] : providesFiles ? ["write", "replace", "patch"] : []),
     ]),
     connected: true,
     connectionId: String(metadata.connectionId || ""),

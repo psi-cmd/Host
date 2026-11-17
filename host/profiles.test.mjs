@@ -91,7 +91,7 @@ return {
         dynamic: false,
         connected: true,
         description: "",
-        capabilities: ["run", "write", "patch"],
+        capabilities: ["run", "write", "replace", "patch"],
         shell: "sh",
         language: "",
         kind: "execution",

@@ -26,9 +26,9 @@ test("attach rejects built-in names and names a flow already registered", () => 
 test("capabilities come from the adapter plus shell or fileOps metadata", () => {
   try {
     const shell = attachConnectedProfile("hl-shell", { oneShot: () => ["x"] }, { connectionId: "a", shell: "sh" });
-    assert.deepEqual(shell.capabilities, ["run", "write", "patch"]);
+    assert.deepEqual(shell.capabilities, ["run", "write", "replace", "patch"]);
     const files = attachConnectedProfile("hl-files", echo("f"), { connectionId: "b", fileOps: {} });
-    assert.deepEqual(files.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "patch"]);
+    assert.deepEqual(files.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"]);
     const bare = attachConnectedProfile("hl-bare", echo("b"), { connectionId: "c", files: false, shell: "sh" });
     assert.deepEqual(bare.capabilities, ["run", "console"]);
     assert.deepEqual(hostLinkProfileNames().filter((on) => on.startsWith("hl-")), ["hl-shell", "hl-files", "hl-bare"]);
@@ -37,7 +37,7 @@ test("capabilities come from the adapter plus shell or fileOps metadata", () => 
       dynamic: false,
       connected: true,
       description: "",
-      capabilities: ["run", "write", "patch"],
+      capabilities: ["run", "write", "replace", "patch"],
       shell: "sh",
       language: "",
       kind: "execution",

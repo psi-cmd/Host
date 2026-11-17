@@ -5,6 +5,7 @@ import path from "node:path";
 import { resolveHostEnvironment, wslEnvironmentOn } from "./environments.mjs";
 import { shSingleQuote } from "./shell-quote.mjs";
 import { HostError } from "./errors.mjs";
+import { assertReplaceArgs, replaceExactText } from "./text-replace.mjs";
 import { applyChunksToText, parsePatch } from "./v4a.mjs";
 
 export const DEFAULT_FILE_WSL_USER = process.env.MCP_WSL_USER || (process.platform === "win32" ? "psi-cmd" : process.env.USER || "psi-cmd");
@@ -503,20 +504,6 @@ async function loadFileText(record, { limit = MAX_FILE_CHARS } = {}) {
   return { text, bytes: byteLength(text), stat };
 }
 
-function countExact(haystack, needle) {
-  if (needle === "") return 0;
-  let count = 0;
-  let from = 0;
-  while (from <= haystack.length) {
-    const idx = haystack.indexOf(needle, from);
-    if (idx < 0) break;
-    count += 1;
-    from = idx + needle.length;
-    if (needle.length === 0) break;
-  }
-  return count;
-}
-
 export function createHostFsApi(slot, { resolveProfile = null } = {}) {
   const isProfile = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "on"));
   const rejectLegacyRouting = (opts, label) => {
@@ -640,30 +627,16 @@ export function createHostFsApi(slot, { resolveProfile = null } = {}) {
     },
     async replace(first, second, third, fourth, fifth) {
       const { profile, filePath, oldText, newText, opts } = replaceArgs(first, second, third, fourth, fifth);
-      if (typeof oldText !== "string" || typeof newText !== "string") {
-        throw fileError("host.replace old and new must be strings.");
-      }
-      if (oldText === "") throw fileError("host.replace old text must be non-empty.");
+      assertReplaceArgs(oldText, newText);
       const resolved = resolve(filePath, opts, profile);
       return withPathLocks([resolved.native], async () => {
         const { text } = await loadFileText(resolved);
-        const matches = countExact(text, oldText);
-        if (matches === 0) {
-          throw fileError(`host.replace found 0 matches in ${resolved.native}`, "HOST_REPLACE_NO_MATCH");
-        }
-        const replaceAll = Boolean(opts.replaceAll);
-        if (matches > 1 && !replaceAll) {
-          throw fileError(
-            `host.replace found ${matches} matches in ${resolved.native}; pass { replaceAll: true } to replace every occurrence`,
-            "HOST_REPLACE_AMBIGUOUS_MATCH",
-            { matches },
-          );
-        }
-        const next = replaceAll
-          ? text.split(oldText).join(newText)
-          : text.slice(0, text.indexOf(oldText)) + newText + text.slice(text.indexOf(oldText) + oldText.length);
+        const { text: next, replaced } = replaceExactText(text, oldText, newText, {
+          replaceAll: Boolean(opts.replaceAll),
+          label: resolved.native,
+        });
         await atomicWriteFile(resolved, next);
-        return { path: resolved.native, bytes: byteLength(next), replaced: replaceAll ? matches : 1 };
+        return { path: resolved.native, bytes: byteLength(next), replaced };
       });
     },
     async patch(first, second, third) {
