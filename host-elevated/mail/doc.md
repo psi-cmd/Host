@@ -10,12 +10,13 @@ Each capability instance works on one account: `host.ns.work ??= await host.elev
 
 - Gmail: a Google Cloud project with an External OAuth consent screen, the scope `https://mail.google.com/`, every Gmail address to use listed as a test user, and a *Desktop app* client: `MAIL_GOOGLE_CLIENT_ID`, `MAIL_GOOGLE_CLIENT_SECRET`. While the app's publishing status is *Testing*, Google expires its refresh tokens after 7 days; publish it (no verification needed for your own accounts, sign-in then shows an "unverified app" notice) to keep sign-ins.
 - Outlook.com/Hotmail: an app registration in the Azure portal (a free Azure account supplies the directory a personal Microsoft account needs) with *Personal Microsoft accounts only* and a *Mobile and desktop* redirect URI `http://localhost`: `MAIL_MICROSOFT_CLIENT_ID` (no secret). Sign-in asks for `Mail.ReadWrite`; nothing needs adding under API permissions. A newly registered app can answer `server_error` for a few minutes. Outlook accounts use Microsoft Graph, so the mailbox's "Let devices and apps use IMAP" setting does not matter.
+- Microsoft 365 work or school mail (for example a university `.edu` address hosted by Microsoft): the same app, with its supported account types set to *Any Entra ID Tenant + Personal Microsoft accounts*, signed in with provider `m365`. It also uses Microsoft Graph. The organization may require an administrator to approve the app before users can grant it mail access ("Need admin approval"); that is the organization's policy, not something this capability can bypass.
 
-Then sign in each account from a terminal: `node host-elevated/mail/login.mjs <gmail|outlook> <account-name> [address-hint]`. It opens the provider's sign-in page, receives the result on a loopback address, checks mail access (IMAP for Gmail, Graph for Outlook), and saves the refresh token in the ignored `.cache/host-elevated/mail/accounts.json` (an account credential: never commit or paste it). Rerun it when a call fails with `MAIL_OAUTH_RELOGIN_REQUIRED` or `MAIL_AUTH_FAILED`.
+Then sign in each account from a terminal: `node host-elevated/mail/login.mjs <gmail|outlook|m365> <account-name> [address-hint]`. It opens the provider's sign-in page, receives the result on a loopback address, checks mail access (IMAP for Gmail, Graph for Outlook), and saves the refresh token in the ignored `.cache/host-elevated/mail/accounts.json` (an account credential: never commit or paste it). Rerun it when a call fails with `MAIL_OAUTH_RELOGIN_REQUIRED` or `MAIL_AUTH_FAILED`.
 
 **Other IMAP servers (password).** Set `MAIL_IMAP_HOST`, `MAIL_IMAP_USER`, `MAIL_IMAP_PASS` (optional `MAIL_IMAP_PORT=993`, `MAIL_IMAP_SECURE=true`) in `secrets.env`; this account is named `imap`. QQ and 163 mail need IMAP turned on in their web settings and the generated authorization code as the password.
 
-## Outlook (Microsoft Graph) differences
+## Outlook and Microsoft 365 (Microsoft Graph) differences
 
 The methods and options are the same; these differ:
 

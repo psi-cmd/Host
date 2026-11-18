@@ -1,5 +1,5 @@
 // One-time browser sign-in for a mail account, outside Host's agent interface:
-//   node host-elevated/mail/login.mjs <gmail|outlook> <account-name> [address-hint]
+//   node host-elevated/mail/login.mjs <gmail|outlook|m365> <account-name> [address-hint]
 // Opens the provider's sign-in page, receives the code on a loopback redirect,
 // checks IMAP with the new token, and saves the refresh token in the ignored
 // Host cache (.cache/host-elevated/mail/accounts.json).
@@ -74,7 +74,7 @@ async function checkGraph(user, accessToken) {
 
 async function main([providerName, rawName, hint]) {
   if (!PROVIDERS[providerName] || !rawName) {
-    console.error("Usage: node host-elevated/mail/login.mjs <gmail|outlook> <account-name> [address-hint]");
+    console.error("Usage: node host-elevated/mail/login.mjs <gmail|outlook|m365> <account-name> [address-hint]");
     return 1;
   }
   const name = accountName(rawName);

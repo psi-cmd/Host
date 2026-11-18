@@ -31,6 +31,19 @@ export const PROVIDERS = Object.freeze({
     clientSecretKey: null,
     authParams: Object.freeze({ prompt: "select_account" }),
   }),
+  // Microsoft 365 work or school accounts (e.g. university mail). The tenant
+  // may require admin approval before users can grant Mail.ReadWrite.
+  m365: Object.freeze({
+    api: "graph",
+    authUrl: "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
+    tokenUrl: "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
+    scope: "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email",
+    refreshScope: true,
+    redirectHost: "localhost",
+    clientIdKey: "MAIL_MICROSOFT_CLIENT_ID",
+    clientSecretKey: null,
+    authParams: Object.freeze({ prompt: "select_account" }),
+  }),
 });
 
 const ACCOUNT_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;

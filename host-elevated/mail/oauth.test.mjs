@@ -129,3 +129,10 @@ test("Graph scopes are recognized without their resource prefix", async () => {
   const bad = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", scope: "openid email" } }]);
   await assert.rejects(exchangeCode("outlook", { clientId: "m", clientSecret: "" }, { code: "k", verifier: "v", redirectUri: "r", fetchImpl: bad.impl }), { code: "MAIL_OAUTH_SCOPE_MISSING" });
 });
+
+test("m365 signs work/school accounts in through the organizations endpoint for Graph", () => {
+  const url = new URL(authorizationRequest("m365", { clientId: "m", redirectUri: "http://localhost:1" }).url);
+  assert.equal(url.pathname, "/organizations/oauth2/v2.0/authorize");
+  assert.match(url.searchParams.get("scope"), /graph\.microsoft\.com\/Mail\.ReadWrite/);
+  assert.deepEqual(clientFor("m365", { MAIL_MICROSOFT_CLIENT_ID: "m" }, {}), { clientId: "m", clientSecret: "" });
+});
