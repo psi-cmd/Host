@@ -106,3 +106,12 @@ test("selectConnection picks the single account, requires a name when several ex
   assert.equal(work.host, "outlook.office365.com");
   assert.deepEqual(await work.credentials(), { accessToken: "tok" });
 });
+
+test("code exchange refuses a token whose granted scopes omit mail access", async () => {
+  const { impl } = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", scope: "openid https://www.googleapis.com/auth/userinfo.email" } }]);
+  await assert.rejects(
+    exchangeCode("gmail", { clientId: "c", clientSecret: "s" }, { code: "k", verifier: "v", redirectUri: "r", fetchImpl: impl }),
+    (error) => error.code === "MAIL_OAUTH_SCOPE_MISSING" && /mail\.google\.com/.test(error.message));
+  const ok = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", scope: "https://mail.google.com/ openid" } }]);
+  assert.equal((await exchangeCode("gmail", { clientId: "c", clientSecret: "s" }, { code: "k", verifier: "v", redirectUri: "r", fetchImpl: ok.impl })).refreshToken, "rt");
+});

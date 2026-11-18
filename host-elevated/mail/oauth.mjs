@@ -146,6 +146,13 @@ export async function exchangeCode(providerName, client, { code, verifier, redir
   }, fetchImpl);
   if (!data.refresh_token)
     throw new HostError("MAIL_OAUTH_TOKEN_FAILED", `${providerName} returned no refresh token; remove the app's access from the account and sign in again.`);
+  // Google's consent page lets the user untick a permission; the token then
+  // lacks mail access and IMAP fails with an opaque error.
+  const mailScope = providerOf(providerName).scope.split(" ")[0];
+  if (typeof data.scope === "string" && !data.scope.split(" ").includes(mailScope))
+    throw new HostError("MAIL_OAUTH_SCOPE_MISSING", `The sign-in did not grant mail access (${mailScope}); sign in again and keep the mail permission ticked.`, {
+      details: { granted: data.scope },
+    });
   return {
     accessToken: data.access_token,
     refreshToken: data.refresh_token,

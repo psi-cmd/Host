@@ -39,7 +39,7 @@ Every write takes a **selection**: either an array of UIDs from `search()` in th
 
 Every write returns `{action,mailbox,target?,add?,remove?,uidValidity,count,uids,missing?,remaining?,uidMap?}`. UIDs that no longer exist are listed in `missing` and skipped. With a query selection, `remaining` counts matches beyond `limit`; repeat the call to continue. To undo a move, move it back: `move(Object.values(r.uidMap), r.mailbox, {mailbox: r.target})`; flag and label changes are undone with the opposite call on the same `uids`.
 
-Errors carry a `code`: `MAIL_CONFIG_REQUIRED`, `MAIL_ACCOUNT_REQUIRED`, `MAIL_ACCOUNT_UNKNOWN`, `MAIL_OAUTH_CLIENT_REQUIRED`, `MAIL_OAUTH_RELOGIN_REQUIRED`, `MAIL_OAUTH_TOKEN_FAILED`, `MAIL_OAUTH_NETWORK`, `MAIL_AUTH_FAILED`, `MAIL_CONNECT_FAILED`, `MAIL_MAILBOX_OPEN_FAILED`, `MAIL_MESSAGE_NOT_FOUND`, `MAIL_UIDVALIDITY_CHANGED`, `MAIL_SAME_MAILBOX`, `MAIL_SPECIAL_MAILBOX_MISSING`, `MAIL_LABELS_UNSUPPORTED`, `MAIL_FLAG_FORBIDDEN`, `MAIL_OPERATION_FAILED`.
+Errors carry a `code`: `MAIL_CONFIG_REQUIRED`, `MAIL_ACCOUNT_REQUIRED`, `MAIL_ACCOUNT_UNKNOWN`, `MAIL_OAUTH_CLIENT_REQUIRED`, `MAIL_OAUTH_RELOGIN_REQUIRED`, `MAIL_OAUTH_TOKEN_FAILED`, `MAIL_OAUTH_NETWORK`, `MAIL_OAUTH_SCOPE_MISSING`, `MAIL_AUTH_FAILED`, `MAIL_CONNECT_FAILED`, `MAIL_MAILBOX_OPEN_FAILED`, `MAIL_MESSAGE_NOT_FOUND`, `MAIL_UIDVALIDITY_CHANGED`, `MAIL_SAME_MAILBOX`, `MAIL_SPECIAL_MAILBOX_MISSING`, `MAIL_LABELS_UNSUPPORTED`, `MAIL_FLAG_FORBIDDEN`, `MAIL_OPERATION_FAILED`.
 
 Example: archive old newsletters from the inbox.
 

@@ -70,7 +70,12 @@ async function main([providerName, rawName, hint]) {
     const user = tokens.email || hint;
     if (!user) throw new Error("The provider did not return the account address; rerun with it as the third argument.");
     const imap = new ImapFlow({ ...provider.imap, auth: { user, accessToken: tokens.accessToken }, logger: false });
-    await imap.connect();
+    try {
+      await imap.connect();
+    } catch (cause) {
+      const detail = [cause?.serverResponseCode, cause?.responseText].filter(Boolean).join(" ");
+      throw new Error(`IMAP check for ${user} failed: ${cause?.message || cause}${detail ? ` (${detail})` : ""}`, { cause });
+    }
     await imap.logout();
     openAccounts(cacheDir()).save(name, {
       provider: providerName, user, refreshToken: tokens.refreshToken, updatedAt: new Date().toISOString(),
