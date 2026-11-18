@@ -11,7 +11,7 @@ MAIL_IMAP_PASS=<app password>
 # optional: MAIL_IMAP_PORT=993, MAIL_IMAP_SECURE=true
 ```
 
-Gmail and Outlook.com need an app password (account security settings, with 2-step verification on) and IMAP enabled; the normal account password is rejected. Load with `host.ns.mail ??= await host.elevated.load("mail")`. Connecting is lazy; `status()` does not contact the server.
+Personal Gmail accounts have IMAP always on and need an app password (https://myaccount.google.com/apppasswords, 2-Step Verification required); the normal account password is rejected. Personal Outlook.com/Hotmail accounts no longer accept passwords or app passwords over IMAP (OAuth only), so this capability cannot sign in to them yet. Load with `host.ns.mail ??= await host.elevated.load("mail")`. Connecting is lazy; `status()` does not contact the server.
 
 ## Reading
 
