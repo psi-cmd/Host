@@ -44,6 +44,6 @@ Errors carry a `code`: `MAIL_CONFIG_REQUIRED`, `MAIL_ACCOUNT_REQUIRED`, `MAIL_AC
 Example: archive old newsletters from the inbox.
 
 ```js
-host.ns.mail ??= await host.elevated.load("mail", { account: "personal" });
+host.ns.mail ??= await host.elevated.load("mail", { account: "gmail" });
 return host.ns.mail.archive({ query: { before: "2026-06-01", from: "newsletter@" }, limit: 300 });
 ```
