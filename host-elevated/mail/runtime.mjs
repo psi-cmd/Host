@@ -10,7 +10,11 @@ import {
 const DEFAULT_SELECTION = 200;
 const FORBIDDEN_FLAGS = new Set(["\\deleted"]);
 
-function configFrom(secrets, env) {
+/**
+ * The password account from secrets.env (MAIL_IMAP_*), as a connection:
+ * `{account, provider, host, port, secure, user, credentials(), invalidate?()}`.
+ */
+export function passwordConnection(secrets = {}, env = process.env) {
   const vars = secrets && typeof secrets === "object" ? secrets : {};
   const pick = (key) => String(vars[key] ?? env[key] ?? "").trim();
   const host = pick("MAIL_IMAP_HOST");
@@ -20,8 +24,8 @@ function configFrom(secrets, env) {
   const port = portText ? Number(portText) : 993;
   const secureText = pick("MAIL_IMAP_SECURE").toLowerCase();
   const secure = secureText ? !["0", "false", "no"].includes(secureText) : port === 993;
-  const valid = Boolean(host && user && pass) && Number.isInteger(port) && port > 0 && port < 65536;
-  return { host, user, pass, port, secure, valid };
+  if (!(host && user && pass) || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { account: "imap", provider: "password", host, port, secure, user, credentials: async () => ({ pass }) };
 }
 
 function mapObject(map) {
@@ -29,24 +33,24 @@ function mapObject(map) {
 }
 
 export function createMailCapability({
-  secrets = {}, makeClient, parse, env = process.env,
+  secrets = {}, makeClient, parse, env = process.env, connection, accountNames = [],
 } = {}) {
   if (typeof makeClient !== "function") throw new TypeError("mail capability requires makeClient.");
   if (typeof parse !== "function") throw new TypeError("mail capability requires parse.");
-  const config = configFrom(secrets, env);
+  const config = connection === undefined ? passwordConnection(secrets, env) : connection;
   let client = null;
   let pending = null;
 
   async function connectedClient() {
-    if (!config.valid)
-      throw mailError("MAIL_CONFIG_REQUIRED", "Set MAIL_IMAP_HOST, MAIL_IMAP_USER and MAIL_IMAP_PASS (optional MAIL_IMAP_PORT, MAIL_IMAP_SECURE) in secrets.env, then reload.");
+    if (!config)
+      throw mailError("MAIL_CONFIG_REQUIRED", "No mail account: sign one in with node host-elevated/mail/login.mjs <gmail|outlook> <name>, or set MAIL_IMAP_HOST, MAIL_IMAP_USER and MAIL_IMAP_PASS in secrets.env, then reload.");
     if (client?.usable !== false && client) return client;
     client = null;
     if (!pending) {
       pending = (async () => {
         const candidate = await makeClient({
           host: config.host, port: config.port, secure: config.secure,
-          auth: { user: config.user, pass: config.pass },
+          auth: { user: config.user, ...(await config.credentials()) },
         });
         const drop = () => { if (client === candidate) client = null; };
         candidate.on?.("close", drop);
@@ -55,10 +59,13 @@ export function createMailCapability({
           await candidate.connect();
         } catch (cause) {
           candidate.close?.();
+          if (cause?.authenticationFailed) config.invalidate?.();
           throw new HostError(
             cause?.authenticationFailed ? "MAIL_AUTH_FAILED" : "MAIL_CONNECT_FAILED",
             cause?.authenticationFailed
-              ? "IMAP login was rejected. Check MAIL_IMAP_USER / MAIL_IMAP_PASS (Gmail needs an app password)."
+              ? (config.provider === "password"
+                ? "IMAP login was rejected. Check MAIL_IMAP_USER / MAIL_IMAP_PASS (Gmail needs an app password)."
+                : `IMAP rejected the OAuth token for account ${config.account}; run the login CLI for it again.`)
               : `Could not connect to ${config.host}:${config.port}: ${cause?.message || cause}`,
             { cause },
           );
@@ -208,11 +215,14 @@ export function createMailCapability({
   return Object.freeze({
     status() {
       return {
-        configured: config.valid,
+        configured: Boolean(config),
+        account: config?.account ?? null,
+        provider: config?.provider ?? null,
+        accounts: [...accountNames],
         connected: Boolean(client && client.usable !== false),
-        host: config.host || null,
-        port: config.port,
-        secure: config.secure,
+        host: config?.host ?? null,
+        port: config?.port ?? null,
+        secure: config?.secure ?? null,
         gmail: client ? isGmail(client) : null,
       };
     },

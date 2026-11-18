@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { selectConnection } from "./accounts.mjs";
+import {
+  accessTokenSource, accountName, authorizationRequest, clientFor, emailFromIdToken, exchangeCode, openAccounts,
+} from "./oauth.mjs";
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "mail-oauth-"));
+const idToken = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+
+function fakeFetch(responses) {
+  const calls = [];
+  const impl = async (url, init) => {
+    calls.push({ url, body: Object.fromEntries(init.body) });
+    const next = responses.shift();
+    return { ok: next.status === undefined || next.status < 400, status: next.status ?? 200, json: async () => next.body };
+  };
+  return { impl, calls };
+}
+
+test("authorization URL carries PKCE S256, state, scope and offline access", () => {
+  const request = authorizationRequest("gmail", {
+    clientId: "cid", redirectUri: "http://127.0.0.1:5555", loginHint: "a@gmail.com",
+    random: (n) => Buffer.alloc(n, 7),
+  });
+  const url = new URL(request.url);
+  assert.equal(url.origin + url.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
+  const q = Object.fromEntries(url.searchParams);
+  assert.equal(q.client_id, "cid");
+  assert.equal(q.scope, "https://mail.google.com/ openid email");
+  assert.equal(q.access_type, "offline");
+  assert.equal(q.code_challenge_method, "S256");
+  assert.equal(q.code_challenge, crypto.createHash("sha256").update(request.verifier).digest("base64url"));
+  assert.equal(q.state, request.state);
+  assert.equal(q.login_hint, "a@gmail.com");
+  const outlook = new URL(authorizationRequest("outlook", { clientId: "m", redirectUri: "http://localhost:1" }).url);
+  assert.match(outlook.searchParams.get("scope"), /IMAP\.AccessAsUser\.All offline_access/);
+  assert.equal(outlook.pathname, "/consumers/oauth2/v2.0/authorize");
+});
+
+test("client credentials come from secrets; Outlook needs no secret", () => {
+  assert.throws(() => clientFor("gmail", { MAIL_GOOGLE_CLIENT_ID: "x" }, {}), { code: "MAIL_OAUTH_CLIENT_REQUIRED" });
+  assert.deepEqual(clientFor("gmail", { MAIL_GOOGLE_CLIENT_ID: "x", MAIL_GOOGLE_CLIENT_SECRET: "y" }, {}), { clientId: "x", clientSecret: "y" });
+  assert.deepEqual(clientFor("outlook", { MAIL_MICROSOFT_CLIENT_ID: "m" }, {}), { clientId: "m", clientSecret: "" });
+  assert.throws(() => accountName("Bad Name"), /account name/);
+});
+
+test("code exchange returns refresh token and the address from the ID token", async () => {
+  const { impl, calls } = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", expires_in: 3599, id_token: idToken({ email: "a@gmail.com" }) } }]);
+  const tokens = await exchangeCode("gmail", { clientId: "c", clientSecret: "s" }, { code: "k", verifier: "v", redirectUri: "http://127.0.0.1:1", fetchImpl: impl });
+  assert.deepEqual(tokens, { accessToken: "at", refreshToken: "rt", expiresIn: 3599, email: "a@gmail.com" });
+  assert.deepEqual(calls[0].body, { client_id: "c", client_secret: "s", grant_type: "authorization_code", code: "k", code_verifier: "v", redirect_uri: "http://127.0.0.1:1" });
+  assert.equal(emailFromIdToken(idToken({ preferred_username: "b@outlook.com" })), "b@outlook.com");
+  assert.equal(emailFromIdToken("garbage"), null);
+});
+
+test("refresh caches the access token, persists a rotated refresh token, and maps invalid_grant", async () => {
+  const dir = tmp();
+  const accounts = openAccounts(dir);
+  accounts.save("work", { provider: "outlook", user: "b@outlook.com", refreshToken: "r1" });
+  let clock = 1_000_000;
+  const { impl, calls } = fakeFetch([
+    { body: { access_token: "a1", refresh_token: "r2", expires_in: 3600 } },
+    { body: { access_token: "a2", expires_in: 3600 } },
+    { status: 400, body: { error: "invalid_grant", error_description: "expired" } },
+  ]);
+  const source = accessTokenSource({ name: "work", accounts, client: { clientId: "m", clientSecret: "" }, fetchImpl: impl, now: () => clock });
+  assert.equal(await source.get(), "a1");
+  assert.equal(await source.get(), "a1");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://login.microsoftonline.com/consumers/oauth2/v2.0/token");
+  assert.equal(calls[0].body.client_secret, undefined);
+  assert.equal(accounts.get("work").refreshToken, "r2");
+  clock += 3600_000;
+  assert.equal(await source.get(), "a2");
+  assert.equal(calls[1].body.refresh_token, "r2");
+  source.invalidate();
+  await assert.rejects(source.get(), { code: "MAIL_OAUTH_RELOGIN_REQUIRED" });
+  if (process.platform !== "win32") assert.equal(fs.statSync(path.join(dir, "accounts.json")).mode & 0o777, 0o600);
+});
+
+test("selectConnection picks the single account, requires a name when several exist", async () => {
+  const dir = tmp();
+  assert.deepEqual(selectConnection({ cacheDir: dir, secrets: {}, env: {} }), { connection: null, accountNames: [] });
+  const accounts = openAccounts(dir);
+  accounts.save("personal", { provider: "gmail", user: "a@gmail.com", refreshToken: "r" });
+  const only = selectConnection({ cacheDir: dir, secrets: {}, env: {} });
+  assert.equal(only.connection.account, "personal");
+  assert.equal(only.connection.host, "imap.gmail.com");
+  assert.equal(only.connection.user, "a@gmail.com");
+  await assert.rejects(only.connection.credentials(), { code: "MAIL_OAUTH_CLIENT_REQUIRED" });
+
+  accounts.save("work", { provider: "outlook", user: "b@outlook.com", refreshToken: "r" });
+  const password = { MAIL_IMAP_HOST: "imap.qq.com", MAIL_IMAP_USER: "c@qq.com", MAIL_IMAP_PASS: "code" };
+  assert.throws(() => selectConnection({ cacheDir: dir, secrets: password, env: {} }), (error) =>
+    error.code === "MAIL_ACCOUNT_REQUIRED" && error.details.accounts.join() === "personal,work,imap");
+  assert.equal(selectConnection({ cacheDir: dir, secrets: password, env: {}, account: "imap" }).connection.host, "imap.qq.com");
+  assert.throws(() => selectConnection({ cacheDir: dir, env: {}, account: "nope" }), { code: "MAIL_ACCOUNT_UNKNOWN" });
+
+  const { impl } = fakeFetch([{ body: { access_token: "tok", expires_in: 3600 } }]);
+  const work = selectConnection({ cacheDir: dir, env: {}, secrets: { MAIL_MICROSOFT_CLIENT_ID: "m" }, account: "work", fetchImpl: impl }).connection;
+  assert.equal(work.host, "outlook.office365.com");
+  assert.deepEqual(await work.credentials(), { accessToken: "tok" });
+});

@@ -140,7 +140,7 @@ const gmailBoxes = () => ({
 
 test("status needs no connection and config errors are coded", async () => {
   const mail = createMailCapability({ secrets: {}, env: {}, makeClient: async () => assert.fail("no connect"), parse: simpleParser });
-  assert.deepEqual(mail.status(), { configured: false, connected: false, host: null, port: 993, secure: true, gmail: null });
+  assert.deepEqual(mail.status(), { configured: false, account: null, provider: null, accounts: [], connected: false, host: null, port: null, secure: null, gmail: null });
   await assert.rejects(mail.search("x"), { code: "MAIL_CONFIG_REQUIRED" });
 });
 
@@ -258,4 +258,26 @@ test("login rejection is reported as MAIL_AUTH_FAILED with the cause kept", asyn
   const cause = Object.assign(new Error("AUTHENTICATIONFAILED"), { authenticationFailed: true });
   const { mail } = setup({ connectError: cause, boxes: { INBOX: {} } });
   await assert.rejects(mail.mailboxes(), (error) => error.code === "MAIL_AUTH_FAILED" && error.cause === cause);
+});
+
+test("an OAuth connection passes its access token and invalidates it when IMAP rejects it", async () => {
+  const made = [];
+  let invalidated = 0;
+  const cause = Object.assign(new Error("AUTHENTICATIONFAILED"), { authenticationFailed: true });
+  const server = fakeServer({ connectError: cause, boxes: { INBOX: {} } });
+  const mail = createMailCapability({
+    parse: simpleParser,
+    makeClient: async (options) => { made.push(options); return server.client; },
+    accountNames: ["personal", "work"],
+    connection: {
+      account: "work", provider: "outlook", host: "outlook.office365.com", port: 993, secure: true, user: "b@outlook.com",
+      credentials: async () => ({ accessToken: "tok" }),
+      invalidate: () => { invalidated += 1; },
+    },
+  });
+  assert.equal(mail.status().account, "work");
+  assert.deepEqual(mail.status().accounts, ["personal", "work"]);
+  await assert.rejects(mail.mailboxes(), (error) => error.code === "MAIL_AUTH_FAILED" && /account work/.test(error.message));
+  assert.deepEqual(made[0].auth, { user: "b@outlook.com", accessToken: "tok" });
+  assert.equal(invalidated, 1);
 });
