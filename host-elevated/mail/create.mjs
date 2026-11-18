@@ -18,5 +18,15 @@ export default async ({ secrets, cacheDir }, opts = {}) => {
       const { simpleParser } = await import("mailparser");
       return simpleParser(source);
     },
+    compose: async (options, { keepBcc }) => {
+      const { default: MailComposer } = await import("nodemailer/lib/mail-composer");
+      const node = new MailComposer(options).compile();
+      node.keepBcc = keepBcc;
+      return { raw: await node.build(), messageId: node.messageId(), envelope: node.getEnvelope() };
+    },
+    makeTransport: async (options) => {
+      const { default: nodemailer } = await import("nodemailer");
+      return nodemailer.createTransport(options);
+    },
   });
 };

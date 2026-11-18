@@ -92,6 +92,12 @@ function fakeServer({ gmail = false, specials = {}, boxes = {}, connectError } =
       }
       return true;
     },
+    async append(name, raw, flags) {
+      state.writes.push({ op: "append", name, raw: raw.toString(), flags });
+      const target = box(name);
+      const uid = target.next++;
+      return { destination: name, uid, uidValidity: target.uidValidity };
+    },
     async mailboxCreate(name) {
       state.writes.push({ op: "create", name });
       box(name);
@@ -140,7 +146,7 @@ const gmailBoxes = () => ({
 
 test("status needs no connection and config errors are coded", async () => {
   const mail = createMailCapability({ secrets: {}, env: {}, makeClient: async () => assert.fail("no connect"), parse: simpleParser });
-  assert.deepEqual(mail.status(), { configured: false, account: null, provider: null, accounts: [], connected: false, host: null, port: null, secure: null, gmail: null });
+  assert.deepEqual(mail.status(), { configured: false, account: null, provider: null, accounts: [], connected: false, host: null, port: null, secure: null, gmail: null, canSend: false });
   await assert.rejects(mail.search("x"), { code: "MAIL_CONFIG_REQUIRED" });
 });
 
@@ -280,4 +286,135 @@ test("an OAuth connection passes its access token and invalidates it when IMAP r
   await assert.rejects(mail.mailboxes(), (error) => error.code === "MAIL_AUTH_FAILED" && /account work/.test(error.message));
   assert.deepEqual(made[0].auth, { user: "b@outlook.com", accessToken: "tok" });
   assert.equal(invalidated, 1);
+});
+
+// Sending: real MIME composition (nodemailer's MailComposer), fake SMTP.
+async function compose(options, { keepBcc }) {
+  const { default: MailComposer } = await import("nodemailer/lib/mail-composer");
+  const node = new MailComposer(options).compile();
+  node.keepBcc = keepBcc;
+  return { raw: await node.build(), messageId: node.messageId(), envelope: node.getEnvelope() };
+}
+
+function fakeTransport({ fail } = {}) {
+  const sent = [];
+  const made = [];
+  return {
+    sent, made,
+    makeTransport: async (options) => {
+      made.push(options);
+      return {
+        async sendMail(mail) {
+          if (fail) throw fail;
+          sent.push({ envelope: mail.envelope, raw: mail.raw.toString() });
+          return { accepted: mail.envelope.to, rejected: [] };
+        },
+        close() {},
+      };
+    },
+  };
+}
+
+const SMTP_SECRETS = { ...SECRETS, MAIL_SMTP_HOST: "smtp.example.test" };
+
+test("send composes MIME, keeps Bcc out of the headers, and files a Sent copy", async () => {
+  const smtp = fakeTransport();
+  const { mail, server } = setup({ specials: { Sent: "\\Sent" }, boxes: { INBOX: {}, Sent: {} } }, { secrets: SMTP_SECRETS, compose, makeTransport: smtp.makeTransport });
+  assert.equal(mail.status().canSend, true);
+  const done = await mail.send({ to: "Ann <ann@x.test>, bob@y.test", bcc: ["hid@z.test"], subject: "Hello", text: "Hi there", attachments: [{ filename: "n.txt", content: "note" }] });
+  assert.equal(done.sent, true);
+  assert.deepEqual(done.to, ["ann@x.test", "bob@y.test"]);
+  assert.deepEqual(done.accepted, ["ann@x.test", "bob@y.test", "hid@z.test"]);
+  assert.equal(done.savedTo, "Sent");
+  assert.deepEqual(smtp.made[0], { host: "smtp.example.test", port: 465, secure: true, auth: { user: "user@example.test", pass: "app-pass" } });
+  const raw = smtp.sent[0].raw;
+  assert.match(raw, /^To: Ann <ann@x\.test>, bob@y\.test$/m);
+  assert.doesNotMatch(raw, /^Bcc:/m);
+  assert.match(raw, /filename=n\.txt/);
+  const append = server.state.writes.find((w) => w.op === "append");
+  assert.equal(append.name, "Sent");
+  assert.deepEqual(append.flags, ["\\Seen"]);
+});
+
+test("send validates the message and needs an SMTP server", async () => {
+  const smtp = fakeTransport();
+  const { mail } = setup({ boxes: { INBOX: {} } }, { secrets: SMTP_SECRETS, compose, makeTransport: smtp.makeTransport });
+  await assert.rejects(mail.send({ subject: "x", text: "y" }), /at least one of to, cc or bcc/);
+  await assert.rejects(mail.send({ to: "not-an-address", subject: "x", text: "y" }), /invalid address/);
+  await assert.rejects(mail.send({ to: "a@b.test", subject: "x", text: "y", from: "spoof@x" }), /message\.from is not supported/);
+  await assert.rejects(mail.send({ to: "a@b.test", subject: "two\nlines", text: "y" }), /one line/);
+  assert.equal(smtp.sent.length, 0);
+  const plain = setup({ boxes: { INBOX: {} } }, { compose, makeTransport: smtp.makeTransport });
+  assert.equal(plain.mail.status().canSend, false);
+  await assert.rejects(plain.mail.send({ to: "a@b.test", subject: "x", text: "y" }), { code: "MAIL_SEND_UNCONFIGURED" });
+});
+
+function gmailOAuth(extra = {}) {
+  const smtp = fakeTransport(extra);
+  const server = fakeServer({
+    gmail: true,
+    specials: { "[Gmail]/Drafts": "\\Drafts" },
+    boxes: {
+      INBOX: { uidValidity: 3, messages: [message(4, { from: "Wendy <w@weekly.test>", subject: "Plans" })] },
+      "[Gmail]/Drafts": { uidValidity: 8 },
+    },
+  });
+  let invalidated = 0;
+  const mail = createMailCapability({
+    parse: simpleParser, compose, makeTransport: smtp.makeTransport,
+    makeClient: async () => server.client,
+    connection: {
+      account: "gmail", provider: "gmail", host: "imap.gmail.com", port: 993, secure: true,
+      smtp: { host: "smtp.gmail.com", port: 465, secure: true }, user: "user@example.test",
+      credentials: async () => ({ accessToken: "tok" }), invalidate: () => { invalidated += 1; },
+    },
+  });
+  return { mail, server, smtp, invalidated: () => invalidated };
+}
+
+test("reply threads, quotes the original, uses OAuth2 SMTP and marks the original answered", async () => {
+  const { mail, server, smtp } = gmailOAuth();
+  const done = await mail.reply(4, { text: "Sounds good.\nSee you" });
+  assert.equal(done.action, "reply");
+  assert.deepEqual(done.to, ["w@weekly.test"]);
+  assert.equal(done.subject, "Re: Plans");
+  assert.deepEqual(done.inReplyTo, { uid: 4, mailbox: "INBOX" });
+  assert.equal(done.answered, true);
+  assert.deepEqual(smtp.made[0].auth, { type: "OAuth2", user: "user@example.test", accessToken: "tok" });
+  const raw = smtp.sent[0].raw;
+  assert.match(raw, /^In-Reply-To: <m@example\.test>$/m);
+  assert.match(raw, /^References: <m@example\.test>$/m);
+  assert.match(raw, /> body 4/);
+  // Gmail files sent mail itself: no APPEND.
+  assert.ok(!server.state.writes.some((w) => w.op === "append"));
+  assert.ok(server.state.boxes.INBOX.messages.get(4).flags.has("\\Answered"));
+});
+
+test("reply all and drafts: Bcc is kept in the draft, nothing is sent", async () => {
+  const { mail, server, smtp } = gmailOAuth();
+  const done = await mail.reply(4, { text: "Draft", all: true, bcc: "me2@x.test" }, { draft: true });
+  assert.equal(done.draft, true);
+  assert.equal(done.mailbox, "[Gmail]/Drafts");
+  assert.equal(done.uid, 1);
+  assert.deepEqual(done.cc, []);
+  assert.equal(smtp.sent.length, 0);
+  const append = server.state.writes.find((w) => w.op === "append");
+  assert.deepEqual(append.flags, ["\\Draft", "\\Seen"]);
+  assert.match(append.raw, /^Bcc: me2@x\.test$/m);
+  assert.ok(!server.state.boxes.INBOX.messages.get(4).flags.has("\\Answered"));
+  await assert.rejects(mail.reply(99, { text: "x" }), { code: "MAIL_MESSAGE_NOT_FOUND" });
+});
+
+test("forward inlines the original and needs a recipient; SMTP auth failures invalidate the token", async () => {
+  const { mail, smtp } = gmailOAuth();
+  await assert.rejects(mail.forward(4, { text: "fyi" }), /forward needs at least one/);
+  const done = await mail.forward(4, { to: "c@z.test", text: "fyi" });
+  assert.equal(done.subject, "Fwd: Plans");
+  assert.deepEqual(done.forwarded, { uid: 4, mailbox: "INBOX" });
+  assert.match(smtp.sent[0].raw, /---------- Forwarded message ---------/);
+  assert.match(smtp.sent[0].raw, /From: Wendy <w@weekly\.test>/);
+
+  const failing = gmailOAuth({ fail: Object.assign(new Error("Invalid credentials"), { code: "EAUTH", response: "535 5.7.8" }) });
+  await assert.rejects(failing.mail.send({ to: "a@b.test", subject: "x", text: "y" }), (e) => e.code === "MAIL_AUTH_FAILED" && /535/.test(e.message));
+  assert.equal(failing.invalidated(), 1);
 });

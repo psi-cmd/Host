@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { selectConnection } from "./accounts.mjs";
 import {
-  accessTokenSource, accountName, authorizationRequest, clientFor, emailFromIdToken, exchangeCode, openAccounts,
+  PROVIDERS, accessTokenSource, accountName, canSend, grantedScope, authorizationRequest, clientFor, emailFromIdToken, exchangeCode, openAccounts,
 } from "./oauth.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "mail-oauth-"));
@@ -38,7 +38,7 @@ test("authorization URL carries PKCE S256, state, scope and offline access", () 
   assert.equal(q.state, request.state);
   assert.equal(q.login_hint, "a@gmail.com");
   const outlook = new URL(authorizationRequest("outlook", { clientId: "m", redirectUri: "http://localhost:1" }).url);
-  assert.equal(outlook.searchParams.get("scope"), "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email");
+  assert.equal(outlook.searchParams.get("scope"), "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send offline_access openid email");
   assert.equal(outlook.pathname, "/consumers/oauth2/v2.0/authorize");
 });
 
@@ -135,4 +135,12 @@ test("m365 signs work/school accounts in through the organizations endpoint for 
   assert.equal(url.pathname, "/organizations/oauth2/v2.0/authorize");
   assert.match(url.searchParams.get("scope"), /graph\.microsoft\.com\/Mail\.ReadWrite/);
   assert.deepEqual(clientFor("m365", { MAIL_MICROSOFT_CLIENT_ID: "m" }, {}), { clientId: "m", clientSecret: "" });
+});
+
+test("accounts signed in before sending keep refreshing with their old scope and cannot send", () => {
+  const legacy = { provider: "outlook", refreshToken: "r" };
+  assert.equal(grantedScope(legacy), "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email");
+  assert.equal(canSend(legacy), false);
+  assert.equal(canSend({ ...legacy, scope: PROVIDERS.outlook.scope }), true);
+  assert.equal(canSend({ provider: "gmail", refreshToken: "r" }), true);
 });

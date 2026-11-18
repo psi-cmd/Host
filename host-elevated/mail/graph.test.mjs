@@ -25,7 +25,7 @@ function fakeGraph({ failFirstWith401 = false, throttleOnce = false } = {}) {
   add("m3", { flag: { flagStatus: "flagged" }, hasAttachments: true,
     body: { contentType: "text", content: "hello body" },
     internetMessageHeaders: [{ name: "List-Unsubscribe", value: "<https://u.test>" }, { name: "List-Id", value: "<l.test>" }] });
-  const state = { calls: [], tokens: 0, unauthorized: failFirstWith401, throttle: throttleOnce, nextId: 1 };
+  const state = { calls: [], tokens: 0, unauthorized: failFirstWith401, throttle: throttleOnce, nextId: 1, sent: [] };
 
   function json(status, body, headers = {}) {
     return { status, headers, json: async () => body };
@@ -56,6 +56,32 @@ function fakeGraph({ failFirstWith401 = false, throttleOnce = false } = {}) {
       const folder = { id: `f${state.nextId++}`, displayName: body.displayName, parent: match?.[1] || null };
       folders.push(folder);
       return json(201, view(folder));
+    }
+    if (method === "POST" && p === "/me/sendMail") { state.sent.push(body); return json(202, null); }
+    if (method === "POST" && p === "/me/messages") {
+      const id = `d${state.nextId++}`;
+      messages.set(id, { ...body, id, parentFolderId: "drf", isDraft: true });
+      return json(201, messages.get(id));
+    }
+    if (method === "POST" && (match = p.match(/^\/me\/messages\/([^/]+)\/(createReply|createReplyAll|createForward|send)$/))) {
+      const message = messages.get(match[1]);
+      if (!message) return json(404, { error: { code: "ErrorItemNotFound" } });
+      if (match[2] === "send") { state.sent.push({ draft: message }); messages.delete(match[1]); return json(202, null); }
+      const id = `d${state.nextId++}`;
+      const author = [message.from];
+      const draft = {
+        id, parentFolderId: "drf", isDraft: true, comment: body.comment,
+        subject: `${match[2] === "createForward" ? "FW" : "RE"}: ${message.subject}`,
+        toRecipients: match[2] === "createForward" ? body.toRecipients : author,
+        ccRecipients: match[2] === "createReplyAll" ? message.toRecipients.filter((r) => r.emailAddress.address !== "x@outlook.com") : [],
+        bccRecipients: [], attachments: [],
+      };
+      messages.set(id, draft);
+      return json(201, draft);
+    }
+    if (method === "POST" && (match = p.match(/^\/me\/messages\/([^/]+)\/attachments$/))) {
+      messages.get(match[1]).attachments.push(body);
+      return json(201, body);
     }
     if ((match = p.match(/^\/me\/messages\/([^/]+)(\/(move|copy|attachments))?$/))) {
       const message = messages.get(match[1]);
@@ -113,7 +139,7 @@ function server(options) {
   return fake;
 }
 
-function setup(options) {
+function setup(options, { canSend } = {}) {
   const fake = server(options);
   let invalidated = 0;
   const mail = createGraphMailCapability({
@@ -121,7 +147,7 @@ function setup(options) {
     fetchImpl: fake.fetchImpl,
     sleep: async () => {},
     connection: {
-      account: "formal", provider: "outlook", api: "graph", user: "x@outlook.com",
+      account: "formal", provider: "outlook", api: "graph", user: "x@outlook.com", canSend,
       credentials: async () => ({ accessToken: `tok${fake.state.tokens++}` }),
       invalidate: () => { invalidated += 1; },
     },
@@ -239,4 +265,55 @@ test("createMailbox creates missing path segments and reuses existing ones", asy
   assert.equal((await mail.createMailbox("inbox/news")).created, false);
   const moved = await mail.move(["m3"], "Inbox/News/2026");
   assert.equal(moved.target, "Inbox/News/2026");
+});
+
+test("send posts sendMail with recipients and attachments; draft creates a message instead", async () => {
+  const { mail, fake } = setup();
+  assert.equal(mail.status().canSend, true);
+  const done = await mail.send({ to: ["Ann <ann@x.test>"], cc: "c@x.test", subject: "Hi", html: "<p>Hi</p>", attachments: [{ filename: "a.txt", content: "aGk=", encoding: "base64" }] });
+  assert.deepEqual(done, { action: "send", sent: true, to: ["ann@x.test"], cc: ["c@x.test"], bcc: [], subject: "Hi", attachments: ["a.txt"] });
+  const { message, saveToSentItems } = fake.state.sent[0];
+  assert.equal(saveToSentItems, true);
+  assert.deepEqual(message.toRecipients, [{ emailAddress: { address: "ann@x.test", name: "Ann" } }]);
+  assert.deepEqual(message.body, { contentType: "HTML", content: "<p>Hi</p>" });
+  assert.equal(message.attachments[0].contentBytes, "aGk=");
+  const draft = await mail.send({ subject: "Later", text: "t" }, { draft: true });
+  assert.equal(draft.draft, true);
+  assert.equal(fake.messages.get(draft.id).isDraft, true);
+  assert.equal(fake.state.sent.length, 1);
+});
+
+test("reply builds on createReply, adds recipients and sends; comments keep line breaks", async () => {
+  const { mail, fake } = setup();
+  const done = await mail.reply("m2", { text: "Thanks <3\nBye", cc: "boss@x.test" });
+  assert.equal(done.sent, true);
+  assert.deepEqual(done.to, ["m2@shop.test"]);
+  assert.deepEqual(done.cc, ["boss@x.test"]);
+  assert.equal(done.subject, "RE: s-m2");
+  assert.deepEqual(done.inReplyTo, { id: "m2" });
+  const sentDraft = fake.state.sent[0].draft;
+  assert.equal(sentDraft.comment, "Thanks &lt;3<br>Bye");
+  const draft = await mail.reply("m1", { text: "maybe", all: true }, { draft: true });
+  assert.equal(draft.draft, true);
+  assert.ok(fake.messages.has(draft.id));
+  assert.equal(fake.state.sent.length, 1);
+  await assert.rejects(mail.reply("gone", { text: "x" }), { code: "MAIL_MESSAGE_NOT_FOUND" });
+});
+
+test("forward needs a recipient and attaches extra files", async () => {
+  const { mail, fake } = setup();
+  await assert.rejects(mail.forward("m3", { text: "fyi" }), /forward needs at least one/);
+  const done = await mail.forward("m3", { to: "c@z.test", text: "fyi", attachments: [{ filename: "n.txt", content: "note" }] });
+  assert.deepEqual(done.to, ["c@z.test"]);
+  assert.deepEqual(done.forwarded, { id: "m3" });
+  assert.equal(fake.state.sent[0].draft.attachments[0].name, "n.txt");
+});
+
+test("an account signed in without Mail.Send can draft but not send", async () => {
+  const { mail, fake } = setup(undefined, { canSend: false });
+  assert.equal(mail.status().canSend, false);
+  await assert.rejects(mail.send({ to: "a@b.test", subject: "x", text: "y" }), { code: "MAIL_SEND_NOT_GRANTED" });
+  await assert.rejects(mail.reply("m1", { text: "x" }), { code: "MAIL_SEND_NOT_GRANTED" });
+  assert.equal((await mail.reply("m1", { text: "x" }, { draft: true })).draft, true);
+  assert.equal(fake.state.sent.length, 0);
 });

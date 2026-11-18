@@ -1,13 +1,17 @@
-// IMAP mailbox organizer. Reads never change message state (mailboxes are
-// opened read-only, so fetching a body does not mark it \Seen). Writes apply
-// immediately; the Host apply history records each call and its result.
+// IMAP mailbox organizer and SMTP sender. Reads never change message state
+// (mailboxes are opened read-only, so fetching a body does not mark it \Seen).
+// Writes and sends apply immediately; the Host apply history records each call
+// and its result.
 import { HostError } from "../../host/errors.mjs";
+import { forwardMessage, outgoingMessage, replyMessage, responseInput, sentSummary } from "./compose.mjs";
 import {
   MAX_SELECTION, flagList, limitOf, mailError, mailboxPath,
   parsedMessage, searchQuery, summary, uidList, uidRange,
 } from "./normalize.mjs";
 
 const DEFAULT_SELECTION = 200;
+// Gmail accepts 25 MB messages; base64 grows attachments by a third.
+const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024;
 const FORBIDDEN_FLAGS = new Set(["\\deleted"]);
 
 /**
@@ -25,7 +29,34 @@ export function passwordConnection(secrets = {}, env = process.env) {
   const secureText = pick("MAIL_IMAP_SECURE").toLowerCase();
   const secure = secureText ? !["0", "false", "no"].includes(secureText) : port === 993;
   if (!(host && user && pass) || !Number.isInteger(port) || port < 1 || port > 65535) return null;
-  return { account: "imap", provider: "password", host, port, secure, user, credentials: async () => ({ pass }) };
+  const smtpHost = pick("MAIL_SMTP_HOST");
+  const smtpPortText = pick("MAIL_SMTP_PORT");
+  const smtpPort = smtpPortText ? Number(smtpPortText) : 465;
+  const smtpSecureText = pick("MAIL_SMTP_SECURE").toLowerCase();
+  const smtp = smtpHost && Number.isInteger(smtpPort) && smtpPort > 0 && smtpPort < 65536
+    ? {
+      host: smtpHost, port: smtpPort,
+      secure: smtpSecureText ? !["0", "false", "no"].includes(smtpSecureText) : smtpPort === 465,
+      user: pick("MAIL_SMTP_USER") || user, pass: pick("MAIL_SMTP_PASS") || pass,
+    }
+    : null;
+  return { account: "imap", provider: "password", host, port, secure, user, smtp, credentials: async () => ({ pass }) };
+}
+
+const sendAddress = (entry) => (entry.name ? { name: entry.name, address: entry.address } : entry.address);
+
+// The fields replies and forwards need from a parsed original.
+function parsedOriginal(parsed) {
+  const list = (field) => (parsed[field]?.value || []).map((e) => ({ name: e.name || null, address: e.address })).filter((e) => e.address);
+  return {
+    from: list("from"), to: list("to"), cc: list("cc"), replyTo: list("replyTo"),
+    subject: parsed.subject ?? "",
+    date: parsed.date instanceof Date && Number.isFinite(parsed.date.getTime()) ? parsed.date.toUTCString() : null,
+    messageId: parsed.messageId || null,
+    references: parsed.references || [],
+    text: String(parsed.text || ""),
+    attachments: (parsed.attachments || []).map((a) => ({ filename: a.filename || "attachment", contentType: a.contentType || null, content: a.content })),
+  };
 }
 
 function mapObject(map) {
@@ -33,7 +64,7 @@ function mapObject(map) {
 }
 
 export function createMailCapability({
-  secrets = {}, makeClient, parse, env = process.env, connection, accountNames = [],
+  secrets = {}, makeClient, parse, makeTransport, compose, env = process.env, connection, accountNames = [],
 } = {}) {
   if (typeof makeClient !== "function") throw new TypeError("mail capability requires makeClient.");
   if (typeof parse !== "function") throw new TypeError("mail capability requires parse.");
@@ -212,6 +243,102 @@ export function createMailCapability({
     });
   }
 
+  async function original(uid, mailbox) {
+    if (!Number.isSafeInteger(uid) || uid < 1) throw new TypeError("uid must be a positive integer.");
+    const box = mailboxPath(mailbox);
+    return withMailbox(box, { readOnly: true }, async (c) => {
+      const message = await c.fetchOne(String(uid), { uid: true, source: true }, { uid: true });
+      if (!message?.source) throw mailError("MAIL_MESSAGE_NOT_FOUND", `UID ${uid} is not in ${box}.`);
+      return { box, source: parsedOriginal(await parse(message.source)) };
+    });
+  }
+
+  function mailOptions(message) {
+    return {
+      from: config.user,
+      to: message.to.map(sendAddress),
+      cc: message.cc.map(sendAddress),
+      bcc: message.bcc.map(sendAddress),
+      ...(message.replyTo.length ? { replyTo: message.replyTo.map(sendAddress) } : {}),
+      subject: message.subject,
+      ...(message.text !== null ? { text: message.text } : {}),
+      ...(message.html !== null ? { html: message.html } : {}),
+      attachments: message.attachments.map((a) => ({ filename: a.filename, content: a.content, ...(a.contentType ? { contentType: a.contentType } : {}) })),
+      ...(message.inReplyTo ? { inReplyTo: message.inReplyTo } : {}),
+      ...(message.references?.length ? { references: message.references } : {}),
+    };
+  }
+
+  async function appendTo(use, raw, flags) {
+    const c = await connectedClient();
+    const box = await specialUse(c, use);
+    if (!box) return null;
+    const response = await c.append(box, raw, flags);
+    return { mailbox: box, uid: response?.uid ?? null, uidValidity: response?.uidValidity == null ? null : String(response.uidValidity) };
+  }
+
+  // Sends one composed message over SMTP, or saves it to Drafts (IMAP APPEND).
+  async function deliver(action, message, { draft = false } = {}) {
+    if (!config) throw mailError("MAIL_CONFIG_REQUIRED", "No mail account is set up.");
+    if (typeof compose !== "function" || typeof makeTransport !== "function")
+      throw new TypeError("sending requires compose and makeTransport.");
+    const total = message.attachments.reduce((sum, a) => sum + a.content.length, 0);
+    if (total > MAX_ATTACHMENT_BYTES)
+      throw mailError("MAIL_ATTACHMENT_TOO_LARGE", `Attachments total ${total} bytes; this account accepts at most ${MAX_ATTACHMENT_BYTES}.`);
+    const summary = sentSummary(message);
+    if (draft) {
+      const { raw, messageId } = await compose(mailOptions(message), { keepBcc: true });
+      const saved = await appendTo("\\Drafts", raw, ["\\Draft", "\\Seen"]);
+      if (!saved) throw mailError("MAIL_SPECIAL_MAILBOX_MISSING", "This account has no \\Drafts mailbox.");
+      return { action, draft: true, messageId, ...saved, ...summary };
+    }
+    if (!config.smtp)
+      throw mailError("MAIL_SEND_UNCONFIGURED", "This account has no SMTP server; set MAIL_SMTP_HOST (optional MAIL_SMTP_PORT, MAIL_SMTP_USER, MAIL_SMTP_PASS) in secrets.env.");
+    const { raw, messageId, envelope } = await compose(mailOptions(message), { keepBcc: false });
+    const credentials = await config.credentials();
+    const auth = credentials.accessToken
+      ? { type: "OAuth2", user: config.user, accessToken: credentials.accessToken }
+      : { user: config.smtp.user || config.user, pass: config.smtp.pass || credentials.pass };
+    const transport = await makeTransport({ host: config.smtp.host, port: config.smtp.port, secure: config.smtp.secure, auth });
+    let info;
+    try {
+      info = await transport.sendMail({ envelope, raw });
+    } catch (cause) {
+      if (cause?.code === "EAUTH") {
+        config.invalidate?.();
+        throw new HostError("MAIL_AUTH_FAILED", `SMTP rejected the sign-in for account ${config.account}: ${cause.response || cause.message}`, { cause });
+      }
+      throw new HostError("MAIL_SEND_FAILED", `Sending failed: ${cause?.response || cause?.message || cause}`, { cause, details: { rejected: cause?.rejected || null } });
+    } finally {
+      transport.close?.();
+    }
+    const result = {
+      action, sent: true, messageId, ...summary,
+      accepted: (info?.accepted || []).map(String), rejected: (info?.rejected || []).map(String),
+    };
+    // Gmail files sent mail itself; other servers need the copy appended.
+    if (config.provider !== "gmail") {
+      try {
+        if (!isGmail(await connectedClient())) {
+          const saved = await appendTo("\\Sent", raw, ["\\Seen"]);
+          if (saved) result.savedTo = saved.mailbox;
+        }
+      } catch (error) {
+        result.savedError = error?.message || String(error);
+      }
+    }
+    return result;
+  }
+
+  async function markAnswered(uid, box) {
+    try {
+      await withMailbox(box, { readOnly: false }, (c) => c.messageFlagsAdd(String(uid), ["\\Answered"], { uid: true }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   return Object.freeze({
     status() {
       return {
@@ -224,6 +351,7 @@ export function createMailCapability({
         port: config?.port ?? null,
         secure: config?.secure ?? null,
         gmail: client ? isGmail(client) : null,
+        canSend: Boolean(config?.smtp),
       };
     },
 
@@ -292,6 +420,25 @@ export function createMailCapability({
       if ((await c.list()).some((row) => row.path === box)) return { action: "createMailbox", path: box, created: false };
       const response = await c.mailboxCreate(box);
       return { action: "createMailbox", path: response?.path || box, created: Boolean(response?.created ?? true) };
+    },
+
+    async send(message, { draft = false } = {}) {
+      return deliver("send", outgoingMessage(message, { draft, maxAttachmentBytes: MAX_ATTACHMENT_BYTES }), { draft });
+    },
+
+    async reply(uid, input, { mailbox = "INBOX", draft = false } = {}) {
+      const response = responseInput(input, "reply", { maxAttachmentBytes: MAX_ATTACHMENT_BYTES });
+      const { box, source } = await original(uid, mailbox);
+      const message = replyMessage(source, response, { self: config?.user });
+      if (!message.to.length) throw new TypeError("The original has no address to reply to; pass reply.to.");
+      const result = await deliver("reply", message, { draft });
+      return { ...result, inReplyTo: { uid, mailbox: box }, ...(draft ? {} : { answered: await markAnswered(uid, box) }) };
+    },
+
+    async forward(uid, input, { mailbox = "INBOX", draft = false } = {}) {
+      const response = responseInput(input, "forward", { maxAttachmentBytes: MAX_ATTACHMENT_BYTES });
+      const { box, source } = await original(uid, mailbox);
+      return { ...(await deliver("forward", forwardMessage(source, response), { draft })), forwarded: { uid, mailbox: box } };
     },
 
     async disconnect() {

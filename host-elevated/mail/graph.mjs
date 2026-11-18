@@ -4,6 +4,7 @@
 // Reads never change message state; writes go through JSON $batch and report
 // per-message outcomes (ids, missing, failed).
 import { HostError } from "../../host/errors.mjs";
+import { outgoingMessage, responseInput, sentSummary } from "./compose.mjs";
 import { createGraphClient } from "./graph-client.mjs";
 import { graphQuery } from "./graph-query.mjs";
 import { MAX_SELECTION, flagList, limitOf, mailError, mailboxPath, searchQuery } from "./normalize.mjs";
@@ -48,6 +49,35 @@ function idList(value) {
 }
 
 const path = (id, suffix = "") => `/me/messages/${encodeURIComponent(id)}${suffix}`;
+
+// Graph takes inline attachments up to a 4 MB request; base64 grows them by a third.
+const MAX_ATTACHMENT_BYTES = 3 * 1024 * 1024;
+const recipient = (e) => ({ emailAddress: { address: e.address, ...(e.name ? { name: e.name } : {}) } });
+const fromRecipient = (r) => ({ name: r?.emailAddress?.name || null, address: r?.emailAddress?.address || "" });
+const fileAttachment = (a) => ({
+  "@odata.type": "#microsoft.graph.fileAttachment",
+  name: a.filename,
+  contentType: a.contentType || "application/octet-stream",
+  contentBytes: a.content.toString("base64"),
+});
+const escapeHtml = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+function graphMessage(m) {
+  return {
+    subject: m.subject,
+    body: m.html !== null ? { contentType: "HTML", content: m.html } : { contentType: "Text", content: m.text ?? "" },
+    toRecipients: m.to.map(recipient),
+    ccRecipients: m.cc.map(recipient),
+    bccRecipients: m.bcc.map(recipient),
+    ...(m.replyTo.length ? { replyTo: m.replyTo.map(recipient) } : {}),
+    ...(m.attachments.length ? { attachments: m.attachments.map(fileAttachment) } : {}),
+  };
+}
+
+function merged(current, extra) {
+  const seen = new Set((current || []).map((r) => r?.emailAddress?.address?.toLowerCase()));
+  return [...(current || []), ...extra.filter((e) => !seen.has(e.address.toLowerCase())).map(recipient)];
+}
 
 export function createGraphMailCapability({ connection, accountNames = [], fetchImpl = fetch, sleep } = {}) {
   if (!connection) throw new TypeError("graph mail capability requires a connection.");
@@ -187,6 +217,51 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
     return patch("setFlags", selection, fields, opts);
   }
 
+  function requireSend() {
+    if (connection.canSend === false)
+      throw mailError("MAIL_SEND_NOT_GRANTED", `Account ${connection.account} was signed in before sending was supported; run node host-elevated/mail/login.mjs ${connection.provider} ${connection.account} again to allow it.`);
+  }
+
+  async function draftsPath() {
+    return (await graph.specialFolder("\\Drafts"))?.path || "Drafts";
+  }
+
+  // Replies and forwards start as a Graph draft (which carries the quote,
+  // threading and default recipients), get the extra recipients and
+  // attachments, and are then sent unless only a draft was asked for.
+  async function respond(action, id, response, { create, body, draft }) {
+    const [messageId] = idList([id]);
+    if (!draft) requireSend();
+    let created;
+    try {
+      created = await graph.request("POST", path(messageId, `/${create}`), { body: { comment: escapeHtml(response.text).replace(/\r?\n/g, "<br>"), ...body } });
+    } catch (error) {
+      if (error.code === "MAIL_GRAPH_NOT_FOUND") throw mailError("MAIL_MESSAGE_NOT_FOUND", `Message ${messageId} was not found.`, { cause: error });
+      throw error;
+    }
+    const fields = {
+      toRecipients: merged(created.toRecipients, response.to),
+      ccRecipients: merged(created.ccRecipients, response.cc),
+      bccRecipients: merged(created.bccRecipients, response.bcc),
+    };
+    if (!fields.toRecipients.length && !fields.ccRecipients.length && !fields.bccRecipients.length)
+      throw new TypeError(`${action} has no recipients; pass to.`);
+    await graph.request("PATCH", path(created.id), { body: fields });
+    for (const attachment of response.attachments)
+      await graph.request("POST", path(created.id, "/attachments"), { body: fileAttachment(attachment) });
+    const summary = {
+      to: fields.toRecipients.map((r) => fromRecipient(r).address),
+      cc: fields.ccRecipients.map((r) => fromRecipient(r).address),
+      bcc: fields.bccRecipients.map((r) => fromRecipient(r).address),
+      subject: created.subject ?? "",
+      attachments: response.attachments.map((a) => a.filename),
+    };
+    const source = action === "reply" ? { inReplyTo: { id: messageId } } : { forwarded: { id: messageId } };
+    if (draft) return mark({ action, draft: true, id: created.id, mailbox: await draftsPath(), ...summary, ...source });
+    await graph.request("POST", path(created.id, "/send"));
+    return mark({ action, sent: true, ...summary, ...source });
+  }
+
   return Object.freeze({
     status() {
       return {
@@ -200,6 +275,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
         port: null,
         secure: true,
         gmail: false,
+        canSend: connection.canSend !== false,
       };
     },
 
@@ -299,6 +375,30 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
       }
       if (created) graph.forgetFolders();
       return mark({ action: "createMailbox", path: wanted.join("/"), created });
+    },
+
+    async send(input, { draft = false } = {}) {
+      const message = outgoingMessage(input, { draft, maxAttachmentBytes: MAX_ATTACHMENT_BYTES });
+      const summary = sentSummary(message);
+      if (draft) {
+        const created = await graph.request("POST", "/me/messages", { body: graphMessage(message) });
+        return mark({ action: "send", draft: true, id: created.id, mailbox: await draftsPath(), ...summary });
+      }
+      requireSend();
+      await graph.request("POST", "/me/sendMail", { body: { message: graphMessage(message), saveToSentItems: true } });
+      return mark({ action: "send", sent: true, ...summary });
+    },
+
+    async reply(id, input, { draft = false } = {}) {
+      const response = responseInput(input, "reply", { maxAttachmentBytes: MAX_ATTACHMENT_BYTES });
+      return respond("reply", id, response, { create: response.all ? "createReplyAll" : "createReply", body: {}, draft });
+    },
+
+    async forward(id, input, { draft = false } = {}) {
+      const response = responseInput(input, "forward", { maxAttachmentBytes: MAX_ATTACHMENT_BYTES });
+      if (!response.to.length && !response.cc.length && !response.bcc.length)
+        throw new TypeError("forward needs at least one of to, cc or bcc.");
+      return respond("forward", id, { ...response, to: [] }, { create: "createForward", body: { toRecipients: response.to.map(recipient) }, draft });
     },
 
     async disconnect() {

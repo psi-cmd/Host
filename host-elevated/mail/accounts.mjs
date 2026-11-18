@@ -1,7 +1,7 @@
 // Chooses the account one capability instance works on: an OAuth account saved
 // by login.mjs, or the password account from secrets.env (named "imap").
 import { HostError } from "../../host/errors.mjs";
-import { PROVIDERS, accessTokenSource, clientFor, openAccounts } from "./oauth.mjs";
+import { PROVIDERS, accessTokenSource, canSend, clientFor, openAccounts } from "./oauth.mjs";
 import { passwordConnection } from "./runtime.mjs";
 
 function oauthConnection(name, saved, { accounts, secrets, env, fetchImpl, now }) {
@@ -15,6 +15,8 @@ function oauthConnection(name, saved, { accounts, secrets, env, fetchImpl, now }
     provider: saved.provider,
     api: provider.api,
     ...(provider.imap || {}),
+    smtp: provider.smtp || null,
+    canSend: canSend(saved),
     user: saved.user,
     async credentials() {
       source ??= accessTokenSource({ name, accounts, client: clientFor(saved.provider, secrets, env), fetchImpl, now });

@@ -94,7 +94,7 @@ async function main([providerName, rawName, hint]) {
     if (provider.api === "graph") await checkGraph(user, tokens.accessToken);
     else await checkImap(provider, user, tokens.accessToken);
     openAccounts(cacheDir()).save(name, {
-      provider: providerName, api: provider.api, user, refreshToken: tokens.refreshToken, updatedAt: new Date().toISOString(),
+      provider: providerName, api: provider.api, user, scope: provider.scope, refreshToken: tokens.refreshToken, updatedAt: new Date().toISOString(),
     });
     console.log(`Account "${name}" (${user}) signed in and ${provider.api === "graph" ? "Microsoft Graph" : "IMAP"} checked. Load it with host.elevated.load("mail", { account: "${name}" }).`);
     return 0;

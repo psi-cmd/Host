@@ -1,6 +1,6 @@
 {
   "name": "mail",
-  "summary": "Mailbox organizer: Gmail/IMAP via ImapFlow, Outlook via Microsoft Graph, with browser OAuth sign-in: search and read mail, then move, archive, trash, flag or label it.",
-  "usageLine": "load(\"mail\",{account}) then mailboxes()/search(query,{mailbox})/get(uid); move/copy/archive/trash/junk/markRead/star/setFlags/label(selection,…,{mailbox,uidValidity?}) apply immediately and return uidMap/uids for undo.",
+  "summary": "Mailbox organizer and sender: Gmail/IMAP+SMTP, Outlook via Microsoft Graph, with browser OAuth sign-in: search and read mail, move, archive, trash, flag or label it, and send, reply, forward or draft.",
+  "usageLine": "load(\"mail\",{account}) then search(query,{mailbox})/get(uid); move/archive/trash/markRead/label(selection,…) return uidMap/uids for undo; send(msg)/reply(uid,{text,all})/forward(uid,{to}) send now, {draft:true} saves a draft.",
   "requires": []
 }

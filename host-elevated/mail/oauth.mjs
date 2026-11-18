@@ -16,6 +16,8 @@ export const PROVIDERS = Object.freeze({
     scope: "https://mail.google.com/ openid email",
     redirectHost: "127.0.0.1",
     imap: Object.freeze({ host: "imap.gmail.com", port: 993, secure: true }),
+    // https://mail.google.com/ also covers SMTP.
+    smtp: Object.freeze({ host: "smtp.gmail.com", port: 465, secure: true }),
     clientIdKey: "MAIL_GOOGLE_CLIENT_ID",
     clientSecretKey: "MAIL_GOOGLE_CLIENT_SECRET",
     authParams: Object.freeze({ access_type: "offline", prompt: "consent select_account" }),
@@ -24,7 +26,10 @@ export const PROVIDERS = Object.freeze({
     authUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
     tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
     api: "graph",
-    scope: "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email",
+    scope: "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send offline_access openid email",
+    // Accounts signed in before sending existed hold only Mail.ReadWrite.
+    legacyScope: "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email",
+    sendScope: "Mail.Send",
     refreshScope: true,
     redirectHost: "localhost",
     clientIdKey: "MAIL_MICROSOFT_CLIENT_ID",
@@ -37,7 +42,10 @@ export const PROVIDERS = Object.freeze({
     api: "graph",
     authUrl: "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
     tokenUrl: "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
-    scope: "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email",
+    scope: "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send offline_access openid email",
+    // Accounts signed in before sending existed hold only Mail.ReadWrite.
+    legacyScope: "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email",
+    sendScope: "Mail.Send",
     refreshScope: true,
     redirectHost: "localhost",
     clientIdKey: "MAIL_MICROSOFT_CLIENT_ID",
@@ -181,6 +189,18 @@ export async function exchangeCode(providerName, client, { code, verifier, redir
   };
 }
 
+/** The scope a saved account was signed in with (login.mjs records it). */
+export function grantedScope(account) {
+  const provider = providerOf(account.provider);
+  return account.scope || provider.legacyScope || provider.scope;
+}
+
+/** Whether a saved account's sign-in allows sending. */
+export function canSend(account) {
+  const { sendScope } = providerOf(account.provider);
+  return !sendScope || grantedScope(account).split(" ").some((s) => s.slice(s.lastIndexOf("/") + 1).toLowerCase() === sendScope.toLowerCase());
+}
+
 /**
  * Returns a function that yields a current access token for one saved account,
  * refreshing it when expired and persisting a rotated refresh token.
@@ -195,7 +215,7 @@ export function accessTokenSource({ name, accounts, client, fetchImpl = fetch, n
       const provider = providerOf(account.provider);
       const data = await tokenRequest(account.provider, client, {
         grant_type: "refresh_token", refresh_token: account.refreshToken,
-        ...(provider.refreshScope ? { scope: provider.scope } : {}),
+        ...(provider.refreshScope ? { scope: grantedScope(account) } : {}),
       }, fetchImpl);
       if (data.refresh_token && data.refresh_token !== account.refreshToken)
         accounts.save(name, { ...account, refreshToken: data.refresh_token, updatedAt: new Date(now()).toISOString() });
