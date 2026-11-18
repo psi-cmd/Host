@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ImapFlow } from "imapflow";
 import { readLocalSecrets } from "../../load-secrets.mjs";
+import { GRAPH_ROOT } from "./graph-client.mjs";
 import { PROVIDERS, accountName, authorizationRequest, clientFor, exchangeCode, openAccounts } from "./oauth.mjs";
 
 const TIMEOUT_MS = 5 * 60_000;
@@ -50,6 +51,27 @@ function waitForCode(server, state) {
   });
 }
 
+async function checkImap(provider, user, accessToken) {
+  const imap = new ImapFlow({ ...provider.imap, auth: { user, accessToken }, logger: false });
+  try {
+    await imap.connect();
+  } catch (cause) {
+    const detail = [cause?.serverResponseCode, cause?.responseText].filter(Boolean).join(" ");
+    throw new Error(`IMAP check for ${user} failed: ${cause?.message || cause}${detail ? ` (${detail})` : ""}`, { cause });
+  }
+  await imap.logout();
+}
+
+async function checkGraph(user, accessToken) {
+  const response = await fetch(`${GRAPH_ROOT}/me/mailFolders/inbox?$select=id`, {
+    headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(`Microsoft Graph check for ${user} failed: ${response.status} ${body?.error?.code || ""} ${body?.error?.message || ""}`.trim());
+  }
+}
+
 async function main([providerName, rawName, hint]) {
   if (!PROVIDERS[providerName] || !rawName) {
     console.error("Usage: node host-elevated/mail/login.mjs <gmail|outlook> <account-name> [address-hint]");
@@ -69,18 +91,12 @@ async function main([providerName, rawName, hint]) {
     const tokens = await exchangeCode(providerName, client, { code, verifier: request.verifier, redirectUri });
     const user = tokens.email || hint;
     if (!user) throw new Error("The provider did not return the account address; rerun with it as the third argument.");
-    const imap = new ImapFlow({ ...provider.imap, auth: { user, accessToken: tokens.accessToken }, logger: false });
-    try {
-      await imap.connect();
-    } catch (cause) {
-      const detail = [cause?.serverResponseCode, cause?.responseText].filter(Boolean).join(" ");
-      throw new Error(`IMAP check for ${user} failed: ${cause?.message || cause}${detail ? ` (${detail})` : ""}`, { cause });
-    }
-    await imap.logout();
+    if (provider.api === "graph") await checkGraph(user, tokens.accessToken);
+    else await checkImap(provider, user, tokens.accessToken);
     openAccounts(cacheDir()).save(name, {
-      provider: providerName, user, refreshToken: tokens.refreshToken, updatedAt: new Date().toISOString(),
+      provider: providerName, api: provider.api, user, refreshToken: tokens.refreshToken, updatedAt: new Date().toISOString(),
     });
-    console.log(`Account "${name}" (${user}) signed in and IMAP checked. Load it with host.elevated.load("mail", { account: "${name}" }).`);
+    console.log(`Account "${name}" (${user}) signed in and ${provider.api === "graph" ? "Microsoft Graph" : "IMAP"} checked. Load it with host.elevated.load("mail", { account: "${name}" }).`);
     return 0;
   } finally {
     server.close();

@@ -1,5 +1,7 @@
-// OAuth2 sign-in for IMAP (XOAUTH2): provider settings, the authorization-code
-// + PKCE exchange used by login.mjs, refresh, and the saved-account store.
+// OAuth2 sign-in: provider settings, the authorization-code + PKCE exchange
+// used by login.mjs, refresh, and the saved-account store. Gmail tokens are
+// used for IMAP (XOAUTH2); Outlook tokens for Microsoft Graph, which, unlike
+// Outlook.com IMAP, does not depend on the mailbox's IMAP setting.
 // Refresh tokens are account credentials and live only in the ignored cache.
 import crypto from "node:crypto";
 import path from "node:path";
@@ -10,6 +12,7 @@ export const PROVIDERS = Object.freeze({
   gmail: Object.freeze({
     authUrl: "https://accounts.google.com/o/oauth2/v2/auth",
     tokenUrl: "https://oauth2.googleapis.com/token",
+    api: "imap",
     scope: "https://mail.google.com/ openid email",
     redirectHost: "127.0.0.1",
     imap: Object.freeze({ host: "imap.gmail.com", port: 993, secure: true }),
@@ -20,9 +23,10 @@ export const PROVIDERS = Object.freeze({
   outlook: Object.freeze({
     authUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
     tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
-    scope: "https://outlook.office.com/IMAP.AccessAsUser.All offline_access openid email",
+    api: "graph",
+    scope: "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email",
+    refreshScope: true,
     redirectHost: "localhost",
-    imap: Object.freeze({ host: "outlook.office365.com", port: 993, secure: true }),
     clientIdKey: "MAIL_MICROSOFT_CLIENT_ID",
     clientSecretKey: null,
     authParams: Object.freeze({ prompt: "select_account" }),
@@ -149,7 +153,10 @@ export async function exchangeCode(providerName, client, { code, verifier, redir
   // Google's consent page lets the user untick a permission; the token then
   // lacks mail access and IMAP fails with an opaque error.
   const mailScope = providerOf(providerName).scope.split(" ")[0];
-  if (typeof data.scope === "string" && !data.scope.split(" ").includes(mailScope))
+  // Microsoft reports Graph scopes without the resource prefix.
+  const shortScope = mailScope.slice(mailScope.lastIndexOf("/") + 1);
+  const granted = typeof data.scope === "string" ? data.scope.split(" ") : null;
+  if (granted && !granted.includes(mailScope) && !(shortScope && granted.some((s) => s.toLowerCase() === shortScope.toLowerCase())))
     throw new HostError("MAIL_OAUTH_SCOPE_MISSING", `The sign-in did not grant mail access (${mailScope}); sign in again and keep the mail permission ticked.`, {
       details: { granted: data.scope },
     });
@@ -172,8 +179,10 @@ export function accessTokenSource({ name, accounts, client, fetchImpl = fetch, n
       if (cached && cached.expiresAt - EXPIRY_MARGIN_MS > now()) return cached.token;
       const account = accounts.get(name);
       if (!account?.refreshToken) throw new HostError("MAIL_OAUTH_RELOGIN_REQUIRED", `Account ${name} has no saved sign-in; run the login CLI.`);
+      const provider = providerOf(account.provider);
       const data = await tokenRequest(account.provider, client, {
         grant_type: "refresh_token", refresh_token: account.refreshToken,
+        ...(provider.refreshScope ? { scope: provider.scope } : {}),
       }, fetchImpl);
       if (data.refresh_token && data.refresh_token !== account.refreshToken)
         accounts.save(name, { ...account, refreshToken: data.refresh_token, updatedAt: new Date(now()).toISOString() });

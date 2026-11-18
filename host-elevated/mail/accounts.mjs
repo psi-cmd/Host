@@ -7,11 +7,14 @@ import { passwordConnection } from "./runtime.mjs";
 function oauthConnection(name, saved, { accounts, secrets, env, fetchImpl, now }) {
   const provider = PROVIDERS[saved.provider];
   if (!provider) throw new HostError("MAIL_ACCOUNT_INVALID", `Saved account ${name} has unknown provider ${saved.provider}.`);
+  if ((saved.api || "imap") !== provider.api)
+    throw new HostError("MAIL_OAUTH_RELOGIN_REQUIRED", `Account ${name} was signed in for ${saved.api || "imap"}; ${saved.provider} now uses ${provider.api}. Run node host-elevated/mail/login.mjs ${saved.provider} ${name} again.`);
   let source = null;
   return {
     account: name,
     provider: saved.provider,
-    ...provider.imap,
+    api: provider.api,
+    ...(provider.imap || {}),
     user: saved.user,
     async credentials() {
       source ??= accessTokenSource({ name, accounts, client: clientFor(saved.provider, secrets, env), fetchImpl, now });

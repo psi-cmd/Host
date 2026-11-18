@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createGraphMailCapability } from "./graph.mjs";
+import { graphQuery } from "./graph-query.mjs";
+import { searchQuery } from "./normalize.mjs";
+
+const ROOT = "https://graph.microsoft.com/v1.0";
+
+function fakeGraph({ failFirstWith401 = false, throttleOnce = false } = {}) {
+  const folders = [
+    { id: "inb", displayName: "Inbox", parent: null, wellKnown: "inbox" },
+    { id: "news", displayName: "News", parent: "inb" },
+    { id: "arc", displayName: "Archive", parent: null, wellKnown: "archive" },
+    { id: "del", displayName: "Deleted Items", parent: null, wellKnown: "deleteditems" },
+    { id: "jnk", displayName: "Junk Email", parent: null, wellKnown: "junkemail" },
+  ];
+  const messages = new Map();
+  const add = (id, fields) => messages.set(id, {
+    id, parentFolderId: "inb", subject: `s-${id}`, isRead: false, isDraft: false, flag: { flagStatus: "notFlagged" },
+    categories: [], receivedDateTime: "2026-11-0" + id.slice(-1) + "T10:00:00Z", sentDateTime: "2026-11-01T09:00:00Z",
+    from: { emailAddress: { name: "N", address: `${id}@shop.test` } }, toRecipients: [], hasAttachments: false, ...fields,
+  });
+  add("m1", {});
+  add("m2", { isRead: true, categories: ["Old"] });
+  add("m3", { flag: { flagStatus: "flagged" }, hasAttachments: true,
+    body: { contentType: "text", content: "hello body" },
+    internetMessageHeaders: [{ name: "List-Unsubscribe", value: "<https://u.test>" }, { name: "List-Id", value: "<l.test>" }] });
+  const state = { calls: [], tokens: 0, unauthorized: failFirstWith401, throttle: throttleOnce, nextId: 1 };
+
+  function json(status, body, headers = {}) {
+    return { status, headers, json: async () => body };
+  }
+
+  function route(method, rawUrl, body) {
+    const url = new URL(rawUrl.startsWith("http") ? rawUrl : ROOT + rawUrl);
+    const p = decodeURIComponent(url.pathname.replace("/v1.0", ""));
+    let match;
+    if (method === "GET" && p === "/me/mailFolders") return json(200, { value: folders.filter((f) => !f.parent).map(view) });
+    if (method === "GET" && (match = p.match(/^\/me\/mailFolders\/([^/]+)\/childFolders$/))) return json(200, { value: folders.filter((f) => f.parent === match[1]).map(view) });
+    if (method === "GET" && (match = p.match(/^\/me\/mailFolders\/([^/]+)\/messages$/))) {
+      const id = folders.find((f) => f.wellKnown === match[1] || f.id === match[1])?.id;
+      const filter = url.searchParams.get("$filter") || "";
+      const read = /isRead eq (true|false)/.exec(filter)?.[1];
+      const rows = [...messages.values()]
+        .filter((m) => m.parentFolderId === id && (read === undefined || String(m.isRead) === read))
+        .sort((a, b) => b.receivedDateTime.localeCompare(a.receivedDateTime));
+      const top = Number(url.searchParams.get("$top")) || 10;
+      const skip = Number(url.searchParams.get("$skip")) || 0;
+      return json(200, { "@odata.count": url.searchParams.has("$search") ? undefined : rows.length, value: rows.slice(skip, skip + top) });
+    }
+    if (method === "GET" && (match = p.match(/^\/me\/mailFolders\/([^/]+)$/))) {
+      const f = folders.find((x) => x.wellKnown === match[1]);
+      return f ? json(200, { id: f.id }) : json(404, { error: { code: "ErrorItemNotFound" } });
+    }
+    if (method === "POST" && (p === "/me/mailFolders" || (match = p.match(/^\/me\/mailFolders\/([^/]+)\/childFolders$/)))) {
+      const folder = { id: `f${state.nextId++}`, displayName: body.displayName, parent: match?.[1] || null };
+      folders.push(folder);
+      return json(201, view(folder));
+    }
+    if ((match = p.match(/^\/me\/messages\/([^/]+)(\/(move|copy|attachments))?$/))) {
+      const message = messages.get(match[1]);
+      if (!message) return json(404, { error: { code: "ErrorItemNotFound" } });
+      if (method === "GET" && match[3] === "attachments") return json(200, { value: [{ name: "a.pdf", contentType: "application/pdf", size: 5 }] });
+      if (method === "GET") return json(200, message);
+      if (method === "PATCH") { Object.assign(message, body); return json(200, message); }
+      if (method === "POST") {
+        const newId = `${match[1]}-${match[3]}`;
+        const moved = { ...message, id: newId, parentFolderId: body.destinationId };
+        if (match[3] === "move") messages.delete(match[1]);
+        messages.set(newId, moved);
+        return json(201, moved);
+      }
+    }
+    return json(400, { error: { code: "BadRoute", message: `${method} ${p}` } });
+  }
+
+  function view(f) {
+    const rows = [...messages.values()].filter((m) => m.parentFolderId === f.id);
+    return { id: f.id, displayName: f.displayName, childFolderCount: folders.filter((x) => x.parent === f.id).length, totalItemCount: rows.length, unreadItemCount: rows.filter((m) => !m.isRead).length };
+  }
+
+  const fetchImpl = async (url, init) => {
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    state.calls.push({ method: init.method, url, body, auth: init.headers.authorization, prefer: init.headers.prefer });
+    if (state.unauthorized) { state.unauthorized = false; return json(401, { error: { code: "InvalidAuthenticationToken" } }); }
+    return route(init.method, url, body);
+  };
+  return { state, messages, folders, fetchImpl };
+}
+
+// The batch fake above needs the sub-replies' bodies resolved; wrap fetch.
+function server(options) {
+  const fake = fakeGraph(options);
+  const inner = fake.fetchImpl;
+  fake.fetchImpl = async (url, init) => {
+    if (url !== `${ROOT}/$batch`) return inner(url, init);
+    const body = JSON.parse(init.body);
+    fake.state.calls.push({ method: "POST", url, body });
+    if (fake.state.unauthorized) { fake.state.unauthorized = false; return { status: 401, json: async () => ({}) }; }
+    const responses = [];
+    for (const r of body.requests) {
+      if (fake.state.throttle && r.method !== "GET") {
+        fake.state.throttle = false;
+        responses.push({ id: r.id, status: 429, headers: { "retry-after": "0" } });
+        continue;
+      }
+      const reply = await inner(ROOT + r.url, { method: r.method, headers: {}, body: r.body === undefined ? undefined : JSON.stringify(r.body) });
+      fake.state.calls.pop();
+      responses.push({ id: r.id, status: reply.status, body: await reply.json() });
+    }
+    return { status: 200, json: async () => ({ responses }) };
+  };
+  return fake;
+}
+
+function setup(options) {
+  const fake = server(options);
+  let invalidated = 0;
+  const mail = createGraphMailCapability({
+    accountNames: ["formal", "gmail"],
+    fetchImpl: fake.fetchImpl,
+    sleep: async () => {},
+    connection: {
+      account: "formal", provider: "outlook", api: "graph", user: "x@outlook.com",
+      credentials: async () => ({ accessToken: `tok${fake.state.tokens++}` }),
+      invalidate: () => { invalidated += 1; },
+    },
+  });
+  return { mail, fake, invalidated: () => invalidated };
+}
+
+test("graphQuery: flags and dates go to $filter, text goes to KQL $search", () => {
+  const plain = graphQuery(searchQuery({ seen: false, flagged: true, since: "2026-06-01", before: "2026-07-01" }));
+  assert.equal(plain.search, null);
+  assert.equal(plain.filter, "receivedDateTime ge 2026-06-01T00:00:00.000Z and receivedDateTime lt 2026-07-01T00:00:00.000Z and isRead eq false and flag/flagStatus eq 'flagged'");
+  const all = graphQuery(searchQuery({}));
+  assert.equal(all.filter, "receivedDateTime ge 1970-01-01T00:00:00.000Z");
+  const text = graphQuery(searchQuery({ from: "news@shop.test", subject: "Weekly deals", text: 'big "sale"', seen: true }));
+  assert.equal(text.search, '"from:news@shop.test subject:Weekly subject:deals big sale"');
+  assert.equal(text.filter, null);
+  assert.equal(text.predicate({ isRead: true, receivedDateTime: "2026-01-01T00:00:00Z" }), true);
+  assert.equal(text.predicate({ isRead: false, receivedDateTime: "2026-01-01T00:00:00Z" }), false);
+  assert.throws(() => graphQuery(searchQuery({ gmraw: "x" })), { code: "MAIL_QUERY_UNSUPPORTED" });
+  assert.throws(() => graphQuery(searchQuery({ or: [{ seen: true }, { flagged: true }] })), { code: "MAIL_QUERY_UNSUPPORTED" });
+});
+
+test("mailboxes builds folder paths and marks well-known folders", async () => {
+  const { mail } = setup();
+  const { mailboxes } = await mail.mailboxes();
+  assert.deepEqual(mailboxes.map((m) => [m.path, m.specialUse]), [
+    ["Inbox", "\\Inbox"], ["Inbox/News", null], ["Archive", "\\Archive"], ["Deleted Items", "\\Trash"], ["Junk Email", "\\Junk"],
+  ]);
+  assert.equal(mailboxes[0].messages, 3);
+  assert.equal(mailboxes[0].unseen, 2);
+  assert.equal(mail.status().api, "graph");
+  assert.equal(mail.status().connected, true);
+});
+
+test("search pages newest first with a count; a 401 refreshes the token once", async () => {
+  const { mail, fake, invalidated } = setup({ failFirstWith401: true });
+  const page = await mail.search({}, { limit: 2 });
+  assert.equal(invalidated(), 1);
+  assert.equal(fake.state.calls[1].auth, "Bearer tok1");
+  assert.equal(page.total, 3);
+  assert.deepEqual(page.messages.map((m) => m.id), ["m3", "m2"]);
+  assert.deepEqual(page.messages[0].flags, ["\\Flagged"]);
+  assert.equal(page.messages[0].from[0].address, "m3@shop.test");
+  const url = new URL(fake.state.calls.at(-1).url);
+  assert.equal(url.searchParams.get("$orderby"), "receivedDateTime desc");
+  assert.match(url.searchParams.get("$filter"), /^receivedDateTime ge /);
+  const rest = await mail.search({}, { limit: 2, offset: 2 });
+  assert.deepEqual(rest.messages.map((m) => m.id), ["m1"]);
+  const text = await mail.search({ from: "shop", seen: false });
+  assert.equal(text.total, null);
+  assert.deepEqual(text.messages.map((m) => m.id), ["m3", "m1"]);
+});
+
+test("get reads text, list headers and attachments without marking read", async () => {
+  const { mail, fake } = setup();
+  const got = await mail.get("m3", { maxChars: 5 });
+  assert.equal(got.text, "hello");
+  assert.equal(got.textTruncated, true);
+  assert.equal(got.mailbox, "Inbox");
+  assert.equal(got.listUnsubscribe, "<https://u.test>");
+  assert.equal(got.listId, "<l.test>");
+  assert.deepEqual(got.attachments, [{ filename: "a.pdf", contentType: "application/pdf", size: 5 }]);
+  assert.equal(fake.state.calls.find((c) => c.url.includes("/me/messages/m3?")).prefer, 'outlook.body-content-type="text"');
+  assert.equal(fake.messages.get("m3").isRead, false);
+  assert.ok(!fake.state.calls.some((c) => c.method === "PATCH"));
+  await assert.rejects(mail.get("nope"), { code: "MAIL_MESSAGE_NOT_FOUND" });
+});
+
+test("archive and move go through $batch, report the idMap and missing ids, and survive throttling", async () => {
+  const { mail, fake } = setup({ throttleOnce: true });
+  const done = await mail.archive(["m1", "gone"]);
+  assert.equal(done.target, "Archive");
+  assert.deepEqual(done.ids, ["m1"]);
+  assert.deepEqual(done.missing, ["gone"]);
+  assert.deepEqual(done.idMap, { m1: "m1-move" });
+  assert.equal(fake.messages.get("m1-move").parentFolderId, "arc");
+  const back = await mail.move(Object.values(done.idMap), done.mailbox, { mailbox: done.target });
+  assert.equal(back.target, "Inbox");
+  assert.equal(fake.messages.get("m1-move-move").parentFolderId, "inb");
+  await assert.rejects(mail.move(["m2"], "inbox"), { code: "MAIL_SAME_MAILBOX" });
+  await assert.rejects(mail.move(["m2"], "Nowhere"), { code: "MAIL_MAILBOX_OPEN_FAILED" });
+  const trashed = await mail.trash({ query: { seen: true } });
+  assert.equal(trashed.target, "Deleted Items");
+  assert.deepEqual(trashed.ids, ["m2"]);
+  assert.equal(trashed.remaining, 0);
+});
+
+test("flags map to isRead and flag; other flags and \\Deleted are refused", async () => {
+  const { mail, fake } = setup();
+  await mail.markRead(["m1"]);
+  assert.equal(fake.messages.get("m1").isRead, true);
+  await mail.star({ query: { seen: true }, limit: 5 });
+  assert.equal(fake.messages.get("m2").flag.flagStatus, "flagged");
+  await mail.setFlags(["m3"], { add: ["\\Seen"], remove: ["\\Flagged"] });
+  assert.equal(fake.messages.get("m3").isRead, true);
+  assert.equal(fake.messages.get("m3").flag.flagStatus, "notFlagged");
+  assert.throws(() => mail.setFlags(["m1"], { add: ["\\Deleted"] }), { code: "MAIL_FLAG_FORBIDDEN" });
+  assert.throws(() => mail.setFlags(["m1"], { add: ["$Custom"] }), { code: "MAIL_FLAG_UNSUPPORTED" });
+});
+
+test("label edits Outlook categories, keeping the others", async () => {
+  const { mail, fake } = setup();
+  const done = await mail.label(["m2", "gone"], { add: ["Receipts"], remove: ["old"] });
+  assert.deepEqual(done.ids, ["m2"]);
+  assert.deepEqual(done.missing, ["gone"]);
+  assert.deepEqual(fake.messages.get("m2").categories, ["Receipts"]);
+  await mail.label(["m2"], { add: ["Shopping List"] });
+  assert.deepEqual(fake.messages.get("m2").categories, ["Receipts", "Shopping List"]);
+});
+
+test("createMailbox creates missing path segments and reuses existing ones", async () => {
+  const { mail, fake } = setup();
+  assert.deepEqual(await mail.createMailbox("Inbox/News/2026"), { action: "createMailbox", path: "Inbox/News/2026", created: true });
+  assert.equal(fake.folders.at(-1).parent, "news");
+  assert.equal((await mail.createMailbox("inbox/news")).created, false);
+  const moved = await mail.move(["m3"], "Inbox/News/2026");
+  assert.equal(moved.target, "Inbox/News/2026");
+});

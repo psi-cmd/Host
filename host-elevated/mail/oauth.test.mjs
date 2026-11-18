@@ -38,7 +38,7 @@ test("authorization URL carries PKCE S256, state, scope and offline access", () 
   assert.equal(q.state, request.state);
   assert.equal(q.login_hint, "a@gmail.com");
   const outlook = new URL(authorizationRequest("outlook", { clientId: "m", redirectUri: "http://localhost:1" }).url);
-  assert.match(outlook.searchParams.get("scope"), /IMAP\.AccessAsUser\.All offline_access/);
+  assert.equal(outlook.searchParams.get("scope"), "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email");
   assert.equal(outlook.pathname, "/consumers/oauth2/v2.0/authorize");
 });
 
@@ -61,7 +61,7 @@ test("code exchange returns refresh token and the address from the ID token", as
 test("refresh caches the access token, persists a rotated refresh token, and maps invalid_grant", async () => {
   const dir = tmp();
   const accounts = openAccounts(dir);
-  accounts.save("work", { provider: "outlook", user: "b@outlook.com", refreshToken: "r1" });
+  accounts.save("work", { provider: "outlook", api: "graph", user: "b@outlook.com", refreshToken: "r1" });
   let clock = 1_000_000;
   const { impl, calls } = fakeFetch([
     { body: { access_token: "a1", refresh_token: "r2", expires_in: 3600 } },
@@ -74,6 +74,7 @@ test("refresh caches the access token, persists a rotated refresh token, and map
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "https://login.microsoftonline.com/consumers/oauth2/v2.0/token");
   assert.equal(calls[0].body.client_secret, undefined);
+  assert.equal(calls[0].body.scope, "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email");
   assert.equal(accounts.get("work").refreshToken, "r2");
   clock += 3600_000;
   assert.equal(await source.get(), "a2");
@@ -94,7 +95,11 @@ test("selectConnection picks the single account, requires a name when several ex
   assert.equal(only.connection.user, "a@gmail.com");
   await assert.rejects(only.connection.credentials(), { code: "MAIL_OAUTH_CLIENT_REQUIRED" });
 
-  accounts.save("work", { provider: "outlook", user: "b@outlook.com", refreshToken: "r" });
+  accounts.save("old", { provider: "outlook", user: "o@outlook.com", refreshToken: "r" });
+  assert.throws(() => selectConnection({ cacheDir: dir, env: {}, account: "old" }), (error) =>
+    error.code === "MAIL_OAUTH_RELOGIN_REQUIRED" && /login\.mjs outlook old/.test(error.message));
+  accounts.remove("old");
+  accounts.save("work", { provider: "outlook", api: "graph", user: "b@outlook.com", refreshToken: "r" });
   const password = { MAIL_IMAP_HOST: "imap.qq.com", MAIL_IMAP_USER: "c@qq.com", MAIL_IMAP_PASS: "code" };
   assert.throws(() => selectConnection({ cacheDir: dir, secrets: password, env: {} }), (error) =>
     error.code === "MAIL_ACCOUNT_REQUIRED" && error.details.accounts.join() === "personal,work,imap");
@@ -103,7 +108,8 @@ test("selectConnection picks the single account, requires a name when several ex
 
   const { impl } = fakeFetch([{ body: { access_token: "tok", expires_in: 3600 } }]);
   const work = selectConnection({ cacheDir: dir, env: {}, secrets: { MAIL_MICROSOFT_CLIENT_ID: "m" }, account: "work", fetchImpl: impl }).connection;
-  assert.equal(work.host, "outlook.office365.com");
+  assert.equal(work.api, "graph");
+  assert.equal(work.host, undefined);
   assert.deepEqual(await work.credentials(), { accessToken: "tok" });
 });
 
@@ -114,4 +120,12 @@ test("code exchange refuses a token whose granted scopes omit mail access", asyn
     (error) => error.code === "MAIL_OAUTH_SCOPE_MISSING" && /mail\.google\.com/.test(error.message));
   const ok = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", scope: "https://mail.google.com/ openid" } }]);
   assert.equal((await exchangeCode("gmail", { clientId: "c", clientSecret: "s" }, { code: "k", verifier: "v", redirectUri: "r", fetchImpl: ok.impl })).refreshToken, "rt");
+});
+
+test("Graph scopes are recognized without their resource prefix", async () => {
+  const { impl } = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", scope: "Mail.ReadWrite openid email" } }]);
+  const tokens = await exchangeCode("outlook", { clientId: "m", clientSecret: "" }, { code: "k", verifier: "v", redirectUri: "r", fetchImpl: impl });
+  assert.equal(tokens.refreshToken, "rt");
+  const bad = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", scope: "openid email" } }]);
+  await assert.rejects(exchangeCode("outlook", { clientId: "m", clientSecret: "" }, { code: "k", verifier: "v", redirectUri: "r", fetchImpl: bad.impl }), { code: "MAIL_OAUTH_SCOPE_MISSING" });
 });
