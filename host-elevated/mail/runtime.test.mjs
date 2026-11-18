@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import test from "node:test";
 import { simpleParser } from "mailparser";
 import { createMailCapability } from "./runtime.mjs";
@@ -119,19 +116,16 @@ function fakeServer({ gmail = false, specials = {}, boxes = {}, connectError } =
 }
 
 function setup(serverOptions, extra = {}) {
-  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "mail-cap-"));
   const server = fakeServer(serverOptions);
   const made = [];
   const mail = createMailCapability({
     secrets: SECRETS,
-    cacheDir,
     env: {},
     parse: simpleParser,
     makeClient: async (options) => { made.push(options); return server.client; },
-    now: () => new Date("2026-11-18T00:00:00Z"),
     ...extra,
   });
-  return { mail, server, made, cacheDir };
+  return { mail, server, made };
 }
 
 const gmailBoxes = () => ({
@@ -145,7 +139,7 @@ const gmailBoxes = () => ({
 });
 
 test("status needs no connection and config errors are coded", async () => {
-  const mail = createMailCapability({ secrets: {}, env: {}, cacheDir: os.tmpdir(), makeClient: async () => assert.fail("no connect"), parse: simpleParser });
+  const mail = createMailCapability({ secrets: {}, env: {}, makeClient: async () => assert.fail("no connect"), parse: simpleParser });
   assert.deepEqual(mail.status(), { configured: false, connected: false, host: null, port: 993, secure: true, gmail: null });
   await assert.rejects(mail.search("x"), { code: "MAIL_CONFIG_REQUIRED" });
 });
@@ -170,61 +164,54 @@ test("unknown query keys are rejected", async () => {
   await assert.rejects(mail.archive({ query: { sender: "x" } }), /query\.sender/);
 });
 
-test("archive dry run changes nothing; applying moves to All Mail and logs", async () => {
+test("archive moves a query selection to Gmail All Mail and reports the uidMap", async () => {
   const { mail, server } = setup(gmailBoxes());
-  const plan = await mail.archive({ query: { from: "news@" } });
-  assert.equal(plan.dryRun, true);
-  assert.equal(plan.target, "[Gmail]/All Mail");
-  assert.deepEqual(plan.uids, [3, 2]);
-  assert.equal(plan.preview.length, 2);
-  assert.equal(plan.remaining, 0);
-  assert.deepEqual(server.state.writes, []);
-  assert.equal(server.state.locks.at(-1).readOnly, true);
-
-  const done = await mail.archive({ query: { from: "news@" } }, { dryRun: false });
-  assert.equal(done.dryRun, false);
+  const done = await mail.archive({ query: { from: "news@" } });
+  assert.equal(done.target, "[Gmail]/All Mail");
+  assert.deepEqual(done.uids, [2, 3]);
+  assert.equal(done.remaining, 0);
   assert.equal(server.state.locks.at(-1).readOnly, false);
   assert.deepEqual(server.state.writes, [{ op: "move", range: "2,3", destination: "[Gmail]/All Mail", opts: { uid: true } }]);
   assert.deepEqual(done.uidMap, { 2: 1, 3: 2 });
   assert.deepEqual([...server.state.boxes.INBOX.messages.keys()], [1]);
-
-  const log = await mail.actions();
-  assert.equal(log.count, 1);
-  assert.equal(log.actions[0].action, "archive");
-  assert.deepEqual(log.actions[0].uidMap, { 2: 1, 3: 2 });
-  assert.equal(log.actions[0].at, "2026-11-18T00:00:00.000Z");
-  assert.equal(log.actions[0].preview, undefined);
+  // Undo from the result alone.
+  const back = await mail.move(Object.values(done.uidMap), done.mailbox, { mailbox: done.target });
+  assert.deepEqual(back.uids, [1, 2]);
+  assert.equal(server.state.boxes.INBOX.messages.size, 3);
 });
 
 test("query selections honor limit and report remaining matches", async () => {
   const { mail } = setup(gmailBoxes());
-  const plan = await mail.trash({ query: {}, limit: 1 });
-  assert.deepEqual(plan.uids, [3]);
-  assert.equal(plan.remaining, 2);
-  assert.equal(plan.target, "[Gmail]/Trash");
+  const done = await mail.trash({ query: {}, limit: 1 });
+  assert.deepEqual(done.uids, [3]);
+  assert.equal(done.remaining, 2);
+  assert.equal(done.target, "[Gmail]/Trash");
 });
 
-test("explicit UIDs need a matching uidValidity to apply and skip missing UIDs", async () => {
+test("explicit UIDs: uidValidity is checked when given, missing UIDs are skipped", async () => {
   const { mail, server } = setup(gmailBoxes());
-  await assert.rejects(mail.move([1], "Receipts", { dryRun: false }), { code: "MAIL_UIDVALIDITY_REQUIRED" });
-  await assert.rejects(mail.move([1], "Receipts", { dryRun: false, uidValidity: "4" }), { code: "MAIL_UIDVALIDITY_CHANGED" });
+  await assert.rejects(mail.move([1], "Receipts", { uidValidity: "4" }), { code: "MAIL_UIDVALIDITY_CHANGED" });
   await assert.rejects(mail.move([1], "INBOX"), { code: "MAIL_SAME_MAILBOX" });
   assert.deepEqual(server.state.writes, []);
-  await mail.createMailbox("Receipts", { dryRun: false });
-  const done = await mail.copy([1, 99], "Receipts", { dryRun: false, uidValidity: "5" });
+  assert.deepEqual(await mail.createMailbox("Receipts"), { action: "createMailbox", path: "Receipts", created: true });
+  assert.equal((await mail.createMailbox("Receipts")).created, false);
+  const done = await mail.copy([1, 99], "Receipts", { uidValidity: "5" });
   assert.deepEqual(done.uids, [1]);
   assert.deepEqual(done.missing, [99]);
   assert.equal(server.state.writes.at(-1).range, "1");
   assert.equal(server.state.boxes.INBOX.messages.size, 3);
+  const none = await mail.markRead([99]);
+  assert.equal(none.count, 0);
+  assert.equal(server.state.writes.at(-1).op, "copy");
 });
 
 test("flags: markRead, star and setFlags; \\Deleted is refused", async () => {
   const { mail, server } = setup(gmailBoxes());
-  await mail.markRead([1, 2], { dryRun: false, uidValidity: 5 });
+  await mail.markRead([1, 2]);
   assert.ok(server.state.boxes.INBOX.messages.get(1).flags.has("\\Seen"));
-  await mail.star({ query: { seen: true }, limit: 10 }, { dryRun: false });
+  await mail.star({ query: { seen: true }, limit: 10 });
   assert.ok(server.state.boxes.INBOX.messages.get(3).flags.has("\\Flagged"));
-  await mail.markUnread([2], { dryRun: false, uidValidity: "5" });
+  await mail.markUnread([2]);
   assert.ok(!server.state.boxes.INBOX.messages.get(2).flags.has("\\Seen"));
   assert.throws(() => mail.setFlags([1], { add: ["\\Deleted"] }), { code: "MAIL_FLAG_FORBIDDEN" });
   assert.throws(() => mail.setFlags([1], {}), /needs add or remove/);
@@ -232,15 +219,15 @@ test("flags: markRead, star and setFlags; \\Deleted is refused", async () => {
 
 test("labels use Gmail X-GM-LABELS and are refused elsewhere", async () => {
   const { mail, server } = setup(gmailBoxes());
-  const plan = await mail.label([2], { add: ["Shopping/Old Deals"] });
-  assert.deepEqual(plan.add, ["Shopping/Old Deals"]);
-  await mail.label([2], { add: ["Shopping/Old Deals"] }, { dryRun: false, uidValidity: "5" });
+  const done = await mail.label([2], { add: ["Shopping/Old Deals"] });
+  assert.deepEqual(done.add, ["Shopping/Old Deals"]);
   assert.deepEqual(server.state.writes.at(-1).opts, { uid: true, useLabels: true });
   assert.ok(server.state.boxes.INBOX.messages.get(2).labels.has("Shopping/Old Deals"));
 
   const plain = setup({ boxes: { INBOX: { messages: [message(1)] } } });
   await assert.rejects(plain.mail.label([1], { add: ["x"] }), { code: "MAIL_LABELS_UNSUPPORTED" });
   await assert.rejects(plain.mail.archive([1]), { code: "MAIL_SPECIAL_MAILBOX_MISSING" });
+  assert.deepEqual(plain.server.state.writes, []);
 });
 
 test("get parses the message from a read-only mailbox and exposes list headers", async () => {
@@ -260,14 +247,11 @@ test("get parses the message from a read-only mailbox and exposes list headers",
   await assert.rejects(mail.search("x", { mailbox: "Nope" }), { code: "MAIL_MAILBOX_OPEN_FAILED" });
 });
 
-test("mailboxes lists special use and counts; createMailbox dry run is a no-op", async () => {
-  const { mail, server } = setup(gmailBoxes());
+test("mailboxes lists special use and counts", async () => {
+  const { mail } = setup(gmailBoxes());
   const { mailboxes, gmail } = await mail.mailboxes();
   assert.equal(gmail, true);
   assert.deepEqual(mailboxes.find((m) => m.path === "INBOX"), { path: "INBOX", name: "INBOX", specialUse: "\\Inbox", subscribed: true, messages: 3, unseen: 2 });
-  assert.deepEqual(await mail.createMailbox("New"), { dryRun: true, action: "createMailbox", path: "New", exists: false, created: false });
-  assert.deepEqual(server.state.writes, []);
-  assert.equal((await mail.createMailbox("INBOX", { dryRun: false })).created, false);
 });
 
 test("login rejection is reported as MAIL_AUTH_FAILED with the cause kept", async () => {

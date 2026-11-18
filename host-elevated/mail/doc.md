@@ -1,6 +1,6 @@
 # Mail (IMAP organizer)
 
-Organizes one IMAP mailbox account through ImapFlow: it can search and read messages, then move, copy, archive, trash, mark as spam, flag or (on Gmail) label them. Reads never change message state: mailboxes are opened read-only, so `get()` does not mark a message `\Seen`. **Every write is a dry run unless called with `{dryRun:false}`.** Permanent deletion (setting `\Deleted`, EXPUNGE, emptying Trash) is not offered; `trash()` moves messages to the account's Trash, from which the provider purges them on its own schedule.
+Organizes one IMAP mailbox account through ImapFlow: it can search and read messages, then move, copy, archive, trash, mark as spam, flag or (on Gmail) label them. Reads never change message state: mailboxes are opened read-only, so `get()` does not mark a message `\Seen`. Writes apply immediately, like actions in a mail client; each result carries what is needed to reverse it, and the Host apply history keeps the call and its result. Permanent deletion (setting `\Deleted`, EXPUNGE, emptying Trash) is not offered; `trash()` moves messages to the account's Trash, from which the provider purges them on its own schedule.
 
 Setup once, in the ignored `secrets.env`:
 
@@ -24,7 +24,7 @@ Gmail and Outlook.com need an app password (account security settings, with 2-st
 
 ## Organizing
 
-Every write takes a **selection**: either an array of UIDs from `search()` in the same mailbox, or `{query, limit?:200}` (at most 1000), which is searched afresh and acts on the newest matches. Options are `{mailbox?:"INBOX", dryRun?:true, uidValidity?}`.
+Every write takes a **selection**: either an array of UIDs from `search()` in the same mailbox, or `{query, limit?:200}` (at most 1000), which acts on the newest matches. Options are `{mailbox?:"INBOX", uidValidity?}`; when `uidValidity` (from `search()`) is given and the mailbox has since been reset, the call fails with `MAIL_UIDVALIDITY_CHANGED` instead of acting on other messages.
 
 - `move(selection, target, opts)` / `copy(selection, target, opts)`. The result carries `uidMap` (source UID → UID in the target) when the server reports it.
 - `archive(selection, opts)` moves to the `\Archive` mailbox; on Gmail it moves to All Mail (`\All`), which removes the Inbox label, the same as Gmail's Archive button.
@@ -32,21 +32,16 @@ Every write takes a **selection**: either an array of UIDs from `search()` in th
 - `markRead`, `markUnread`, `star`, `unstar` `(selection, opts)`.
 - `setFlags(selection, {add?:[], remove?:[]}, opts)` for other IMAP flags or keywords. `\Deleted` is refused.
 - `label(selection, {add?:[], remove?:[]}, opts)` adds or removes Gmail labels (names may contain spaces; nested labels use `/`). Fails with `MAIL_LABELS_UNSUPPORTED` on other servers; use `move`/`copy` there.
-- `createMailbox(path, {dryRun?:true})` creates a folder (a label on Gmail). If it already exists, nothing is changed.
-- `actions({limit?:20})` returns the newest applied writes from the audit log, `.cache/host-elevated/mail/actions.jsonl` (action, mailbox, target, UIDs, `uidMap`, time; no message content). Use it to undo a move: `move(Object.values(entry.uidMap), entry.mailbox, {mailbox: entry.target, …})`.
+- `createMailbox(path)` creates a folder (a label on Gmail) -> `{path,created}`; `created:false` if it already existed.
 - `disconnect()` logs out.
 
-A dry run returns `{dryRun:true,action,mailbox,target?,add?,remove?,uidValidity,count,uids,missing?,remaining?,preview[]}`, with `preview` showing up to 20 messages that would change. Apply with the same arguments plus `{dryRun:false}`. When the selection is an explicit UID array, applying also requires the `uidValidity` from that search or dry run; if the mailbox was reset in between, the call fails with `MAIL_UIDVALIDITY_CHANGED` instead of hitting other messages. UIDs that no longer exist are listed in `missing` and skipped. With a query selection, `remaining` counts matches beyond `limit`; repeat the call to continue.
+Every write returns `{action,mailbox,target?,add?,remove?,uidValidity,count,uids,missing?,remaining?,uidMap?}`. UIDs that no longer exist are listed in `missing` and skipped. With a query selection, `remaining` counts matches beyond `limit`; repeat the call to continue. To undo a move, move it back: `move(Object.values(r.uidMap), r.mailbox, {mailbox: r.target})`; flag and label changes are undone with the opposite call on the same `uids`.
 
-Errors carry a `code`: `MAIL_CONFIG_REQUIRED`, `MAIL_AUTH_FAILED`, `MAIL_CONNECT_FAILED`, `MAIL_MAILBOX_OPEN_FAILED`, `MAIL_MESSAGE_NOT_FOUND`, `MAIL_UIDVALIDITY_REQUIRED`, `MAIL_UIDVALIDITY_CHANGED`, `MAIL_SAME_MAILBOX`, `MAIL_SPECIAL_MAILBOX_MISSING`, `MAIL_LABELS_UNSUPPORTED`, `MAIL_FLAG_FORBIDDEN`, `MAIL_OPERATION_FAILED`.
+Errors carry a `code`: `MAIL_CONFIG_REQUIRED`, `MAIL_AUTH_FAILED`, `MAIL_CONNECT_FAILED`, `MAIL_MAILBOX_OPEN_FAILED`, `MAIL_MESSAGE_NOT_FOUND`, `MAIL_UIDVALIDITY_CHANGED`, `MAIL_SAME_MAILBOX`, `MAIL_SPECIAL_MAILBOX_MISSING`, `MAIL_LABELS_UNSUPPORTED`, `MAIL_FLAG_FORBIDDEN`, `MAIL_OPERATION_FAILED`.
 
-Example: clear old promotions out of the inbox.
+Example: archive old newsletters from the inbox.
 
 ```js
 host.ns.mail ??= await host.elevated.load("mail");
-const sel = { query: { before: "2026-06-01", from: "newsletter@" }, limit: 300 };
-const plan = await host.ns.mail.archive(sel);          // dry run: check plan.preview
-// after review:
-// return host.ns.mail.archive(sel, { dryRun: false });
-return plan;
+return host.ns.mail.archive({ query: { before: "2026-06-01", from: "newsletter@" }, limit: 300 });
 ```

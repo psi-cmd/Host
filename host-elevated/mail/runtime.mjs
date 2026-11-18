@@ -1,16 +1,12 @@
 // IMAP mailbox organizer. Reads never change message state (mailboxes are
-// opened read-only, so fetching a body does not mark it \Seen). Every write
-// is a dry run unless called with { dryRun:false }, and applied writes are
-// appended to an audit log under the capability cache.
-import path from "node:path";
+// opened read-only, so fetching a body does not mark it \Seen). Writes apply
+// immediately; the Host apply history records each call and its result.
 import { HostError } from "../../host/errors.mjs";
-import { openLog } from "../../host/store.mjs";
 import {
-  MAX_SELECTION, PREVIEW_ROWS, flagList, limitOf, mailError, mailboxPath,
+  MAX_SELECTION, flagList, limitOf, mailError, mailboxPath,
   parsedMessage, searchQuery, summary, uidList, uidRange,
 } from "./normalize.mjs";
 
-const LOG_FILE = "actions.jsonl";
 const DEFAULT_SELECTION = 200;
 const FORBIDDEN_FLAGS = new Set(["\\deleted"]);
 
@@ -33,13 +29,11 @@ function mapObject(map) {
 }
 
 export function createMailCapability({
-  secrets = {}, cacheDir, makeClient, parse, env = process.env, now = () => new Date(),
+  secrets = {}, makeClient, parse, env = process.env,
 } = {}) {
-  if (!cacheDir) throw new TypeError("mail capability requires cacheDir.");
   if (typeof makeClient !== "function") throw new TypeError("mail capability requires makeClient.");
   if (typeof parse !== "function") throw new TypeError("mail capability requires parse.");
   const config = configFrom(secrets, env);
-  const log = openLog(path.join(cacheDir, LOG_FILE), { rotateBytes: 5 * 1024 * 1024 });
   let client = null;
   let pending = null;
 
@@ -113,23 +107,26 @@ export function createMailCapability({
     return rows.find((row) => row.specialUse === use)?.path || null;
   }
 
+  async function existingUids(c, uids) {
+    if (!uids.length) return [];
+    const found = [];
+    for await (const message of c.fetch(uidRange(uids), { uid: true }, { uid: true })) found.push(message.uid);
+    return found.sort((a, b) => a - b);
+  }
+
   // Resolve a selection (UID array, or { query, limit }) against the open
-  // mailbox, show it (dry run) or hand the existing UIDs to `apply`.
+  // mailbox and hand the UIDs that still exist to `apply`.
   async function organize(action, selection, opts, { prepare = async () => ({}), apply }) {
-    const { mailbox: rawMailbox = "INBOX", dryRun = true, uidValidity: expected } = opts || {};
-    if (typeof dryRun !== "boolean") throw new TypeError("dryRun must be a boolean.");
+    const { mailbox: rawMailbox = "INBOX", uidValidity: expected } = opts || {};
     const mailbox = mailboxPath(rawMailbox);
     const byQuery = selection && typeof selection === "object" && !Array.isArray(selection);
     if (byQuery && !("query" in selection)) throw new TypeError("selection object must have a query property.");
     const requested = byQuery ? null : uidList(selection);
     const max = byQuery ? limitOf(selection.limit, DEFAULT_SELECTION, MAX_SELECTION) : null;
-    return withMailbox(mailbox, { readOnly: dryRun }, async (c, uidValidity) => {
-      if (requested && !dryRun) {
-        if (expected === undefined)
-          throw mailError("MAIL_UIDVALIDITY_REQUIRED", "Applying to explicit UIDs requires the uidValidity returned by search() or the dry run.");
-        if (String(expected) !== uidValidity)
-          throw mailError("MAIL_UIDVALIDITY_CHANGED", `Mailbox ${mailbox} UIDVALIDITY is now ${uidValidity}; search again before applying.`, { details: { expected: String(expected), actual: uidValidity } });
-      }
+    return withMailbox(mailbox, { readOnly: false }, async (c, uidValidity) => {
+      // UIDs are only meaningful within one UIDVALIDITY epoch of a mailbox.
+      if (expected !== undefined && String(expected) !== uidValidity)
+        throw mailError("MAIL_UIDVALIDITY_CHANGED", `Mailbox ${mailbox} UIDVALIDITY is now ${uidValidity}; search again.`, { details: { expected: String(expected), actual: uidValidity } });
       let uids = requested;
       let remaining = 0;
       if (byQuery) {
@@ -137,19 +134,14 @@ export function createMailCapability({
         uids = all.slice(0, max);
         remaining = all.length - uids.length;
       }
-      const rows = await summaries(c, uids, mailbox);
-      const existing = rows.map((row) => row.uid);
+      const existing = await existingUids(c, uids);
       const missing = requested ? requested.filter((uid) => !existing.includes(uid)) : [];
       const extra = await prepare(c, mailbox);
-      const base = {
+      const result = existing.length ? await apply(c, existing, extra) : {};
+      return {
         action, mailbox, ...extra, uidValidity, count: existing.length, uids: existing,
-        ...(missing.length ? { missing } : {}), ...(byQuery ? { remaining } : {}),
+        ...(missing.length ? { missing } : {}), ...(byQuery ? { remaining } : {}), ...result,
       };
-      if (dryRun) return { dryRun: true, ...base, preview: rows.slice(0, PREVIEW_ROWS) };
-      if (!existing.length) return { dryRun: false, ...base };
-      const result = await apply(c, existing.slice().sort((a, b) => a - b), extra);
-      await log.append({ at: now().toISOString(), ...base, ...result });
-      return { dryRun: false, ...base, ...result };
     });
   }
 
@@ -284,25 +276,12 @@ export function createMailCapability({
     unstar: (selection, opts) => changeFlags("unstar", selection, { remove: ["\\Flagged"] }, opts),
     label: (selection, change, opts) => changeFlags("label", selection, change, opts, { labels: true }),
 
-    async createMailbox(target, { dryRun = true } = {}) {
+    async createMailbox(target) {
       const box = mailboxPath(target, "path");
       const c = await connectedClient();
-      const exists = (await c.list()).some((row) => row.path === box);
-      if (dryRun || exists) return { dryRun, action: "createMailbox", path: box, exists, created: false };
+      if ((await c.list()).some((row) => row.path === box)) return { action: "createMailbox", path: box, created: false };
       const response = await c.mailboxCreate(box);
-      const result = { action: "createMailbox", path: response?.path || box, created: Boolean(response?.created ?? true) };
-      await log.append({ at: now().toISOString(), ...result });
-      return { dryRun: false, exists: false, ...result };
-    },
-
-    async actions({ limit } = {}) {
-      const size = limitOf(limit, 20, 200);
-      const entries = [];
-      for await (const entry of log.readBackward()) {
-        entries.push(entry);
-        if (entries.length >= size) break;
-      }
-      return { count: entries.length, actions: entries };
+      return { action: "createMailbox", path: response?.path || box, created: Boolean(response?.created ?? true) };
     },
 
     async disconnect() {

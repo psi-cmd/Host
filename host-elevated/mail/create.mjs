@@ -1,8 +1,7 @@
 import { createMailCapability } from "./runtime.mjs";
 
-export default async ({ secrets, cacheDir }) => createMailCapability({
+export default async ({ secrets }) => createMailCapability({
   secrets,
-  cacheDir,
   makeClient: async (options) => {
     const { ImapFlow } = await import("imapflow");
     return new ImapFlow({ ...options, logger: false });

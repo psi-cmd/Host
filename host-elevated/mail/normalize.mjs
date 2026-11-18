@@ -3,7 +3,6 @@
 import { HostError } from "../../host/errors.mjs";
 
 export const MAX_SELECTION = 1000;
-export const PREVIEW_ROWS = 20;
 
 const BOOLEAN_KEYS = new Set(["seen", "flagged", "answered", "draft", "deleted", "all", "new", "old", "recent"]);
 const STRING_KEYS = new Set([
