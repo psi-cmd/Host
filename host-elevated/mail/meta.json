@@ -1,0 +1,6 @@
+{
+  "name": "mail",
+  "summary": "IMAP mailbox organizer (ImapFlow): search and read mail, then move, archive, trash, flag or Gmail-label it, dry run by default.",
+  "usageLine": "load then mailboxes()/search(query,{mailbox})/get(uid); move/copy/archive/trash/junk/markRead/star/setFlags/label(selection,…,{dryRun:false,uidValidity}) apply; actions() is the audit log.",
+  "requires": []
+}
