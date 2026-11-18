@@ -1,0 +1,6 @@
+{
+  "name": "telegram",
+  "summary": "Read-only Telegram MTProto search and message retrieval via teleproto, using the operator's user account.",
+  "usageLine": "load then status(), dialogs(), search(query,{chat?,limit?,before?}), history(chat,{limit?,offsetId?}), or getMessages(chat,ids); account login is CLI-only.",
+  "requires": []
+}
