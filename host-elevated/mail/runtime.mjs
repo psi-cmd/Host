@@ -1,22 +1,26 @@
 // IMAP mailbox organizer and SMTP sender. Reads never change message state
 // (mailboxes are opened read-only, so fetching a body does not mark it \Seen).
-// Writes and sends apply immediately; the Host apply history records each call
-// and its result.
+// Writes are resumable operations (operations.mjs): a selection is fixed
+// first, then worked through in chunks; undo(op) reverses what changed.
 import { HostError } from "../../host/errors.mjs";
-import { forwardMessage, outgoingMessage, replyMessage, responseInput, sentSummary } from "./compose.mjs";
+import {
+  forwardMessage, outgoingMessage, replyMessage, responseInput, sentSummary,
+} from "./compose.mjs";
 import {
   MAX_SELECTION, flagList, limitOf, mailError, mailboxPath,
-  parsedMessage, searchQuery, summary, uidList, uidRange,
+  parsedMessage, searchQuery, summary, uidList,
 } from "./normalize.mjs";
+import { createOperations, invertEffective, parseUidSet, reportOf, uidSet } from "./operations.mjs";
 
-const DEFAULT_SELECTION = 200;
 // Gmail accepts 25 MB messages; base64 grows attachments by a third.
 const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024;
 const FORBIDDEN_FLAGS = new Set(["\\deleted"]);
+const MOVE_CHUNK = 250;
+const FLAG_CHUNK = 1000;
 
 /**
  * The password account from secrets.env (MAIL_IMAP_*), as a connection:
- * `{account, provider, host, port, secure, user, credentials(), invalidate?()}`.
+ * `{account, provider, host, port, secure, user, smtp, credentials(), invalidate?()}`.
  */
 export function passwordConnection(secrets = {}, env = process.env) {
   const vars = secrets && typeof secrets === "object" ? secrets : {};
@@ -45,30 +49,47 @@ export function passwordConnection(secrets = {}, env = process.env) {
 
 const sendAddress = (entry) => (entry.name ? { name: entry.name, address: entry.address } : entry.address);
 
-// The fields replies and forwards need from a parsed original.
+// The fields replies, forwards and drafts need from a parsed message.
 function parsedOriginal(parsed) {
   const list = (field) => (parsed[field]?.value || []).map((e) => ({ name: e.name || null, address: e.address })).filter((e) => e.address);
   return {
-    from: list("from"), to: list("to"), cc: list("cc"), replyTo: list("replyTo"),
+    from: list("from"), to: list("to"), cc: list("cc"), bcc: list("bcc"), replyTo: list("replyTo"),
     subject: parsed.subject ?? "",
     date: parsed.date instanceof Date && Number.isFinite(parsed.date.getTime()) ? parsed.date.toUTCString() : null,
     messageId: parsed.messageId || null,
-    references: parsed.references || [],
+    inReplyTo: parsed.inReplyTo || null,
+    references: Array.isArray(parsed.references) ? parsed.references : parsed.references ? [parsed.references] : [],
     text: String(parsed.text || ""),
+    html: typeof parsed.html === "string" ? parsed.html : null,
     attachments: (parsed.attachments || []).map((a) => ({ filename: a.filename || "attachment", contentType: a.contentType || null, content: a.content })),
   };
 }
 
-function mapObject(map) {
-  return map instanceof Map ? Object.fromEntries([...map].map(([from, to]) => [String(from), to])) : null;
+// A saved draft as a message to send or rewrite.
+function draftMessage(source) {
+  return {
+    to: source.to, cc: source.cc, bcc: source.bcc, replyTo: source.replyTo,
+    subject: source.subject, text: source.text || null, html: source.html,
+    attachments: source.attachments, inReplyTo: source.inReplyTo, references: source.references,
+  };
+}
+
+const has = (set, flag) => [...(set || [])].some((f) => String(f).toLowerCase() === flag.toLowerCase());
+
+// The (sign, flag) pairs a flag operation applies, from add/remove or undo groups.
+function flagPairs(record) {
+  if (record.groups) return Object.keys(record.groups).map((key) => [key[0], key.slice(1)]);
+  return [...(record.add || []).map((f) => ["+", f]), ...(record.remove || []).map((f) => ["-", f])];
 }
 
 export function createMailCapability({
   secrets = {}, makeClient, parse, makeTransport, compose, env = process.env, connection, accountNames = [],
+  cacheDir = null, now, budgetMs,
 } = {}) {
   if (typeof makeClient !== "function") throw new TypeError("mail capability requires makeClient.");
   if (typeof parse !== "function") throw new TypeError("mail capability requires parse.");
   const config = connection === undefined ? passwordConnection(secrets, env) : connection;
+  const ops = createOperations({ cacheDir, account: config?.account ?? null, ...(now ? { now } : {}), ...(budgetMs ? { budgetMs } : {}) });
   let client = null;
   let pending = null;
 
@@ -127,6 +148,7 @@ export function createMailCapability({
   }
 
   async function searchUids(c, query) {
+    if (query.threadId && !isGmail(c)) throw mailError("MAIL_THREADS_UNSUPPORTED", "Thread selections need a Gmail account.");
     const found = await c.search(searchQuery(query), { uid: true });
     return (Array.isArray(found) ? found : []).sort((a, b) => b - a);
   }
@@ -136,7 +158,7 @@ export function createMailCapability({
     const gmail = isGmail(c);
     const rows = [];
     const query = { uid: true, envelope: true, flags: true, internalDate: true, size: true, ...(gmail ? { labels: true, threadId: true } : {}) };
-    for await (const message of c.fetch(uidRange(uids), query, { uid: true })) rows.push(summary(message, mailbox));
+    for await (const message of c.fetch(uidSet(uids), query, { uid: true })) rows.push(summary(message, mailbox));
     return rows.sort((a, b) => b.uid - a.uid);
   }
 
@@ -145,79 +167,113 @@ export function createMailCapability({
     return rows.find((row) => row.specialUse === use)?.path || null;
   }
 
-  async function existingUids(c, uids) {
-    if (!uids.length) return [];
-    const found = [];
-    for await (const message of c.fetch(uidRange(uids), { uid: true }, { uid: true })) found.push(message.uid);
-    return found.sort((a, b) => a - b);
+  // ----- resumable writes -------------------------------------------------
+
+  function checkValidity(record, uidValidity) {
+    if (record.uidValidity != null && uidValidity !== record.uidValidity)
+      throw mailError("MAIL_UIDVALIDITY_CHANGED", `Mailbox ${record.mailbox} UIDVALIDITY is now ${uidValidity}; its UIDs were reset, search again.`, {
+        details: { op: record.id, expected: record.uidValidity, actual: uidValidity },
+      });
   }
 
-  // Resolve a selection (UID array, or { query, limit }) against the open
-  // mailbox and hand the UIDs that still exist to `apply`.
-  async function organize(action, selection, opts, { prepare = async () => ({}), apply }) {
+  function stepFor(record) {
+    if (record.kind === "move" || record.kind === "copy") {
+      const method = record.kind === "move" ? "messageMove" : "messageCopy";
+      return (chunk) => withMailbox(record.mailbox, { readOnly: false }, async (c, uidValidity) => {
+        checkValidity(record, uidValidity);
+        const existing = [];
+        for await (const m of c.fetch(uidSet(chunk), { uid: true }, { uid: true })) existing.push(m.uid);
+        const missing = chunk.filter((uid) => !existing.includes(uid));
+        if (!existing.length) return { done: [], missing };
+        const response = await c[method](uidSet(existing), record.target, { uid: true });
+        if (!response) throw mailError("MAIL_OPERATION_FAILED", `${record.action} to ${record.target} was rejected by the server.`);
+        if (response.uidValidity != null) record.targetUidValidity = String(response.uidValidity);
+        const map = response.uidMap instanceof Map ? Object.fromEntries([...response.uidMap].map(([a, b]) => [String(a), b])) : {};
+        return { done: existing, missing, map };
+      });
+    }
+    const pairs = flagPairs(record);
+    const groups = record.groups ? Object.fromEntries(Object.entries(record.groups).map(([k, ids]) => [k, new Set(ids)])) : null;
+    return (chunk) => withMailbox(record.mailbox, { readOnly: false }, async (c, uidValidity) => {
+      checkValidity(record, uidValidity);
+      const prior = new Map();
+      for await (const m of c.fetch(uidSet(chunk), { uid: true, flags: true, ...(record.labels ? { labels: true } : {}) }, { uid: true }))
+        prior.set(m.uid, record.labels ? m.labels : m.flags);
+      const effective = {};
+      for (const [sign, flag] of pairs) {
+        const key = sign + flag;
+        const ids = chunk.filter((uid) => prior.has(uid) && (!groups || groups[key].has(uid)) && (sign === "+" ? !has(prior.get(uid), flag) : has(prior.get(uid), flag)));
+        if (!ids.length) continue;
+        const options = { uid: true, ...(record.labels ? { useLabels: true } : {}) };
+        const ok = await (sign === "+" ? c.messageFlagsAdd(uidSet(ids), [flag], options) : c.messageFlagsRemove(uidSet(ids), [flag], options));
+        if (!ok) throw mailError("MAIL_OPERATION_FAILED", `${record.action}: ${sign === "+" ? "adding" : "removing"} ${flag} was rejected.`);
+        effective[key] = ids;
+      }
+      return { done: chunk.filter((uid) => prior.has(uid)), missing: chunk.filter((uid) => !prior.has(uid)), effective };
+    });
+  }
+
+  function report(record) {
+    const move = record.kind !== "flags";
+    return reportOf(record, (r) => ({
+      uidValidity: r.uidValidity,
+      uids: uidSet(r.done),
+      ...(move ? { targetUids: uidSet(Object.values(r.map)), targetUidValidity: r.targetUidValidity ?? null } : {}),
+      ...(!move ? { changed: Object.fromEntries(Object.entries(r.effective).map(([k, ids]) => [k, ids.length])) } : {}),
+      ...(r.missing.length ? { missing: uidSet(r.missing) } : {}),
+      ...(r.undoOf ? { undoOf: r.undoOf } : {}),
+    }));
+  }
+
+  async function execute(record) {
+    await ops.run(record, { step: stepFor(record), chunkSize: record.kind === "flags" ? FLAG_CHUNK : MOVE_CHUNK });
+    return report(record);
+  }
+
+  // A selection: UIDs (array or "1:3,7"), {query, limit?}, or {thread, limit?}.
+  function selectionOf(selection) {
+    if (Array.isArray(selection)) return { uids: uidList(selection) };
+    if (typeof selection === "string") return { uids: parseUidSet(selection, MAX_SELECTION) };
+    if (selection && typeof selection === "object") {
+      const limit = limitOf(selection.limit, null, MAX_SELECTION);
+      if ("thread" in selection) {
+        if (typeof selection.thread !== "string" || !/^\d+$/.test(selection.thread)) throw new TypeError("selection.thread must be a threadId from search().");
+        return { query: { threadId: selection.thread }, limit };
+      }
+      if ("query" in selection) return { query: selection.query ?? {}, limit };
+    }
+    throw new TypeError("selection must be UIDs, a UID set string, {query, limit?} or {thread, limit?}.");
+  }
+
+  async function organize(action, selection, opts, fields) {
     const { mailbox: rawMailbox = "INBOX", uidValidity: expected } = opts || {};
     const mailbox = mailboxPath(rawMailbox);
-    const byQuery = selection && typeof selection === "object" && !Array.isArray(selection);
-    if (byQuery && !("query" in selection)) throw new TypeError("selection object must have a query property.");
-    const requested = byQuery ? null : uidList(selection);
-    const max = byQuery ? limitOf(selection.limit, DEFAULT_SELECTION, MAX_SELECTION) : null;
-    return withMailbox(mailbox, { readOnly: false }, async (c, uidValidity) => {
-      // UIDs are only meaningful within one UIDVALIDITY epoch of a mailbox.
+    const chosen = selectionOf(selection);
+    if (chosen.query) searchQuery(chosen.query);
+    return withMailbox(mailbox, { readOnly: true }, async (c, uidValidity) => {
       if (expected !== undefined && String(expected) !== uidValidity)
         throw mailError("MAIL_UIDVALIDITY_CHANGED", `Mailbox ${mailbox} UIDVALIDITY is now ${uidValidity}; search again.`, { details: { expected: String(expected), actual: uidValidity } });
-      let uids = requested;
-      let remaining = 0;
-      if (byQuery) {
-        const all = await searchUids(c, selection.query);
-        uids = all.slice(0, max);
-        remaining = all.length - uids.length;
+      let target = fields.target ?? null;
+      if (fields.special) {
+        const wanted = fields.gmailUse && isGmail(c) ? fields.gmailUse : fields.special;
+        target = await specialUse(c, wanted);
+        if (!target) throw mailError("MAIL_SPECIAL_MAILBOX_MISSING", `This account has no ${wanted} mailbox; use move(selection, target) instead.`);
       }
-      const existing = await existingUids(c, uids);
-      const missing = requested ? requested.filter((uid) => !existing.includes(uid)) : [];
-      const extra = await prepare(c, mailbox);
-      const result = existing.length ? await apply(c, existing, extra) : {};
-      return {
-        action, mailbox, ...extra, uidValidity, count: existing.length, uids: existing,
-        ...(missing.length ? { missing } : {}), ...(byQuery ? { remaining } : {}), ...result,
-      };
-    });
-  }
-
-  function transfer(action, method, selection, target, opts) {
-    const destination = mailboxPath(target, "target");
-    return organize(action, selection, opts, {
-      prepare: async (_c, mailbox) => {
-        if (destination === mailbox) throw mailError("MAIL_SAME_MAILBOX", `Target ${destination} is the source mailbox.`);
-        return { target: destination };
-      },
-      apply: async (c, uids) => {
-        const response = await c[method](uidRange(uids), destination, { uid: true });
-        if (!response) throw mailError("MAIL_OPERATION_FAILED", `${action} to ${destination} was rejected by the server.`);
-        return {
-          uidMap: mapObject(response.uidMap),
-          targetUidValidity: response.uidValidity == null ? null : String(response.uidValidity),
-        };
-      },
-    });
-  }
-
-  function special(action, use, selection, opts, { gmailUse } = {}) {
-    let destination = null;
-    return organize(action, selection, opts, {
-      prepare: async (c, mailbox) => {
-        const wanted = gmailUse && isGmail(c) ? gmailUse : use;
-        destination = await specialUse(c, wanted);
-        if (!destination)
-          throw mailError("MAIL_SPECIAL_MAILBOX_MISSING", `This account has no ${wanted} mailbox; use move(selection, target) instead.`);
-        if (destination === mailbox) throw mailError("MAIL_SAME_MAILBOX", `Messages are already in ${destination}.`);
-        return { target: destination };
-      },
-      apply: async (c, uids) => {
-        const response = await c.messageMove(uidRange(uids), destination, { uid: true });
-        if (!response) throw mailError("MAIL_OPERATION_FAILED", `${action} to ${destination} was rejected by the server.`);
-        return { uidMap: mapObject(response.uidMap) };
-      },
-    });
+      if (target === mailbox) throw mailError("MAIL_SAME_MAILBOX", fields.special ? `Messages are already in ${target}.` : `Target ${target} is the source mailbox.`);
+      if (fields.labels && !isGmail(c)) throw mailError("MAIL_LABELS_UNSUPPORTED", "Labels need a Gmail account; use move/copy for folders.");
+      let uids = chosen.uids;
+      let notSelected = 0;
+      if (chosen.query) {
+        const all = await searchUids(c, chosen.query);
+        uids = chosen.limit ? all.slice(0, chosen.limit) : all;
+        notSelected = all.length - uids.length;
+      }
+      return { mailbox, uidValidity, target, uids, notSelected };
+    }).then(({ mailbox: box, uidValidity, target, uids, notSelected }) => execute(ops.create({
+      action, kind: fields.kind, mailbox: box, target, uidValidity, notSelected,
+      ...(fields.add ? { add: fields.add, remove: fields.remove } : {}), ...(fields.labels ? { labels: true } : {}),
+      pending: [...uids].sort((a, b) => a - b),
+    })));
   }
 
   function changeFlags(action, selection, { add, remove } = {}, opts, { labels = false } = {}) {
@@ -226,22 +282,36 @@ export function createMailCapability({
     if (!adding.length && !removing.length) throw new TypeError(`${action} needs add or remove.`);
     if (!labels && [...adding].some((flag) => FORBIDDEN_FLAGS.has(flag.toLowerCase())))
       throw mailError("MAIL_FLAG_FORBIDDEN", "Setting \\Deleted is not supported; use trash() instead.");
-    return organize(action, selection, opts, {
-      prepare: async (c) => {
-        if (labels && !isGmail(c)) throw mailError("MAIL_LABELS_UNSUPPORTED", "Labels need a Gmail account; use move/copy for folders.");
-        return { add: adding, remove: removing };
-      },
-      apply: async (c, uids) => {
-        const range = uidRange(uids);
-        const options = { uid: true, ...(labels ? { useLabels: true } : {}) };
-        if (adding.length && !(await c.messageFlagsAdd(range, adding, options)))
-          throw mailError("MAIL_OPERATION_FAILED", `${action}: adding ${adding.join(", ")} was rejected.`);
-        if (removing.length && !(await c.messageFlagsRemove(range, removing, options)))
-          throw mailError("MAIL_OPERATION_FAILED", `${action}: removing ${removing.join(", ")} was rejected.`);
-        return {};
-      },
-    });
+    return organize(action, selection, opts, { kind: "flags", add: adding, remove: removing, labels });
   }
+
+  async function undo(op) {
+    const record = ops.load(op);
+    if (record.collecting || record.pending.length) {
+      record.collecting = null;
+      record.pending = [];
+      record.cancelled = true;
+      ops.save(record);
+    }
+    if (record.kind === "copy") throw mailError("MAIL_UNDO_UNSUPPORTED", "A copy is not undone automatically; trash the copies (targetUids in the target) if they are not wanted.");
+    if (record.kind === "move") {
+      const targets = Object.values(record.map);
+      if (record.done.length && !targets.length)
+        throw mailError("MAIL_UNDO_UNSUPPORTED", `The server did not report where ${record.action} put the messages; move them back by searching ${record.target}.`);
+      return execute(ops.create({
+        action: "undo", undoOf: record.id, kind: "move", mailbox: record.target, target: record.mailbox,
+        uidValidity: record.targetUidValidity ?? null, pending: [...targets].sort((a, b) => a - b),
+      }));
+    }
+    const groups = invertEffective(record.effective);
+    return execute(ops.create({
+      action: "undo", undoOf: record.id, kind: "flags", mailbox: record.mailbox, uidValidity: record.uidValidity,
+      ...(record.labels ? { labels: true } : {}), groups,
+      pending: [...new Set(Object.values(groups).flat())].sort((a, b) => a - b),
+    }));
+  }
+
+  // ----- sending ----------------------------------------------------------
 
   async function original(uid, mailbox) {
     if (!Number.isSafeInteger(uid) || uid < 1) throw new TypeError("uid must be a positive integer.");
@@ -259,10 +329,10 @@ export function createMailCapability({
       to: message.to.map(sendAddress),
       cc: message.cc.map(sendAddress),
       bcc: message.bcc.map(sendAddress),
-      ...(message.replyTo.length ? { replyTo: message.replyTo.map(sendAddress) } : {}),
+      ...(message.replyTo?.length ? { replyTo: message.replyTo.map(sendAddress) } : {}),
       subject: message.subject,
-      ...(message.text !== null ? { text: message.text } : {}),
-      ...(message.html !== null ? { html: message.html } : {}),
+      ...(message.text != null ? { text: message.text } : {}),
+      ...(message.html != null ? { html: message.html } : {}),
       attachments: message.attachments.map((a) => ({ filename: a.filename, content: a.content, ...(a.contentType ? { contentType: a.contentType } : {}) })),
       ...(message.inReplyTo ? { inReplyTo: message.inReplyTo } : {}),
       ...(message.references?.length ? { references: message.references } : {}),
@@ -292,6 +362,7 @@ export function createMailCapability({
       if (!saved) throw mailError("MAIL_SPECIAL_MAILBOX_MISSING", "This account has no \\Drafts mailbox.");
       return { action, draft: true, messageId, ...saved, ...summary };
     }
+    if (!message.to.length && !message.cc.length && !message.bcc.length) throw new TypeError(`${action} has no recipients.`);
     if (!config.smtp)
       throw mailError("MAIL_SEND_UNCONFIGURED", "This account has no SMTP server; set MAIL_SMTP_HOST (optional MAIL_SMTP_PORT, MAIL_SMTP_USER, MAIL_SMTP_PASS) in secrets.env.");
     const { raw, messageId, envelope } = await compose(mailOptions(message), { keepBcc: false });
@@ -339,6 +410,22 @@ export function createMailCapability({
     }
   }
 
+  async function draftsMailbox(mailbox) {
+    if (mailbox !== undefined) return mailboxPath(mailbox);
+    const box = await specialUse(await connectedClient(), "\\Drafts");
+    if (!box) throw mailError("MAIL_SPECIAL_MAILBOX_MISSING", "This account has no \\Drafts mailbox.");
+    return box;
+  }
+
+  // Moves a replaced or sent draft to Trash; false when there is no Trash.
+  async function retireDraft(uid, box) {
+    return withMailbox(box, { readOnly: false }, async (c) => {
+      const trash = await specialUse(c, "\\Trash");
+      if (!trash || trash === box) return false;
+      return Boolean(await c.messageMove(String(uid), trash, { uid: true }));
+    });
+  }
+
   return Object.freeze({
     status() {
       return {
@@ -370,13 +457,16 @@ export function createMailCapability({
       };
     },
 
-    search(query, { mailbox = "INBOX", limit, offset = 0 } = {}) {
+    async search(query, { mailbox = "INBOX", limit, offset = 0, view = "summary" } = {}) {
       const box = mailboxPath(mailbox);
-      const size = limitOf(limit, 50, 200);
+      if (view !== "summary" && view !== "ids") throw new TypeError('view must be "summary" or "ids".');
+      const size = view === "ids" ? limitOf(limit, null, MAX_SELECTION) : limitOf(limit, 50, 200);
       if (!Number.isSafeInteger(offset) || offset < 0) throw new TypeError("offset must be a non-negative integer.");
       return withMailbox(box, { readOnly: true }, async (c, uidValidity) => {
         const all = await searchUids(c, query);
-        const messages = await summaries(c, all.slice(offset, offset + size), box);
+        const page = size ? all.slice(offset, offset + size) : all.slice(offset);
+        if (view === "ids") return { mailbox: box, uidValidity, total: all.length, offset, count: page.length, uids: uidSet(page) };
+        const messages = await summaries(c, page, box);
         return { mailbox: box, uidValidity, total: all.length, offset, count: messages.length, messages };
       });
     },
@@ -388,7 +478,7 @@ export function createMailCapability({
       const box = mailboxPath(mailbox);
       return withMailbox(box, { readOnly: true }, async (c, uidValidity) => {
         const gmail = isGmail(c);
-        const message = await c.fetchOne(String(uid), { uid: true, source: true, flags: true, ...(gmail ? { labels: true } : {}) }, { uid: true });
+        const message = await c.fetchOne(String(uid), { uid: true, source: true, flags: true, ...(gmail ? { labels: true, threadId: true } : {}) }, { uid: true });
         if (!message?.source) throw mailError("MAIL_MESSAGE_NOT_FOUND", `UID ${uid} is not in ${box}.`);
         const parsed = await parse(message.source);
         return {
@@ -398,21 +488,24 @@ export function createMailCapability({
             flags: message.flags ? [...message.flags] : [],
             labels: message.labels ? [...message.labels] : null,
           }),
+          ...(message.threadId ? { threadId: String(message.threadId) } : {}),
         };
       });
     },
 
-    move: (selection, target, opts) => transfer("move", "messageMove", selection, target, opts),
-    copy: (selection, target, opts) => transfer("copy", "messageCopy", selection, target, opts),
-    archive: (selection, opts) => special("archive", "\\Archive", selection, opts, { gmailUse: "\\All" }),
-    trash: (selection, opts) => special("trash", "\\Trash", selection, opts),
-    junk: (selection, opts) => special("junk", "\\Junk", selection, opts),
+    move: (selection, target, opts) => organize("move", selection, opts, { kind: "move", target: mailboxPath(target, "target") }),
+    copy: (selection, target, opts) => organize("copy", selection, opts, { kind: "copy", target: mailboxPath(target, "target") }),
+    archive: (selection, opts) => organize("archive", selection, opts, { kind: "move", special: "\\Archive", gmailUse: "\\All" }),
+    trash: (selection, opts) => organize("trash", selection, opts, { kind: "move", special: "\\Trash" }),
+    junk: (selection, opts) => organize("junk", selection, opts, { kind: "move", special: "\\Junk" }),
     setFlags: (selection, change, opts) => changeFlags("setFlags", selection, change, opts),
     markRead: (selection, opts) => changeFlags("markRead", selection, { add: ["\\Seen"] }, opts),
     markUnread: (selection, opts) => changeFlags("markUnread", selection, { remove: ["\\Seen"] }, opts),
     star: (selection, opts) => changeFlags("star", selection, { add: ["\\Flagged"] }, opts),
     unstar: (selection, opts) => changeFlags("unstar", selection, { remove: ["\\Flagged"] }, opts),
     label: (selection, change, opts) => changeFlags("label", selection, change, opts, { labels: true }),
+    resume: async (op) => execute(ops.load(op)),
+    undo,
 
     async createMailbox(target) {
       const box = mailboxPath(target, "path");
@@ -439,6 +532,26 @@ export function createMailCapability({
       const response = responseInput(input, "forward", { maxAttachmentBytes: MAX_ATTACHMENT_BYTES });
       const { box, source } = await original(uid, mailbox);
       return { ...(await deliver("forward", forwardMessage(source, response), { draft })), forwarded: { uid, mailbox: box } };
+    },
+
+    // Rewrites a saved draft: the given fields replace the draft's, the rest
+    // (threading headers included) are kept. The old draft goes to Trash.
+    async updateDraft(uid, input, { mailbox } = {}) {
+      const changes = outgoingMessage(input, { draft: true, maxAttachmentBytes: MAX_ATTACHMENT_BYTES });
+      const box = await draftsMailbox(mailbox);
+      const { source } = await original(uid, box);
+      const message = draftMessage(source);
+      for (const key of Object.keys(input)) message[key] = changes[key];
+      const saved = await deliver("updateDraft", message, { draft: true });
+      return { ...saved, replaced: { uid, mailbox: box, trashed: await retireDraft(uid, box) } };
+    },
+
+    // Sends a saved draft as it is, then moves the draft to Trash.
+    async sendDraft(uid, { mailbox } = {}) {
+      const box = await draftsMailbox(mailbox);
+      const { source } = await original(uid, box);
+      const result = await deliver("sendDraft", draftMessage(source));
+      return { ...result, draft: { uid, mailbox: box, trashed: await retireDraft(uid, box) } };
     },
 
     async disconnect() {

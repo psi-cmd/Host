@@ -1,6 +1,6 @@
 {
   "name": "mail",
   "summary": "Mailbox organizer and sender: Gmail/IMAP+SMTP, Outlook via Microsoft Graph, with browser OAuth sign-in: search and read mail, move, archive, trash, flag or label it, and send, reply, forward or draft.",
-  "usageLine": "load(\"mail\",{account}) then search(query,{mailbox})/get(uid); move/archive/trash/markRead/label(selection,…) return uidMap/uids for undo; send(msg)/reply(uid,{text,all})/forward(uid,{to}) send now, {draft:true} saves a draft.",
+  "usageLine": "load(\"mail\",{account}) then search(query,{mailbox})/get(uid); archive/move/trash/markRead/label({query}|uids|{thread},…) act on all matches, return op: resume(op) if incomplete, undo(op); send/reply/forward, {draft:true}, sendDraft.",
   "requires": []
 }

@@ -106,11 +106,12 @@ export function outgoingMessage(input, { draft = false, maxAttachmentBytes }) {
 export function responseInput(input, kind, { maxAttachmentBytes }) {
   const value = input ?? {};
   if (typeof value !== "object" || Array.isArray(value)) throw new TypeError(`${kind} must be an object.`);
-  const known = new Set(["text", "to", "cc", "bcc", "attachments", ...(kind === "reply" ? ["all"] : [])]);
+  const known = new Set(["text", "html", "to", "cc", "bcc", "attachments", ...(kind === "reply" ? ["all"] : [])]);
   for (const key of Object.keys(value)) if (!known.has(key)) throw new TypeError(`${kind}.${key} is not supported.`);
   if (value.all !== undefined && typeof value.all !== "boolean") throw new TypeError("reply.all must be a boolean.");
   const out = {
     text: textOf(value.text, `${kind}.text`) ?? "",
+    html: textOf(value.html, `${kind}.html`),
     all: Boolean(value.all),
     to: addressList(value.to, "to"),
     cc: addressList(value.cc, "cc"),
@@ -133,6 +134,16 @@ function dedupe(list, exclude = new Set()) {
   });
 }
 
+export const escapeHtml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+/** Plain text as an HTML fragment, line breaks kept. */
+export const textHtml = (text) => escapeHtml(text).replace(/\r?\n/g, "<br>");
+// The HTML body of a reply or forward: the note, then the original below a header.
+function htmlResponse(note, header, original, { quote }) {
+  const body = original.html ?? `<div>${textHtml(original.text || "")}</div>`;
+  const wrapped = quote ? `<blockquote style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">${body}</blockquote>` : body;
+  return `<div>${note}</div><br><div>${header}</div>${wrapped}`;
+}
+
 const prefixed = (prefix, subject) => (new RegExp(`^${prefix}:`, "i").test(subject.trim()) ? subject : `${prefix}: ${subject}`);
 const display = (list) => list.map((e) => (e.name ? `${e.name} <${e.address}>` : e.address)).join(", ");
 
@@ -149,11 +160,12 @@ export function replyMessage(original, response, { self }) {
   const cc = dedupe([...(response.all ? [...(original.to || []), ...(original.cc || [])] : []), ...response.cc], new Set([...me, ...to.map(lower)]));
   const quoted = String(original.text || "").replace(/\r\n/g, "\n").split("\n").map((line) => `> ${line}`).join("\n");
   const references = [...(Array.isArray(original.references) ? original.references : original.references ? String(original.references).split(/\s+/) : []), original.messageId].filter(Boolean);
+  const said = `On ${original.date || "an earlier date"}, ${display(original.from || []) || "the sender"} wrote:`;
   return {
     to, cc, bcc: response.bcc, replyTo: [],
     subject: prefixed("Re", original.subject || ""),
-    text: `${response.text}\n\nOn ${original.date || "an earlier date"}, ${display(original.from || []) || "the sender"} wrote:\n${quoted}\n`,
-    html: null,
+    text: `${response.text}\n\n${said}\n${quoted}\n`,
+    html: response.html === null ? null : htmlResponse(response.html, textHtml(said), original, { quote: true }),
     attachments: response.attachments,
     inReplyTo: original.messageId || null,
     references: [...new Set(references)],
@@ -176,7 +188,7 @@ export function forwardMessage(original, response) {
     to: response.to, cc: response.cc, bcc: response.bcc, replyTo: [],
     subject: prefixed("Fwd", original.subject || ""),
     text: `${response.text}${response.text ? "\n\n" : ""}${header}\n\n${original.text || ""}`,
-    html: null,
+    html: response.html === null ? null : htmlResponse(response.html, textHtml(header), original, { quote: false }),
     attachments: [...(original.attachments || []), ...response.attachments],
     inReplyTo: null,
     references: [],

@@ -6,10 +6,11 @@ import { createMailCapability } from "./runtime.mjs";
 // Outlook accounts use Microsoft Graph; Gmail and password accounts use IMAP.
 export default async ({ secrets, cacheDir }, opts = {}) => {
   const selected = selectConnection({ account: opts?.account, secrets, cacheDir });
-  if (selected.connection?.api === "graph") return createGraphMailCapability(selected);
+  if (selected.connection?.api === "graph") return createGraphMailCapability({ ...selected, cacheDir });
   return createMailCapability({
     secrets,
     ...selected,
+    cacheDir,
     makeClient: async (options) => {
       const { ImapFlow } = await import("imapflow");
       return new ImapFlow({ ...options, logger: false });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { simpleParser } from "mailparser";
 import { createMailCapability } from "./runtime.mjs";
+import { parseUidSet } from "./operations.mjs";
 
 const SECRETS = { MAIL_IMAP_HOST: "imap.example.test", MAIL_IMAP_USER: "user@example.test", MAIL_IMAP_PASS: "app-pass" };
 
@@ -18,9 +19,10 @@ function rawMessage({ from, subject, body, listUnsubscribe }) {
   ].join("\r\n"));
 }
 
-function message(uid, { from = "a@example.test", subject = `s${uid}`, seen = false, labels = [], listUnsubscribe } = {}) {
+function message(uid, { from = "a@example.test", subject = `s${uid}`, seen = false, labels = [], listUnsubscribe, threadId } = {}) {
   return {
     uid,
+    ...(threadId ? { threadId } : {}),
     flags: new Set(seen ? ["\\Seen"] : []),
     labels: new Set(labels),
     internalDate: new Date(Date.UTC(2026, 10, uid)),
@@ -31,7 +33,7 @@ function message(uid, { from = "a@example.test", subject = `s${uid}`, seen = fal
 }
 
 function uidsOf(range) {
-  return String(range).split(",").map(Number);
+  return parseUidSet(String(range), 1e6);
 }
 
 function fakeServer({ gmail = false, specials = {}, boxes = {}, connectError } = {}) {
@@ -43,7 +45,8 @@ function fakeServer({ gmail = false, specials = {}, boxes = {}, connectError } =
   const matches = (m, q) => (q.all || Object.keys(q).length === 0) ||
     ((q.from === undefined || m.envelope.from[0].address.includes(q.from)) &&
      (q.seen === undefined || m.flags.has("\\Seen") === q.seen) &&
-     (q.text === undefined || m.envelope.subject.includes(q.text)));
+     (q.text === undefined || m.envelope.subject.includes(q.text)) &&
+     (q.threadId === undefined || m.threadId === q.threadId));
   const client = {
     usable: true,
     capabilities: new Map(gmail ? [["X-GM-EXT-1", true]] : []),
@@ -96,6 +99,7 @@ function fakeServer({ gmail = false, specials = {}, boxes = {}, connectError } =
       state.writes.push({ op: "append", name, raw: raw.toString(), flags });
       const target = box(name);
       const uid = target.next++;
+      target.messages.set(uid, { uid, flags: new Set(flags), labels: new Set(), source: Buffer.from(raw), envelope: { from: [], to: [], subject: "" } });
       return { destination: name, uid, uidValidity: target.uidValidity };
     },
     async mailboxCreate(name) {
@@ -170,28 +174,35 @@ test("unknown query keys are rejected", async () => {
   await assert.rejects(mail.archive({ query: { sender: "x" } }), /query\.sender/);
 });
 
-test("archive moves a query selection to Gmail All Mail and reports the uidMap", async () => {
+test("archive moves every match to Gmail All Mail by default, and undo(op) moves them back", async () => {
   const { mail, server } = setup(gmailBoxes());
   const done = await mail.archive({ query: { from: "news@" } });
   assert.equal(done.target, "[Gmail]/All Mail");
-  assert.deepEqual(done.uids, [2, 3]);
-  assert.equal(done.remaining, 0);
+  assert.equal(done.complete, true);
+  assert.equal(done.uids, "2:3");
+  assert.equal(done.targetUids, "1:2");
+  assert.match(done.op, /^op-/);
   assert.equal(server.state.locks.at(-1).readOnly, false);
-  assert.deepEqual(server.state.writes, [{ op: "move", range: "2,3", destination: "[Gmail]/All Mail", opts: { uid: true } }]);
-  assert.deepEqual(done.uidMap, { 2: 1, 3: 2 });
+  assert.deepEqual(server.state.writes, [{ op: "move", range: "2:3", destination: "[Gmail]/All Mail", opts: { uid: true } }]);
   assert.deepEqual([...server.state.boxes.INBOX.messages.keys()], [1]);
-  // Undo from the result alone.
-  const back = await mail.move(Object.values(done.uidMap), done.mailbox, { mailbox: done.target });
-  assert.deepEqual(back.uids, [1, 2]);
+  const back = await mail.undo(done.op);
+  assert.equal(back.action, "undo");
+  assert.equal(back.undoOf, done.op);
+  assert.equal(back.mailbox, "[Gmail]/All Mail");
+  assert.equal(back.target, "INBOX");
+  assert.equal(back.count, 2);
   assert.equal(server.state.boxes.INBOX.messages.size, 3);
 });
 
-test("query selections honor limit and report remaining matches", async () => {
-  const { mail } = setup(gmailBoxes());
+test("limit takes the newest matches and reports notSelected; UID set strings are selections", async () => {
+  const { mail, server } = setup(gmailBoxes());
   const done = await mail.trash({ query: {}, limit: 1 });
-  assert.deepEqual(done.uids, [3]);
-  assert.equal(done.remaining, 2);
+  assert.equal(done.uids, "3");
+  assert.equal(done.notSelected, 2);
   assert.equal(done.target, "[Gmail]/Trash");
+  const rest = await mail.trash("1:2");
+  assert.equal(rest.uids, "1:2");
+  assert.equal(server.state.boxes.INBOX.messages.size, 0);
 });
 
 test("explicit UIDs: uidValidity is checked when given, missing UIDs are skipped", async () => {
@@ -202,10 +213,11 @@ test("explicit UIDs: uidValidity is checked when given, missing UIDs are skipped
   assert.deepEqual(await mail.createMailbox("Receipts"), { action: "createMailbox", path: "Receipts", created: true });
   assert.equal((await mail.createMailbox("Receipts")).created, false);
   const done = await mail.copy([1, 99], "Receipts", { uidValidity: "5" });
-  assert.deepEqual(done.uids, [1]);
-  assert.deepEqual(done.missing, [99]);
+  assert.equal(done.uids, "1");
+  assert.equal(done.missing, "99");
   assert.equal(server.state.writes.at(-1).range, "1");
   assert.equal(server.state.boxes.INBOX.messages.size, 3);
+  await assert.rejects(mail.undo(done.op), { code: "MAIL_UNDO_UNSUPPORTED" });
   const none = await mail.markRead([99]);
   assert.equal(none.count, 0);
   assert.equal(server.state.writes.at(-1).op, "copy");
@@ -353,10 +365,11 @@ function gmailOAuth(extra = {}) {
   const smtp = fakeTransport(extra);
   const server = fakeServer({
     gmail: true,
-    specials: { "[Gmail]/Drafts": "\\Drafts" },
+    specials: { "[Gmail]/Drafts": "\\Drafts", "[Gmail]/Trash": "\\Trash" },
     boxes: {
       INBOX: { uidValidity: 3, messages: [message(4, { from: "Wendy <w@weekly.test>", subject: "Plans" })] },
       "[Gmail]/Drafts": { uidValidity: 8 },
+      "[Gmail]/Trash": { uidValidity: 9 },
     },
   });
   let invalidated = 0;
@@ -417,4 +430,103 @@ test("forward inlines the original and needs a recipient; SMTP auth failures inv
   const failing = gmailOAuth({ fail: Object.assign(new Error("Invalid credentials"), { code: "EAUTH", response: "535 5.7.8" }) });
   await assert.rejects(failing.mail.send({ to: "a@b.test", subject: "x", text: "y" }), (e) => e.code === "MAIL_AUTH_FAILED" && /535/.test(e.message));
   assert.equal(failing.invalidated(), 1);
+});
+
+test("flag writes change only messages that need it, and undo restores exactly those", async () => {
+  const { mail, server } = setup(gmailBoxes());
+  const inbox = server.state.boxes.INBOX.messages;
+  const done = await mail.markRead({ query: {} });
+  assert.equal(done.count, 3);
+  assert.deepEqual(done.changed, { "+\\Seen": 2 });
+  assert.equal(server.state.writes.at(-1).range, "1:2");
+  const back = await mail.undo(done.op);
+  assert.deepEqual(back.changed, { "-\\Seen": 2 });
+  assert.ok(!inbox.get(1).flags.has("\\Seen") && !inbox.get(2).flags.has("\\Seen"));
+  assert.ok(inbox.get(3).flags.has("\\Seen"), "a message that was already read stays read");
+});
+
+test("a query label that keeps matching finishes in one call instead of relabeling the same messages", async () => {
+  const { mail, server } = setup(gmailBoxes());
+  const done = await mail.label({ query: { from: "news@" } }, { add: ["Reference"] });
+  assert.equal(done.complete, true);
+  assert.equal(done.count, 2);
+  const again = await mail.label({ query: { from: "news@" } }, { add: ["Reference"] });
+  assert.deepEqual(again.changed, {});
+  assert.equal(server.state.writes.filter((w) => w.op === "flagsAdd").length, 1);
+});
+
+test("an operation that runs out of time is resumed from its saved record, even by a new instance", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "mail-ops-"));
+  try {
+    let clock = 0;
+    const slow = setup(gmailBoxes(), { cacheDir, budgetMs: 1, now: () => (clock += 1) });
+    const started = await slow.mail.archive({ query: {} });
+    assert.equal(started.complete, false);
+    assert.equal(started.pending, 3);
+    const fresh = createMailCapability({
+      secrets: SECRETS, env: {}, parse: simpleParser, cacheDir,
+      makeClient: async () => slow.server.client,
+    });
+    const finished = await fresh.resume(started.op);
+    assert.equal(finished.complete, true);
+    assert.equal(finished.uids, "1:3");
+    assert.equal(slow.server.state.boxes.INBOX.messages.size, 0);
+    await assert.rejects(fresh.resume("op-nope00-abcdef"), { code: "MAIL_OPERATION_UNKNOWN" });
+  } finally {
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("thread selections act on one Gmail conversation; other servers refuse them", async () => {
+  const { mail, server } = setup({
+    gmail: true,
+    specials: { "[Gmail]/All Mail": "\\All" },
+    boxes: {
+      INBOX: { messages: [message(1, { threadId: "77" }), message(2, { threadId: "77" }), message(3, { threadId: "88" })] },
+      "[Gmail]/All Mail": {},
+    },
+  });
+  const done = await mail.archive({ thread: "77" });
+  assert.equal(done.uids, "1:2");
+  assert.deepEqual([...server.state.boxes.INBOX.messages.keys()], [3]);
+  const plain = setup({ boxes: { INBOX: { messages: [message(1)] } } });
+  await assert.rejects(plain.mail.markRead({ thread: "77" }), { code: "MAIL_THREADS_UNSUPPORTED" });
+});
+
+test("search view ids returns a UID set", async () => {
+  const { mail } = setup(gmailBoxes());
+  const ids = await mail.search({}, { view: "ids" });
+  assert.deepEqual({ total: ids.total, uids: ids.uids }, { total: 3, uids: "1:3" });
+  assert.equal(ids.messages, undefined);
+});
+
+test("drafts: updateDraft replaces fields and keeps threading, sendDraft sends it and trashes the draft", async () => {
+  const { mail, server, smtp } = gmailOAuth();
+  const draft = await mail.reply(4, { text: "first" }, { draft: true });
+  const updated = await mail.updateDraft(draft.uid, { text: "second", cc: "c@z.test" });
+  assert.equal(updated.replaced.trashed, true);
+  assert.notEqual(updated.uid, draft.uid);
+  const drafts = server.state.boxes["[Gmail]/Drafts"].messages;
+  assert.deepEqual([...drafts.keys()], [updated.uid]);
+  const sent = await mail.sendDraft(updated.uid);
+  assert.equal(sent.sent, true);
+  assert.deepEqual(sent.cc, ["c@z.test"]);
+  assert.equal(sent.subject, "Re: Plans");
+  assert.equal(sent.draft.trashed, true);
+  assert.equal(drafts.size, 0);
+  const raw = smtp.sent[0].raw;
+  assert.match(raw, /^In-Reply-To: <m@example\.test>$/m);
+  assert.match(raw, /second/);
+});
+
+test("an HTML reply puts the note above a quoted original", async () => {
+  const { mail, smtp } = gmailOAuth();
+  await mail.reply(4, { html: "<p>Yes!</p>" });
+  const raw = smtp.sent[0].raw;
+  assert.match(raw, /Content-Type: text\/html/);
+  assert.match(raw, /<p>Yes!<\/p>/);
+  assert.match(raw, /<blockquote/);
 });

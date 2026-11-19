@@ -8,7 +8,7 @@ import { HostError } from "../../host/errors.mjs";
 const TEXT_FIELDS = { from: "from", to: "to", cc: "cc", bcc: "bcc", subject: "subject", body: "body" };
 const SUPPORTED = new Set([
   ...Object.keys(TEXT_FIELDS), "text", "all", "seen", "flagged", "draft",
-  "since", "before", "on", "sentSince", "sentBefore", "sentOn",
+  "since", "before", "on", "sentSince", "sentBefore", "sentOn", "threadId",
 ]);
 const DAY_MS = 86_400_000;
 
@@ -49,6 +49,7 @@ export function graphQuery(query) {
   if (query.seen !== undefined) clauses.push(`isRead eq ${query.seen}`);
   if (query.flagged !== undefined) clauses.push(`flag/flagStatus ${query.flagged ? "eq" : "ne"} 'flagged'`);
   if (query.draft !== undefined) clauses.push(`isDraft eq ${query.draft}`);
+  if (query.threadId) clauses.push(`conversationId eq '${query.threadId.replace(/'/g, "''")}'`);
 
   const inRange = (value, [from, to]) => {
     const time = Date.parse(value);
@@ -59,7 +60,8 @@ export function graphQuery(query) {
     (!ranges.sent[0] && !ranges.sent[1] || inRange(message.sentDateTime, ranges.sent)) &&
     (query.seen === undefined || Boolean(message.isRead) === query.seen) &&
     (query.flagged === undefined || (message.flag?.flagStatus === "flagged") === query.flagged) &&
-    (query.draft === undefined || Boolean(message.isDraft) === query.draft);
+    (query.draft === undefined || Boolean(message.isDraft) === query.draft) &&
+    (!query.threadId || message.conversationId === query.threadId);
 
   return kql.length
     ? { search: `"${kql.join(" ")}"`, filter: null, predicate }

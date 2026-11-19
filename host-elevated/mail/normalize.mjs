@@ -2,7 +2,7 @@
 // nothing here talks to the IMAP server.
 import { HostError } from "../../host/errors.mjs";
 
-export const MAX_SELECTION = 1000;
+export const MAX_SELECTION = 100_000;
 
 const BOOLEAN_KEYS = new Set(["seen", "flagged", "answered", "draft", "deleted", "all", "new", "old", "recent"]);
 const STRING_KEYS = new Set([
@@ -87,10 +87,6 @@ export function uidList(value) {
       !value.every((uid) => Number.isSafeInteger(uid) && uid > 0))
     throw new TypeError(`uids must be an array of 1–${MAX_SELECTION} positive UIDs.`);
   return [...new Set(value)].sort((a, b) => a - b);
-}
-
-export function uidRange(uids) {
-  return uids.join(",");
 }
 
 function addresses(list) {
