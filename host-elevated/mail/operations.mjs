@@ -9,8 +9,9 @@ import path from "node:path";
 import { openDocument } from "../../host/store.mjs";
 import { mailError } from "./normalize.mjs";
 
-// A Host apply ends after 25 s; leave room for connecting and the reply.
-export const BUDGET_MS = 18_000;
+// A Host apply ends after 25 s; leave room for connecting, the snapshot and
+// the reply. A step is started only if the slowest step so far still fits.
+export const BUDGET_MS = 16_000;
 const KEEP_MS = 30 * 24 * 3600_000;
 const OP_ID = /^op-[a-z0-9]{1,16}-[a-f0-9]{6}$/;
 
@@ -99,18 +100,26 @@ export function createOperations({ cacheDir, account, now = Date.now, budgetMs =
     return record;
   }
 
-  async function run(record, { collect, step, chunkSize }) {
+  async function run(record, { collect, step, chunkSize, budgetMs: override }) {
     if (busy.has(record.id)) throw mailError("MAIL_OPERATION_BUSY", `Operation ${record.id} is already running.`);
     busy.add(record.id);
-    const deadline = now() + budgetMs;
+    const deadline = now() + (override ?? budgetMs);
+    let slowest = 0;
+    const fits = () => now() + slowest * 1.2 < deadline;
+    const timed = async (work) => {
+      const began = now();
+      const value = await work();
+      slowest = Math.max(slowest, now() - began);
+      return value;
+    };
     try {
-      while (record.collecting && now() < deadline) {
-        await collect(record);
+      while (record.collecting && fits()) {
+        await timed(() => collect(record));
         save(record);
       }
-      while (!record.collecting && record.pending.length && now() < deadline) {
+      while (!record.collecting && record.pending.length && fits()) {
         const chunk = record.pending.slice(0, chunkSize);
-        const outcome = await step(chunk, record);
+        const outcome = await timed(() => step(chunk, record));
         record.done.push(...(outcome.done || []));
         record.missing.push(...(outcome.missing || []));
         record.failed.push(...(outcome.failed || []));
@@ -132,6 +141,25 @@ export function createOperations({ cacheDir, account, now = Date.now, budgetMs =
   }
 
   return Object.freeze({ create, load, save, run });
+}
+
+export const MAX_SECONDS = 300;
+
+/**
+ * The `seconds` option of a write, resume or undo: how long this call may
+ * work, with the Host apply deadline paused. Omitted: the default budget.
+ */
+export function secondsOf(opts) {
+  const seconds = opts?.seconds;
+  if (seconds === undefined) return null;
+  if (!Number.isFinite(seconds) || seconds < 1 || seconds > MAX_SECONDS) throw new RangeError(`seconds must be between 1 and ${MAX_SECONDS}.`);
+  return seconds * 1000;
+}
+
+/** Runs `work` with the apply deadline paused when a longer budget was asked for. */
+export function withBudget(background, ms, work) {
+  const pause = background?.deadline?.runPaused;
+  return ms && typeof pause === "function" ? pause(work) : work();
 }
 
 /** Inverts flag/label groups ({"+\\Seen": ids}) for undo. */

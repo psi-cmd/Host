@@ -102,6 +102,11 @@ function fakeServer({ gmail = false, specials = {}, boxes = {}, connectError } =
       target.messages.set(uid, { uid, flags: new Set(flags), labels: new Set(), source: Buffer.from(raw), envelope: { from: [], to: [], subject: "" } });
       return { destination: name, uid, uidValidity: target.uidValidity };
     },
+    async mailboxDelete(name) {
+      state.writes.push({ op: "delete", name });
+      delete state.boxes[name];
+      return { path: name };
+    },
     async mailboxCreate(name) {
       state.writes.push({ op: "create", name });
       box(name);
@@ -494,6 +499,34 @@ test("thread selections act on one Gmail conversation; other servers refuse them
   assert.deepEqual([...server.state.boxes.INBOX.messages.keys()], [3]);
   const plain = setup({ boxes: { INBOX: { messages: [message(1)] } } });
   await assert.rejects(plain.mail.markRead({ thread: "77" }), { code: "MAIL_THREADS_UNSUPPORTED" });
+});
+
+test("undo of a label removes a Gmail label the operation created; deleteMailbox only deletes empty ones", async () => {
+  const { mail, server } = setup(gmailBoxes());
+  // Gmail shows labels as mailboxes; the fake creates one when a label is added.
+  const realAdd = server.client.messageFlagsAdd;
+  server.client.messageFlagsAdd = async (range, flags, opts) => {
+    if (opts.useLabels) for (const f of flags) server.state.boxes[f] ??= { uidValidity: 1n, next: 1, messages: new Map() };
+    return realAdd.call(server.client, range, flags, opts);
+  };
+  const done = await mail.label({ query: {} }, { add: ["Fresh"] });
+  assert.deepEqual(done.createdLabels, ["Fresh"]);
+  const back = await mail.undo(done.op);
+  assert.deepEqual(back.deletedLabels, ["Fresh"]);
+  assert.equal(server.state.boxes.Fresh, undefined);
+  await assert.rejects(mail.deleteMailbox("INBOX"), { code: "MAIL_MAILBOX_PROTECTED" });
+  server.state.boxes.Full = { uidValidity: 1n, next: 2, messages: new Map([[1, message(1)]]) };
+  await assert.rejects(mail.deleteMailbox("Full"), { code: "MAIL_MAILBOX_NOT_EMPTY" });
+  server.state.boxes.Empty = { uidValidity: 1n, next: 1, messages: new Map() };
+  assert.deepEqual(await mail.deleteMailbox("Empty"), { action: "deleteMailbox", path: "Empty", deleted: true });
+});
+
+test("search view senders groups the matches by sender", async () => {
+  const { mail } = setup(gmailBoxes());
+  const r = await mail.search({}, { view: "senders" });
+  assert.equal(r.total, 3);
+  assert.equal(r.senderCount, 2);
+  assert.deepEqual(r.senders.map((s) => [s.address, s.count, s.unread]), [["news@shop.test", 2, 1], ["a@example.test", 1, 1]]);
 });
 
 test("search view ids returns a UID set", async () => {

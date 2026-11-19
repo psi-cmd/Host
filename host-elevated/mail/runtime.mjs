@@ -8,9 +8,9 @@ import {
 } from "./compose.mjs";
 import {
   MAX_SELECTION, flagList, limitOf, mailError, mailboxPath,
-  parsedMessage, searchQuery, summary, uidList,
+  groupSenders, parsedMessage, searchQuery, summary, uidList,
 } from "./normalize.mjs";
-import { createOperations, invertEffective, parseUidSet, reportOf, uidSet } from "./operations.mjs";
+import { createOperations, invertEffective, parseUidSet, reportOf, secondsOf, uidSet, withBudget } from "./operations.mjs";
 
 // Gmail accepts 25 MB messages; base64 grows attachments by a third.
 const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024;
@@ -84,7 +84,7 @@ function flagPairs(record) {
 
 export function createMailCapability({
   secrets = {}, makeClient, parse, makeTransport, compose, env = process.env, connection, accountNames = [],
-  cacheDir = null, now, budgetMs,
+  cacheDir = null, now, budgetMs, background = null,
 } = {}) {
   if (typeof makeClient !== "function") throw new TypeError("mail capability requires makeClient.");
   if (typeof parse !== "function") throw new TypeError("mail capability requires parse.");
@@ -222,11 +222,19 @@ export function createMailCapability({
       ...(!move ? { changed: Object.fromEntries(Object.entries(r.effective).map(([k, ids]) => [k, ids.length])) } : {}),
       ...(r.missing.length ? { missing: uidSet(r.missing) } : {}),
       ...(r.undoOf ? { undoOf: r.undoOf } : {}),
+      ...(r.createdLabels ? { createdLabels: r.createdLabels } : {}),
+      ...(r.deletedLabels?.length ? { deletedLabels: r.deletedLabels } : {}),
     }));
   }
 
-  async function execute(record) {
-    await ops.run(record, { step: stepFor(record), chunkSize: record.kind === "flags" ? FLAG_CHUNK : MOVE_CHUNK });
+  async function execute(record, opts) {
+    const ms = secondsOf(opts);
+    await withBudget(background, ms, () => ops.run(record, { step: stepFor(record), chunkSize: record.kind === "flags" ? FLAG_CHUNK : MOVE_CHUNK, budgetMs: ms ?? undefined }));
+    if (record.cleanupLabels && !record.collecting && !record.pending.length && !record.deletedLabels) {
+      record.deletedLabels = [];
+      for (const label of record.cleanupLabels) if ((await removeEmptyMailbox(label)).deleted) record.deletedLabels.push(label);
+      ops.save(record);
+    }
     return report(record);
   }
 
@@ -246,6 +254,7 @@ export function createMailCapability({
   }
 
   async function organize(action, selection, opts, fields) {
+    secondsOf(opts);
     const { mailbox: rawMailbox = "INBOX", uidValidity: expected } = opts || {};
     const mailbox = mailboxPath(rawMailbox);
     const chosen = selectionOf(selection);
@@ -261,6 +270,12 @@ export function createMailCapability({
       }
       if (target === mailbox) throw mailError("MAIL_SAME_MAILBOX", fields.special ? `Messages are already in ${target}.` : `Target ${target} is the source mailbox.`);
       if (fields.labels && !isGmail(c)) throw mailError("MAIL_LABELS_UNSUPPORTED", "Labels need a Gmail account; use move/copy for folders.");
+      // Adding a Gmail label that does not exist creates it; undo removes it again.
+      let createdLabels = [];
+      if (fields.labels && fields.add?.length) {
+        const existing = new Set((await c.list()).map((row) => row.path.toLowerCase()));
+        createdLabels = fields.add.filter((label) => !label.startsWith("\\") && !existing.has(label.toLowerCase()));
+      }
       let uids = chosen.uids;
       let notSelected = 0;
       if (chosen.query) {
@@ -268,12 +283,13 @@ export function createMailCapability({
         uids = chosen.limit ? all.slice(0, chosen.limit) : all;
         notSelected = all.length - uids.length;
       }
-      return { mailbox, uidValidity, target, uids, notSelected };
-    }).then(({ mailbox: box, uidValidity, target, uids, notSelected }) => execute(ops.create({
+      return { mailbox, uidValidity, target, uids, notSelected, createdLabels };
+    }).then(({ mailbox: box, uidValidity, target, uids, notSelected, createdLabels }) => execute(ops.create({
       action, kind: fields.kind, mailbox: box, target, uidValidity, notSelected,
       ...(fields.add ? { add: fields.add, remove: fields.remove } : {}), ...(fields.labels ? { labels: true } : {}),
+      ...(createdLabels.length ? { createdLabels } : {}),
       pending: [...uids].sort((a, b) => a - b),
-    })));
+    }), opts));
   }
 
   function changeFlags(action, selection, { add, remove } = {}, opts, { labels = false } = {}) {
@@ -285,7 +301,7 @@ export function createMailCapability({
     return organize(action, selection, opts, { kind: "flags", add: adding, remove: removing, labels });
   }
 
-  async function undo(op) {
+  async function undo(op, opts) {
     const record = ops.load(op);
     if (record.collecting || record.pending.length) {
       record.collecting = null;
@@ -301,14 +317,26 @@ export function createMailCapability({
       return execute(ops.create({
         action: "undo", undoOf: record.id, kind: "move", mailbox: record.target, target: record.mailbox,
         uidValidity: record.targetUidValidity ?? null, pending: [...targets].sort((a, b) => a - b),
-      }));
+      }), opts);
     }
     const groups = invertEffective(record.effective);
     return execute(ops.create({
       action: "undo", undoOf: record.id, kind: "flags", mailbox: record.mailbox, uidValidity: record.uidValidity,
       ...(record.labels ? { labels: true } : {}), groups,
+      ...(record.createdLabels ? { cleanupLabels: record.createdLabels } : {}),
       pending: [...new Set(Object.values(groups).flat())].sort((a, b) => a - b),
-    }));
+    }), opts);
+  }
+
+  // Deletes a folder or Gmail label only while it holds no messages.
+  async function removeEmptyMailbox(box) {
+    const c = await connectedClient();
+    const row = (await c.list({ statusQuery: { messages: true } })).find((r) => r.path === box);
+    if (!row) return { deleted: false, reason: "missing" };
+    if (row.specialUse) throw mailError("MAIL_MAILBOX_PROTECTED", `${box} is the account's ${row.specialUse} mailbox.`);
+    if ((row.status?.messages ?? 1) > 0) return { deleted: false, reason: "not empty", messages: row.status?.messages ?? null };
+    await c.mailboxDelete(box);
+    return { deleted: true };
   }
 
   // ----- sending ----------------------------------------------------------
@@ -457,18 +485,29 @@ export function createMailCapability({
       };
     },
 
-    async search(query, { mailbox = "INBOX", limit, offset = 0, view = "summary" } = {}) {
+    async search(query, { mailbox = "INBOX", limit, offset = 0, view = "summary", seconds } = {}) {
       const box = mailboxPath(mailbox);
-      if (view !== "summary" && view !== "ids") throw new TypeError('view must be "summary" or "ids".');
-      const size = view === "ids" ? limitOf(limit, null, MAX_SELECTION) : limitOf(limit, 50, 200);
+      if (!["summary", "ids", "senders"].includes(view)) throw new TypeError('view must be "summary", "ids" or "senders".');
+      const size = view === "ids" ? limitOf(limit, null, MAX_SELECTION) : view === "senders" ? limitOf(limit, 50, 1000) : limitOf(limit, 50, 200);
       if (!Number.isSafeInteger(offset) || offset < 0) throw new TypeError("offset must be a non-negative integer.");
-      return withMailbox(box, { readOnly: true }, async (c, uidValidity) => {
+      const ms = secondsOf({ seconds });
+      return withBudget(background, ms, () => withMailbox(box, { readOnly: true }, async (c, uidValidity) => {
         const all = await searchUids(c, query);
+        if (view === "senders") {
+          const rows = [];
+          if (all.length) {
+            for await (const m of c.fetch(uidSet(all), { uid: true, envelope: true, flags: true }, { uid: true })) {
+              const from = m.envelope?.from?.[0];
+              rows.push({ address: from?.address, name: from?.name, seen: has(m.flags, "\\Seen"), date: m.envelope?.date ? new Date(m.envelope.date).toISOString() : null });
+            }
+          }
+          return { mailbox: box, uidValidity, total: all.length, ...groupSenders(rows, size) };
+        }
         const page = size ? all.slice(offset, offset + size) : all.slice(offset);
         if (view === "ids") return { mailbox: box, uidValidity, total: all.length, offset, count: page.length, uids: uidSet(page) };
         const messages = await summaries(c, page, box);
         return { mailbox: box, uidValidity, total: all.length, offset, count: messages.length, messages };
-      });
+      }));
     },
 
     get(uid, { mailbox = "INBOX", maxChars = 20000 } = {}) {
@@ -504,8 +543,16 @@ export function createMailCapability({
     star: (selection, opts) => changeFlags("star", selection, { add: ["\\Flagged"] }, opts),
     unstar: (selection, opts) => changeFlags("unstar", selection, { remove: ["\\Flagged"] }, opts),
     label: (selection, change, opts) => changeFlags("label", selection, change, opts, { labels: true }),
-    resume: async (op) => execute(ops.load(op)),
+    resume: async (op, opts) => execute(ops.load(op), opts),
     undo,
+
+    async deleteMailbox(target) {
+      const box = mailboxPath(target, "path");
+      const result = await removeEmptyMailbox(box);
+      if (!result.deleted && result.reason === "not empty")
+        throw mailError("MAIL_MAILBOX_NOT_EMPTY", `${box} still holds ${result.messages} messages; move them first.`);
+      return { action: "deleteMailbox", path: box, deleted: result.deleted };
+    },
 
     async createMailbox(target) {
       const box = mailboxPath(target, "path");

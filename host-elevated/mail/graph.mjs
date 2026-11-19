@@ -6,17 +6,25 @@
 import { HostError } from "../../host/errors.mjs";
 import { outgoingMessage, responseInput, sentSummary, textHtml } from "./compose.mjs";
 import { createGraphClient } from "./graph-client.mjs";
-import { graphQuery } from "./graph-query.mjs";
-import { MAX_SELECTION, flagList, limitOf, mailError, mailboxPath, searchQuery } from "./normalize.mjs";
-import { createOperations, invertEffective, reportOf } from "./operations.mjs";
+import { graphQuery, predicateFields } from "./graph-query.mjs";
+import { MAX_SELECTION, flagList, groupSenders, limitOf, mailError, mailboxPath, searchQuery } from "./normalize.mjs";
+import { createOperations, invertEffective, reportOf, secondsOf, withBudget } from "./operations.mjs";
 
-const SELECT = "id,subject,from,toRecipients,receivedDateTime,sentDateTime,isRead,isDraft,flag,categories,internetMessageId,conversationId,parentFolderId,hasAttachments";
+const SELECT = "id,subject,from,toRecipients,categories,internetMessageId,parentFolderId,hasAttachments";
+// What a search page or snapshot of `query` must read.
+const selectFor = (query, base) => {
+  const fields = new Set([...base.split(","), ...predicateFields(searchQuery(query)).split(",")]);
+  return [...fields].join(",");
+};
+// search() is one Host call: a scan that would take longer stops and says so.
+const SCAN_MS = 15_000;
 const STATE = "id,isRead,flag,categories";
 const PAGE = 250;
 const ID_PAGE = 1000;
 // Graph's $search returns at most this many messages per query.
 export const SEARCH_CAP = 1000;
-const CHUNK = 100;
+// About 5 s of Outlook writes (measured: ~10 messages/s, also with parallel batches).
+const CHUNK = 50;
 const LIST_LIMIT = 50;
 
 function address(entry) {
@@ -104,7 +112,7 @@ function present(message, flag, labels) {
   return flag.toLowerCase() === "\\seen" ? Boolean(message.isRead) : message.flag?.flagStatus === "flagged";
 }
 
-export function createGraphMailCapability({ connection, accountNames = [], fetchImpl = fetch, sleep, cacheDir = null, now, budgetMs } = {}) {
+export function createGraphMailCapability({ connection, accountNames = [], fetchImpl = fetch, sleep, cacheDir = null, now, budgetMs, background = null } = {}) {
   if (!connection) throw new TypeError("graph mail capability requires a connection.");
   const graph = createGraphClient({ connection, fetchImpl, ...(sleep ? { sleep } : {}) });
   const ops = createOperations({ cacheDir, account: connection.account, ...(now ? { now } : {}), ...(budgetMs ? { budgetMs } : {}) });
@@ -113,36 +121,43 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
 
   const messagesUrl = (folderId, select) => `/me/mailFolders/${encodeURIComponent(folderId)}/messages?$select=${select}`;
 
-  // First page URL of a folder query: $filter (newest first, counted) or $search.
+  // First page URL of a folder query: "filter" (the server applies every
+  // condition; newest first, counted), "scan" (a $filter scan, newest first,
+  // narrowed here by the predicate) or "search" (KQL relevance pages).
   function queryUrl(folderId, query, select, top) {
-    const { search, filter } = graphQuery(searchQuery(query));
-    return search
-      ? { mode: "search", next: `${messagesUrl(folderId, select)}&$search=${encodeURIComponent(search)}&$top=${PAGE}` }
-      : { mode: "filter", next: `${messagesUrl(folderId, select)}&$filter=${encodeURIComponent(filter)}&$orderby=receivedDateTime desc&$count=true&$top=${top}` };
+    const { search, filter, exact } = graphQuery(searchQuery(query));
+    if (search) return { mode: "search", next: `${messagesUrl(folderId, select)}&$search=${encodeURIComponent(search)}&$top=${PAGE}` };
+    return {
+      mode: exact ? "filter" : "scan",
+      next: `${messagesUrl(folderId, select)}&$filter=${encodeURIComponent(filter)}&$orderby=receivedDateTime desc${exact ? "&$count=true" : ""}&$top=${exact ? top : ID_PAGE}`,
+    };
   }
 
   // Newest-first messages of one folder matching `query`, skipping `skip` (for search()).
-  async function collect(folder, query, skip, take, select = SELECT) {
+  async function collect(folder, query, skip, take, select = selectFor(query, SELECT), timeMs = SCAN_MS) {
     const { predicate } = graphQuery(searchQuery(query));
     const start = queryUrl(folder.id, query, select, Math.min(take + skip, 1000));
     if (start.mode === "filter") {
       const rows = [];
       let total = null;
       let next = start.next.replace(/&\$top=\d+$/, `&$top=${Math.min(take, 1000)}&$skip=${skip}`);
-      while (next && rows.length < take) {
+      const began = Date.now();
+      while (next && rows.length < take && Date.now() - began < timeMs) {
         const page = await graph.request("GET", next);
         total ??= page?.["@odata.count"] ?? null;
         rows.push(...(page?.value || []));
         next = page?.["@odata.nextLink"] || null;
       }
-      return { rows: rows.slice(0, take), total };
+      const stopped = Boolean(next) && rows.length < take;
+      return { rows: rows.slice(0, take), total, ...(stopped ? { incomplete: true, scanned: skip + rows.length } : {}) };
     }
-    // $search returns relevance pages without $skip/$count; filter and skip here.
+    // Scans and $search pages are narrowed and skipped here.
     const rows = [];
     let seen = 0;
     let scanned = 0;
     let next = start.next;
-    while (next && rows.length < take) {
+    const began = Date.now();
+    while (next && rows.length < take && Date.now() - began < timeMs) {
       const page = await graph.request("GET", next);
       for (const message of page?.value || []) {
         scanned += 1;
@@ -153,7 +168,13 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
       next = page?.["@odata.nextLink"] || null;
     }
     rows.sort((a, b) => Date.parse(b.receivedDateTime) - Date.parse(a.receivedDateTime));
-    return { rows, total: null, capped: scanned >= SEARCH_CAP };
+    const stopped = Boolean(next) && rows.length < take;
+    return {
+      rows,
+      total: start.mode === "scan" && !next ? seen : null,
+      capped: start.mode === "search" && scanned >= SEARCH_CAP,
+      ...(stopped ? { incomplete: true, scanned } : {}),
+    };
   }
 
   // ----- resumable writes -------------------------------------------------
@@ -167,27 +188,44 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
       for (const message of page?.value || []) {
         if (record.limit && record.pending.length >= record.limit) break;
         record.pending.push(message.id);
+        remember(record, message);
+      }
+    } else if (state.mode === "scan") {
+      const { predicate } = graphQuery(searchQuery(record.query));
+      for (const message of page?.value || []) {
+        state.scanned += 1;
+        if (!predicate(message)) continue;
+        if (record.limit && record.pending.length >= record.limit) { record.notSelected += 1; continue; }
+        record.pending.push(message.id);
+        remember(record, message);
       }
     } else {
       const { predicate } = graphQuery(searchQuery(record.query));
       for (const message of page?.value || []) {
         state.scanned += 1;
-        if (predicate(message)) state.rows.push([message.id, message.receivedDateTime]);
+        if (predicate(message)) { state.rows.push([message.id, message.receivedDateTime]); remember(record, message); }
       }
       if (state.scanned >= SEARCH_CAP) record.capped = true;
     }
     state.next = page?.["@odata.nextLink"] || null;
-    const full = record.limit && record.pending.length >= record.limit;
+    const full = state.mode === "filter" && record.limit && record.pending.length >= record.limit;
     if (state.next && !full) return;
     if (state.mode === "filter") {
       record.notSelected = record.total == null ? 0 : Math.max(0, record.total - record.pending.length);
-    } else {
+    } else if (state.mode === "search") {
       const rows = state.rows.sort((a, b) => Date.parse(b[1]) - Date.parse(a[1]));
       const chosen = record.limit ? rows.slice(0, record.limit) : rows;
       record.pending = chosen.map(([id]) => id);
       record.notSelected = rows.length - chosen.length;
     }
     record.collecting = null;
+    if (record.state) for (const id of Object.keys(record.state)) if (!record.pending.includes(id)) delete record.state[id];
+  }
+
+  // Flag and label writes start from the state the snapshot already read.
+  function remember(record, message) {
+    if (record.kind !== "flags") return;
+    (record.state ??= {})[message.id] = { isRead: Boolean(message.isRead), flag: message.flag || null, categories: message.categories || [] };
   }
 
   function sort(ids, replies) {
@@ -217,9 +255,15 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
       : [...(record.add || []).map((f) => ["+", f]), ...(record.remove || []).map((f) => ["-", f])];
     const groups = record.groups ? Object.fromEntries(Object.entries(record.groups).map(([k, ids]) => [k, new Set(ids)])) : null;
     return async (chunk) => {
-      const read = await graph.batch(chunk.map((id) => ({ method: "GET", url: path(id, `?$select=${STATE}`) })));
-      const { missing, failed } = sort(chunk, read);
-      const prior = new Map(chunk.map((id, i) => [id, read[i]]).filter(([, r]) => r.status < 300).map(([id, r]) => [id, r.body || {}]));
+      const known = record.state || {};
+      const unknown = chunk.filter((id) => !known[id]);
+      const read = unknown.length ? await graph.batch(unknown.map((id) => ({ method: "GET", url: path(id, `?$select=${STATE}`) }))) : [];
+      const { missing, failed } = sort(unknown, read);
+      const prior = new Map([
+        ...chunk.filter((id) => known[id]).map((id) => [id, known[id]]),
+        ...unknown.map((id, i) => [id, read[i]]).filter(([, r]) => r.status < 300).map(([id, r]) => [id, r.body || {}]),
+      ]);
+      for (const id of chunk) delete known[id];
       const bodies = new Map();
       const effective = {};
       for (const [sign, flag] of pairs) {
@@ -272,8 +316,9 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
     });
   }
 
-  async function execute(record) {
-    await ops.run(record, { collect: collectPage, step: stepFor(record), chunkSize: CHUNK });
+  async function execute(record, opts) {
+    const ms = secondsOf(opts);
+    await withBudget(background, ms, () => ops.run(record, { collect: collectPage, step: stepFor(record), chunkSize: CHUNK, budgetMs: ms ?? undefined }));
     return mark(report(record));
   }
 
@@ -291,6 +336,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
   }
 
   async function organize(action, selection, opts, fields) {
+    secondsOf(opts);
     const { mailbox = "INBOX" } = opts || {};
     const chosen = selectionOf(selection);
     if (chosen.query) graphQuery(searchQuery(chosen.query));
@@ -307,10 +353,10 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
       action, kind: fields.kind, mailbox: source.path, sourceId: source.id,
       ...(destination ? { target: destination.path, targetId: destination.id } : {}),
       ...(fields.add ? { add: fields.add, remove: fields.remove } : {}), ...(fields.labels ? { labels: true } : {}),
-      ...(chosen.query ? { query: chosen.query, limit: chosen.limit, collecting: { ...queryUrl(source.id, chosen.query, "id,receivedDateTime,isRead,flag,isDraft,sentDateTime,conversationId", ID_PAGE), scanned: 0, rows: [] } } : {}),
+      ...(chosen.query ? { query: chosen.query, limit: chosen.limit, collecting: { ...queryUrl(source.id, chosen.query, selectFor(chosen.query, fields.kind === "flags" ? "id,categories" : "id"), ID_PAGE), scanned: 0, rows: [] } } : {}),
       pending: chosen.ids || [],
     });
-    return execute(record);
+    return execute(record, opts);
   }
 
   function patchFlags(action, selection, { add = [], remove = [] }, opts, { labels = false } = {}) {
@@ -330,7 +376,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
     return patchFlags("setFlags", selection, { add: adding, remove: removing }, opts);
   }
 
-  async function undo(op) {
+  async function undo(op, opts) {
     const record = ops.load(op);
     if (record.collecting || record.pending.length) {
       record.collecting = null;
@@ -344,13 +390,13 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
         action: "undo", undoOf: record.id, kind: "move",
         mailbox: record.target, sourceId: record.targetId, target: record.mailbox, targetId: record.sourceId,
         pending: Object.values(record.map),
-      }));
+      }), opts);
     }
     const groups = invertEffective(record.effective);
     return execute(ops.create({
       action: "undo", undoOf: record.id, kind: "flags", mailbox: record.mailbox, sourceId: record.sourceId,
       ...(record.labels ? { labels: true } : {}), groups, pending: [...new Set(Object.values(groups).flat())],
-    }));
+    }), opts);
   }
 
   // ----- sending ----------------------------------------------------------
@@ -424,18 +470,26 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
       return mark({ gmail: false, mailboxes: rows.map(({ id, path: p, name, specialUse, messages, unseen }) => ({ path: p, name, specialUse, id, messages, unseen })) });
     },
 
-    async search(query, { mailbox = "INBOX", limit, offset = 0, view = "summary" } = {}) {
-      if (view !== "summary" && view !== "ids") throw new TypeError('view must be "summary" or "ids".');
+    async search(query, { mailbox = "INBOX", limit, offset = 0, view = "summary", seconds } = {}) {
+      if (!["summary", "ids", "senders"].includes(view)) throw new TypeError('view must be "summary", "ids" or "senders".');
       if (!Number.isSafeInteger(offset) || offset < 0) throw new TypeError("offset must be a non-negative integer.");
+      const ms = secondsOf({ seconds });
       const folder = await graph.folder(mailboxPath(mailbox));
+      if (view === "senders") {
+        const size = limitOf(limit, 50, 1000);
+        const { rows, total, capped, incomplete, scanned } = await withBudget(background, ms, () =>
+          collect(folder, query, 0, Infinity, selectFor(query, "id,from,isRead,receivedDateTime"), ms ?? SCAN_MS));
+        const grouped = groupSenders(rows.map((m) => ({ address: m.from?.emailAddress?.address, name: m.from?.emailAddress?.name, seen: m.isRead, date: m.receivedDateTime })), size);
+        return mark({ mailbox: folder.path, total: total ?? (incomplete ? null : rows.length), counted: rows.length, ...grouped, ...(capped ? { capped: true } : {}), ...(incomplete ? { incomplete, scanned } : {}) });
+      }
       if (view === "ids") {
         const size = limitOf(limit, 1000, 5000);
-        const { rows, total, capped } = await collect(folder, query, offset, size, "id,receivedDateTime,sentDateTime,isRead,isDraft,flag,conversationId");
-        return mark({ mailbox: folder.path, total, offset, count: rows.length, ids: rows.map((m) => m.id), ...(capped ? { capped: true } : {}) });
+        const { rows, total, capped, incomplete, scanned } = await collect(folder, query, offset, size, selectFor(query, "id"));
+        return mark({ mailbox: folder.path, total, offset, count: rows.length, ids: rows.map((m) => m.id), ...(capped ? { capped: true } : {}), ...(incomplete ? { incomplete, scanned } : {}) });
       }
       const size = limitOf(limit, 50, 200);
-      const { rows, total, capped } = await collect(folder, query, offset, size);
-      return mark({ mailbox: folder.path, total, offset, count: rows.length, messages: rows.map((m) => summary(m, folder.path)), ...(capped ? { capped: true } : {}) });
+      const { rows, total, capped, incomplete, scanned } = await collect(folder, query, offset, size);
+      return mark({ mailbox: folder.path, total, offset, count: rows.length, messages: rows.map((m) => summary(m, folder.path)), ...(capped ? { capped: true } : {}), ...(incomplete ? { incomplete, scanned } : {}) });
     },
 
     async get(id, { maxChars = 20000 } = {}) {
@@ -488,8 +542,21 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
       if (!adding.length && !removing.length) throw new TypeError("label needs add or remove.");
       return patchFlags("label", selection, { add: adding, remove: removing }, opts, { labels: true });
     },
-    resume: async (op) => execute(ops.load(op)),
+    resume: async (op, opts) => execute(ops.load(op), opts),
     undo,
+
+    // Deletes a folder only while it holds no messages and no subfolders.
+    async deleteMailbox(target) {
+      const folder = await graph.folder(mailboxPath(target, "path"));
+      if (folder.specialUse) throw mailError("MAIL_MAILBOX_PROTECTED", `${folder.path} is the account's ${folder.specialUse} folder.`);
+      const { rows } = await graph.folders();
+      const children = rows.filter((row) => row.path.toLowerCase().startsWith(`${folder.path.toLowerCase()}/`));
+      if (folder.messages > 0 || children.length)
+        throw mailError("MAIL_MAILBOX_NOT_EMPTY", `${folder.path} still holds ${folder.messages} messages${children.length ? ` and ${children.length} subfolders` : ""}; move them first.`);
+      await graph.request("DELETE", `/me/mailFolders/${encodeURIComponent(folder.id)}`);
+      graph.forgetFolders();
+      return mark({ action: "deleteMailbox", path: folder.path, deleted: true });
+    },
 
     async createMailbox(target) {
       const wanted = mailboxPath(target, "path").split("/").map((part) => part.trim()).filter(Boolean);

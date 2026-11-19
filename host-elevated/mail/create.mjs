@@ -4,13 +4,14 @@ import { createMailCapability } from "./runtime.mjs";
 
 // host.elevated.load("mail", { account }) binds one instance to one account.
 // Outlook accounts use Microsoft Graph; Gmail and password accounts use IMAP.
-export default async ({ secrets, cacheDir }, opts = {}) => {
+export default async ({ secrets, cacheDir, background }, opts = {}) => {
   const selected = selectConnection({ account: opts?.account, secrets, cacheDir });
-  if (selected.connection?.api === "graph") return createGraphMailCapability({ ...selected, cacheDir });
+  if (selected.connection?.api === "graph") return createGraphMailCapability({ ...selected, cacheDir, background });
   return createMailCapability({
     secrets,
     ...selected,
     cacheDir,
+    background,
     makeClient: async (options) => {
       const { ImapFlow } = await import("imapflow");
       return new ImapFlow({ ...options, logger: false });

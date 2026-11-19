@@ -6,7 +6,7 @@ import { searchQuery } from "./normalize.mjs";
 
 const ROOT = "https://graph.microsoft.com/v1.0";
 
-function fakeGraph({ failFirstWith401 = false, throttleOnce = false } = {}) {
+function fakeGraph({ failFirstWith401 = false, throttleOnce = false, dropRepliesOnce = false } = {}) {
   const folders = [
     { id: "inb", displayName: "Inbox", parent: null, wellKnown: "inbox" },
     { id: "news", displayName: "News", parent: "inb" },
@@ -25,7 +25,7 @@ function fakeGraph({ failFirstWith401 = false, throttleOnce = false } = {}) {
   add("m3", { flag: { flagStatus: "flagged" }, hasAttachments: true,
     body: { contentType: "text", content: "hello body" },
     internetMessageHeaders: [{ name: "List-Unsubscribe", value: "<https://u.test>" }, { name: "List-Id", value: "<l.test>" }] });
-  const state = { calls: [], tokens: 0, unauthorized: failFirstWith401, throttle: throttleOnce, nextId: 1, sent: [] };
+  const state = { calls: [], tokens: 0, unauthorized: failFirstWith401, throttle: throttleOnce, dropReplies: dropRepliesOnce, nextId: 1, sent: [] };
 
   function json(status, body, headers = {}) {
     return { status, headers, json: async () => body };
@@ -58,6 +58,11 @@ function fakeGraph({ failFirstWith401 = false, throttleOnce = false } = {}) {
     if (method === "GET" && (match = p.match(/^\/me\/mailFolders\/([^/]+)$/))) {
       const f = folders.find((x) => x.wellKnown === match[1]);
       return f ? json(200, { id: f.id }) : json(404, { error: { code: "ErrorItemNotFound" } });
+    }
+    if (method === "DELETE" && (match = p.match(/^\/me\/mailFolders\/([^/]+)$/))) {
+      const i = folders.findIndex((f) => f.id === match[1]);
+      folders.splice(i, 1);
+      return json(204, null);
     }
     if (method === "POST" && (p === "/me/mailFolders" || (match = p.match(/^\/me\/mailFolders\/([^/]+)\/childFolders$/)))) {
       const folder = { id: `f${state.nextId++}`, displayName: body.displayName, parent: match?.[1] || null };
@@ -142,6 +147,7 @@ function server(options) {
       fake.state.calls.pop();
       responses.push({ id: r.id, status: reply.status, body: await reply.json() });
     }
+    if (fake.state.dropReplies && body.requests.some((r) => r.method === "PATCH")) { fake.state.dropReplies = false; return { status: 200, json: async () => ({ responses: [] }) }; }
     return { status: 200, json: async () => ({ responses }) };
   };
   return fake;
@@ -163,17 +169,24 @@ function setup(options, { canSend } = {}) {
   return { mail, fake, invalidated: () => invalidated };
 }
 
-test("graphQuery: flags and dates go to $filter, text goes to KQL $search", () => {
+test("graphQuery: flags and dates go to $filter, words to KQL $search, addresses are matched locally", () => {
   const plain = graphQuery(searchQuery({ seen: false, flagged: true, since: "2026-06-01", before: "2026-07-01" }));
   assert.equal(plain.search, null);
   assert.equal(plain.filter, "receivedDateTime ge 2026-06-01T00:00:00.000Z and receivedDateTime lt 2026-07-01T00:00:00.000Z and isRead eq false and flag/flagStatus eq 'flagged'");
   const all = graphQuery(searchQuery({}));
   assert.equal(all.filter, "receivedDateTime ge 1970-01-01T00:00:00.000Z");
   const text = graphQuery(searchQuery({ from: "news@shop.test", subject: "Weekly deals", text: 'big "sale"', seen: true }));
-  assert.equal(text.search, '"from:news@shop.test subject:Weekly subject:deals big sale"');
+  assert.equal(text.search, '"subject:Weekly subject:deals big sale"');
   assert.equal(text.filter, null);
-  assert.equal(text.predicate({ isRead: true, receivedDateTime: "2026-01-01T00:00:00Z" }), true);
-  assert.equal(text.predicate({ isRead: false, receivedDateTime: "2026-01-01T00:00:00Z" }), false);
+  const from = (address) => ({ emailAddress: { address } });
+  assert.equal(text.predicate({ isRead: true, receivedDateTime: "2026-01-01T00:00:00Z", from: from("News@Shop.test") }), true);
+  assert.equal(text.predicate({ isRead: false, receivedDateTime: "2026-01-01T00:00:00Z", from: from("news@shop.test") }), false);
+  assert.equal(text.predicate({ isRead: true, receivedDateTime: "2026-01-01T00:00:00Z", from: from("other@x.test") }), false);
+  const domain = graphQuery(searchQuery({ from: "linkedin.com", seen: false }));
+  assert.equal(domain.search, null);
+  assert.equal(domain.exact, false);
+  assert.match(domain.filter, /isRead eq false/);
+  assert.equal(plain.exact, true);
   assert.throws(() => graphQuery(searchQuery({ gmraw: "x" })), { code: "MAIL_QUERY_UNSUPPORTED" });
   assert.throws(() => graphQuery(searchQuery({ or: [{ seen: true }, { flagged: true }] })), { code: "MAIL_QUERY_UNSUPPORTED" });
 });
@@ -205,7 +218,7 @@ test("search pages newest first with a count; a 401 refreshes the token once", a
   const rest = await mail.search({}, { limit: 2, offset: 2 });
   assert.deepEqual(rest.messages.map((m) => m.id), ["m1"]);
   const text = await mail.search({ from: "shop", seen: false });
-  assert.equal(text.total, null);
+  assert.equal(text.total, 2, "an address scan that reaches the end knows its total");
   assert.deepEqual(text.messages.map((m) => m.id), ["m3", "m1"]);
 });
 
@@ -366,10 +379,13 @@ test("text searches report the Graph result cap", async () => {
   for (let i = 0; i < 1100; i += 1) fake.messages.set(`b${i}`, { ...fake.messages.get("m1"), id: `b${i}` });
   const connection = { account: "formal", provider: "outlook", api: "graph", user: "x@outlook.com", credentials: async () => ({ accessToken: "t" }) };
   const mail = createGraphMailCapability({ connection, fetchImpl: fake.fetchImpl, sleep: async () => {} });
-  const found = await mail.search({ from: "shop" }, { view: "ids", limit: 5000 });
+  const found = await mail.search({ subject: "s" }, { view: "ids", limit: 5000 });
   assert.equal(found.capped, true);
-  const done = await mail.star({ query: { from: "shop" } });
+  const done = await mail.star({ query: { subject: "s" } });
   assert.equal(done.capped, true);
+  const scan = await mail.star({ query: { from: "shop" } });
+  assert.equal(scan.capped, undefined);
+  assert.equal(scan.count, 1103);
 });
 
 test("thread selections act on one conversation in the folder", async () => {
@@ -393,4 +409,53 @@ test("updateDraft patches only the given fields and sendDraft sends it", async (
   assert.equal(sent.sent, true);
   assert.equal(fake.state.sent[0].draft.subject, "Now");
   await assert.rejects(mail.sendDraft("gone"), { code: "MAIL_MESSAGE_NOT_FOUND" });
+});
+
+test("a batch reply that loses its PATCH results is retried, so applied changes still count for undo", async () => {
+  const { mail, fake } = setup({ dropRepliesOnce: true });
+  const done = await mail.label({ query: {} }, { add: ["Kept"] });
+  assert.equal(done.failedCount, undefined);
+  assert.equal(done.count, 3);
+  assert.deepEqual(done.changed, { "+Kept": 3 });
+  await mail.undo(done.op);
+  assert.ok([...fake.messages.values()].every((m) => !m.categories.includes("Kept")));
+  const patch = fake.state.calls.find((c) => c.url.endsWith("/$batch") && c.body.requests.some((r) => r.method === "PATCH"));
+  assert.equal(patch.body.requests[0].headers.prefer, "return=minimal");
+});
+
+test("seconds runs past the default budget with the Host apply deadline paused", async () => {
+  const fake = server();
+  for (let i = 0; i < 300; i += 1) fake.messages.set(`b${i}`, { ...fake.messages.get("m1"), id: `b${i}` });
+  let clock = 0;
+  let paused = 0;
+  const background = { deadline: { runPaused: async (work) => { paused += 1; return work(); } } };
+  const connection = { account: "formal", provider: "outlook", api: "graph", user: "x@outlook.com", credentials: async () => ({ accessToken: "t" }) };
+  const mail = createGraphMailCapability({ connection, fetchImpl: fake.fetchImpl, sleep: async () => {}, budgetMs: 5, now: () => (clock += 1), background });
+  const short = await mail.markRead({ query: {} });
+  assert.equal(short.complete, false);
+  assert.equal(paused, 0);
+  const long = await mail.resume(short.op, { seconds: 120 });
+  assert.equal(long.complete, true);
+  assert.equal(paused, 1);
+  await assert.rejects(mail.markRead({ query: {} }, { seconds: 999 }), RangeError);
+});
+
+test("deleteMailbox deletes only empty, non-special folders", async () => {
+  const { mail, fake } = setup();
+  fake.messages.get("m1").parentFolderId = "news";
+  await assert.rejects(mail.deleteMailbox("Archive"), { code: "MAIL_MAILBOX_PROTECTED" });
+  await assert.rejects(mail.deleteMailbox("Inbox/News"), { code: "MAIL_MAILBOX_NOT_EMPTY" });
+  await mail.createMailbox("Empty");
+  assert.deepEqual(await mail.deleteMailbox("Empty"), { action: "deleteMailbox", path: "Empty", deleted: true });
+  assert.ok(!fake.folders.some((f) => f.displayName === "Empty"));
+});
+
+test("search view senders groups a folder by sender", async () => {
+  const { mail } = setup();
+  const r = await mail.search({}, { view: "senders" });
+  assert.equal(r.total, 3);
+  assert.equal(r.senderCount, 3);
+  assert.deepEqual(r.senders[0], { address: "m1@shop.test", name: "N", count: 1, unread: 1, newest: "2026-11-01T10:00:00Z" });
+  const filtered = await mail.search({ from: "m2@" }, { view: "senders" });
+  assert.deepEqual(filtered.senders.map((s) => s.address), ["m2@shop.test"]);
 });

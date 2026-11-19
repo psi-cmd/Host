@@ -161,3 +161,22 @@ export function flagList(value, name, { labels = false } = {}) {
     throw new TypeError(`${name} must be an array of ${labels ? "Gmail label" : "IMAP flag"} names.`);
   return [...new Set(value.map((flag) => flag.trim()))];
 }
+
+/**
+ * Senders of a set of messages, most frequent first:
+ * rows of {address, name, seen, date} -> [{address, name, count, unread, newest}].
+ */
+export function groupSenders(rows, limit) {
+  const by = new Map();
+  for (const row of rows) {
+    const key = String(row.address || "").toLowerCase() || "(none)";
+    const entry = by.get(key) ?? { address: key, name: row.name || null, count: 0, unread: 0, newest: null };
+    entry.count += 1;
+    if (!row.seen) entry.unread += 1;
+    if (row.date && (!entry.newest || row.date > entry.newest)) entry.newest = row.date;
+    if (!entry.name && row.name) entry.name = row.name;
+    by.set(key, entry);
+  }
+  const all = [...by.values()].sort((a, b) => b.count - a.count || a.address.localeCompare(b.address));
+  return { senderCount: all.length, senders: all.slice(0, limit) };
+}

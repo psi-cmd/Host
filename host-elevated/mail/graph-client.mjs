@@ -5,6 +5,9 @@ import { HostError } from "../../host/errors.mjs";
 
 export const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
 const BATCH_SIZE = 20;
+// Outlook allows four concurrent requests per mailbox; three batches at once
+// leave room for the snapshot or another call.
+const BATCH_PARALLEL = 1;
 const MAX_ATTEMPTS = 4;
 
 export const WELL_KNOWN = Object.freeze({
@@ -76,10 +79,24 @@ export function createGraphClient({ connection, fetchImpl = fetch, sleep = (ms) 
     return data;
   }
 
-  /** Runs requests through $batch; returns [{status, body}] in input order. */
+  /**
+   * Runs requests through $batch, up to BATCH_PARALLEL batches at a time;
+   * returns [{status, body}] in input order.
+   */
   async function batch(requests) {
     const results = new Array(requests.length);
-    for (let start = 0; start < requests.length; start += BATCH_SIZE) {
+    const starts = [];
+    for (let start = 0; start < requests.length; start += BATCH_SIZE) starts.push(start);
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < starts.length) await runBatch(requests, starts[cursor++], results);
+    };
+    await Promise.all(Array.from({ length: Math.min(BATCH_PARALLEL, starts.length) }, worker));
+    return results;
+  }
+
+  async function runBatch(requests, start, results) {
+    {
       let pending = requests.slice(start, start + BATCH_SIZE).map((item, i) => ({ ...item, index: start + i }));
       for (let attempt = 0; pending.length; attempt += 1) {
         const data = await request("POST", "/$batch", {
@@ -88,7 +105,12 @@ export function createGraphClient({ connection, fetchImpl = fetch, sleep = (ms) 
               id: String(item.index),
               method: item.method,
               url: item.url,
-              ...(item.body === undefined ? {} : { body: item.body, headers: { "content-type": "application/json" } }),
+              ...(item.body === undefined ? {} : { body: item.body }),
+              headers: {
+                ...(item.body === undefined ? {} : { "content-type": "application/json" }),
+                // A PATCH reply would otherwise carry the whole message, body included.
+                ...(item.method === "PATCH" ? { prefer: "return=minimal" } : {}),
+              },
             })),
           },
         });
@@ -104,14 +126,18 @@ export function createGraphClient({ connection, fetchImpl = fetch, sleep = (ms) 
             results[item.index] = { status: reply.status, body: reply.body ?? null };
           }
         }
+        // A request the batch reply does not mention may or may not have run
+        // (observed: a whole batch of PATCHes applied, reply lost). Repeat
+        // only what is safe to repeat; report the rest as unknown, not failed.
         for (const item of pending) {
-          if (!results[item.index] && !retry.includes(item)) results[item.index] = { status: 500, body: null };
+          if (results[item.index] || retry.includes(item)) continue;
+          if (item.method !== "POST" && attempt < MAX_ATTEMPTS) retry.push(item);
+          else results[item.index] = { status: 0, body: { error: { code: "MAIL_BATCH_NO_REPLY" } } };
         }
         pending = retry;
         if (pending.length) await sleep(wait);
       }
     }
-    return results;
   }
 
   let folderCache = null;

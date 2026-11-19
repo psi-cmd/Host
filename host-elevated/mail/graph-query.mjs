@@ -1,13 +1,27 @@
 // Translates the capability's search query (already validated by
-// normalize.searchQuery) into Microsoft Graph message queries. Text fields go
-// to KQL $search; flags and dates go to OData $filter. Graph cannot combine
-// $search with $filter, so with text fields the flag/date conditions are
-// applied to the returned messages instead (`predicate`).
+// normalize.searchQuery) into Microsoft Graph message queries. Subject, body
+// and full-text words go to KQL $search; flags and dates go to OData $filter.
+// Graph cannot combine $search with $filter, so with words the flag/date
+// conditions are applied to the returned messages instead (`predicate`).
+// Address keys (from/to/cc/bcc) are always matched here, as substrings of the
+// address or display name: KQL matches address fragments such as a domain
+// only for part of the mailbox (measured: from:linkedin.com found 275 of 374).
 import { HostError } from "../../host/errors.mjs";
 
-const TEXT_FIELDS = { from: "from", to: "to", cc: "cc", bcc: "bcc", subject: "subject", body: "body" };
+const TEXT_FIELDS = { subject: "subject", body: "body" };
+const ADDRESS_FIELDS = { from: (m) => [m.from], to: (m) => m.toRecipients, cc: (m) => m.ccRecipients, bcc: (m) => m.bccRecipients };
+const BASE_FIELDS = "receivedDateTime,sentDateTime,isRead,isDraft,flag,conversationId";
+const ADDRESS_SELECT = { from: "from", to: "toRecipients", cc: "ccRecipients", bcc: "bccRecipients" };
+/**
+ * Message fields the predicate of `query` reads; scans must $select them.
+ * Recipient lists are selected only when matched: they make pages slow
+ * (measured: 1000 messages with every list took 7 s).
+ */
+export function predicateFields(query = {}) {
+  return [BASE_FIELDS, ...Object.keys(ADDRESS_SELECT).filter((key) => query[key]).map((key) => ADDRESS_SELECT[key])].join(",");
+}
 const SUPPORTED = new Set([
-  ...Object.keys(TEXT_FIELDS), "text", "all", "seen", "flagged", "draft",
+  ...Object.keys(TEXT_FIELDS), ...Object.keys(ADDRESS_FIELDS), "text", "all", "seen", "flagged", "draft",
   "since", "before", "on", "sentSince", "sentBefore", "sentOn", "threadId",
 ]);
 const DAY_MS = 86_400_000;
@@ -55,7 +69,14 @@ export function graphQuery(query) {
     const time = Date.parse(value);
     return (!from || time >= from.getTime()) && (!to || time < to.getTime());
   };
+  const addressKeys = Object.keys(ADDRESS_FIELDS).filter((key) => query[key]);
+  const matchesAddress = (message, key) => {
+    const needle = query[key].toLowerCase();
+    return (ADDRESS_FIELDS[key](message) || []).some((r) =>
+      String(r?.emailAddress?.address || "").toLowerCase().includes(needle) || String(r?.emailAddress?.name || "").toLowerCase().includes(needle));
+  };
   const predicate = (message) =>
+    addressKeys.every((key) => matchesAddress(message, key)) &&
     inRange(message.receivedDateTime, ranges.received) &&
     (!ranges.sent[0] && !ranges.sent[1] || inRange(message.sentDateTime, ranges.sent)) &&
     (query.seen === undefined || Boolean(message.isRead) === query.seen) &&
@@ -63,7 +84,8 @@ export function graphQuery(query) {
     (query.draft === undefined || Boolean(message.isDraft) === query.draft) &&
     (!query.threadId || message.conversationId === query.threadId);
 
+  // exact: the server applies every condition, so its counts are the answer.
   return kql.length
-    ? { search: `"${kql.join(" ")}"`, filter: null, predicate }
-    : { search: null, filter: clauses.join(" and "), predicate };
+    ? { search: `"${kql.join(" ")}"`, filter: null, predicate, exact: false }
+    : { search: null, filter: clauses.join(" and "), predicate, exact: !addressKeys.length };
 }
