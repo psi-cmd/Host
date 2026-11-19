@@ -40,7 +40,10 @@ async function sweep(account, secrets) {
 async function main(names) {
   const { secrets } = readLocalSecrets();
   const rulesDir = path.join(cacheDir, "rules");
-  const accounts = names.length ? names : (fs.existsSync(rulesDir) ? fs.readdirSync(rulesDir) : []).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5));
+  // Accounts reached through a web page ("page-<profile>") need that page
+  // connected, which a scheduled run does not have.
+  const accounts = names.length ? names : (fs.existsSync(rulesDir) ? fs.readdirSync(rulesDir) : [])
+    .filter((f) => f.endsWith(".json") && !f.startsWith("page-")).map((f) => f.slice(0, -5));
   let failed = 0;
   for (const account of accounts) {
     try {

@@ -1,6 +1,6 @@
 {
   "name": "mail",
-  "summary": "Mailbox organizer and sender: Gmail/IMAP+SMTP, Outlook via Microsoft Graph, with browser OAuth sign-in: search and read mail, move, archive, trash, flag or label it, keep server-side sorting rules, and send, reply, forward or draft.",
-  "usageLine": "load(\"mail\",{account}) then search(q,{view:\"senders\"|\"ids\"}); archive/move/trash/markRead/label({query}|uids|{thread},…,{seconds?}) return op: resume/undo(op); setRules/syncRules/applyRules/expire; send/reply/forward, {draft:true}.",
+  "summary": "Mailbox organizer and sender: Gmail/IMAP+SMTP, Outlook via Microsoft Graph with browser OAuth sign-in, or a signed-in Outlook web page: search and read mail, move, archive, trash, flag or label it, keep server-side sorting rules, and send, reply, forward or draft.",
+  "usageLine": "load(\"mail\",{account}|{on:page}) then search(q,{view:\"senders\"|\"ids\"}); archive/move/trash/markRead/label({query}|uids|{thread},…,{seconds?}) return op: resume/undo(op); setRules/syncRules/applyRules/expire; send/reply/forward.",
   "requires": []
 }
