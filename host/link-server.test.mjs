@@ -950,3 +950,27 @@ test("POSIX HostLink bootstrap kills the whole stream process group on cancellat
   assert.ok(Number.isInteger(normalPid) && normalPid > 0, childStderr);
   await waitFor(() => !processExists(normalPid), { timeoutMs: 3000 });
 });
+
+test("interactive bootstraps and HTTP execution can be read cross-origin from a page console", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  t.after(() => server.close());
+  const request = (method, requestPath, headers = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port: server.port, method, path: requestPath, headers: { origin: "https://outlook.office.com", ...headers } }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res));
+    });
+    req.once("error", reject);
+    req.end();
+  });
+  const js = await request("GET", "/host-link/exec.js?profile=page-js");
+  assert.equal(js.statusCode, 200);
+  assert.equal(js.headers["access-control-allow-origin"], "*");
+  const preflight = await request("OPTIONS", "/host-link/exec-http", { "access-control-request-method": "POST", "access-control-request-headers": "content-type" });
+  assert.equal(preflight.statusCode, 204);
+  assert.equal(preflight.headers["access-control-allow-origin"], "*");
+  assert.equal(preflight.headers["access-control-allow-methods"], "POST");
+  assert.match(preflight.headers["access-control-allow-headers"], /content-type/);
+  // Shell bootstraps are downloaded, not read by pages: no CORS for them.
+  const shell = await request("GET", "/host-link/connect.sh");
+  assert.equal(shell.headers["access-control-allow-origin"], undefined);
+});

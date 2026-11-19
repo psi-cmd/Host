@@ -27,6 +27,7 @@ export const HOST_LINK_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec.js
 export const HOST_LINK_PYTHON_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec.py`;
 export const HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec.wl`;
 export const HOST_LINK_HTTP_EXEC_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec-http`;
+const INTERACTIVE_BOOTSTRAP_PATHS = new Set([HOST_LINK_EXEC_BOOTSTRAP_PATH, HOST_LINK_PYTHON_EXEC_BOOTSTRAP_PATH, HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH]);
 export const HOST_LINK_INTERNAL_OPEN_PATH = "/__host-link/open";
 export const HOST_LINK_NATIVE_TARGETS = Object.freeze(["darwin-arm64", "darwin-x86_64", "windows-x86_64"]);
 export const HOST_LINK_NATIVE_PROTOCOL_VERSION = 3;
@@ -164,6 +165,8 @@ export async function startHostLinkServer({
   host = "127.0.0.1",
   port = Number(process.env.HOST_LINK_HTTP_PORT ?? 0),
   nativeDir = process.env.HOST_LINK_NATIVE_DIR || new URL("./native-bin/", import.meta.url),
+  heartbeatIntervalMs = 30_000,
+  heartbeatMisses = 3,
 } = {}) {
   const endpoints = new Map();
   const httpSessions = new Map();
@@ -186,6 +189,30 @@ export async function startHostLinkServer({
   // Feed a connected socket into its message decoder and retire the endpoint on
   // decode failure or socket end/close/error.
   const wireSocketEndpoint = (endpoint, socket, decoder, rest) => {
+    // Use WebSocket control frames rather than application messages so every
+    // client type can answer while the HostLink protocol remains unchanged.
+    // Three unanswered probes mean a silent network failure, not an idle shell.
+    const unanswered = new Set();
+    const onPong = (payload) => {
+      if (unanswered.has(payload.toString("hex"))) unanswered.clear();
+    };
+    const heartbeat = setInterval(() => {
+      if (socket.destroyed) return;
+      if (unanswered.size >= heartbeatMisses) {
+        removeEndpoint(endpoint);
+        return;
+      }
+      const token = crypto.randomBytes(8);
+      unanswered.add(token.toString("hex"));
+      try { socket.ping(token); }
+      catch { removeEndpoint(endpoint); }
+    }, heartbeatIntervalMs);
+    heartbeat.unref();
+    socket.on("pong", onPong);
+    socket.once("close", () => {
+      clearInterval(heartbeat);
+      socket.off("pong", onPong);
+    });
     socket.on("data", (chunk) => {
       try { decoder.push(chunk); }
       catch { removeEndpoint(endpoint); }
@@ -599,6 +626,21 @@ export async function startHostLinkServer({
     } catch {
       sendText(res, "Bad Request\n", { status: 400 });
       return;
+    }
+    // The interactive bootstraps and the HTTP execution transport are loaded
+    // from a page's own console (fetch(...).then(eval)), so a browser must be
+    // allowed to read them cross-origin. They carry no secret: the WebSocket
+    // endpoint they point to accepts any origin anyway.
+    if (pathname === HOST_LINK_HTTP_EXEC_PATH || INTERACTIVE_BOOTSTRAP_PATHS.has(pathname)) {
+      res.setHeader("access-control-allow-origin", "*");
+      if (req.method === "OPTIONS") {
+        res.setHeader("access-control-allow-methods", pathname === HOST_LINK_HTTP_EXEC_PATH ? "POST" : "GET");
+        res.setHeader("access-control-allow-headers", "content-type");
+        res.setHeader("access-control-max-age", "600");
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
     }
     if (pathname === HOST_LINK_HTTP_EXEC_PATH) {
       if (req.method !== "POST") {
