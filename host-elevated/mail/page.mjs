@@ -122,7 +122,7 @@ export async function probeOutlookPage(host, on) {
   return { host: pageHost };
 }
 
-const DISCONNECTED = /disconnected|not connected|no longer exposes|unknown profile|profile .* not found/i;
+const DISCONNECTED = /disconnected|not connected|no longer exposes|unknown profile|profile .* not found|is not an environment/i;
 const RECONNECT_ATTEMPTS = 5;
 const RECONNECT_WAIT_MS = 2_000;
 
