@@ -93,3 +93,23 @@ test("pages that are not Outlook, or hold no token, fail with clear codes", asyn
   const gone = { run: async () => { throw new Error("profile mail-js is not connected"); } };
   await assert.rejects(pageConnection({ host: gone, on: "mail-js" }), { code: "MAIL_PAGE_UNAVAILABLE" });
 });
+
+test("a HostLink transport that drops and reconnects is waited for, then the request runs", async () => {
+  const page = fakePage({ routes: REST_ROUTES });
+  let drops = 0;
+  const flaky = {
+    async run(target, source) {
+      if (source.includes("PAGE_RUNNER") || source.includes("localStorage")) {
+        if (drops++ < 2) throw new Error("HostLink profile mail-js disconnected");
+      }
+      return page.host.run(target, source);
+    },
+  };
+  const waits = [];
+  const { connection, fetchImpl } = await pageConnection({ host: flaky, on: "mail-js", sleep: async (ms) => { waits.push(ms); } });
+  assert.equal(connection.user, "student@school.edu");
+  assert.deepEqual(waits, [2000, 4000]);
+  const gone = { run: async (target, source) => (source.includes("localStorage") ? Promise.reject(new Error("HostLink profile mail-js disconnected")) : page.host.run(target, source)) };
+  await assert.rejects(pageConnection({ host: gone, on: "mail-js", sleep: async () => {} }), { code: "MAIL_PAGE_UNAVAILABLE" });
+  assert.ok(fetchImpl);
+});

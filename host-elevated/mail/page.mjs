@@ -122,16 +122,31 @@ export async function probeOutlookPage(host, on) {
   return { host: pageHost };
 }
 
+const DISCONNECTED = /disconnected|not connected|no longer exposes|unknown profile|profile .* not found/i;
+const RECONNECT_ATTEMPTS = 5;
+const RECONNECT_WAIT_MS = 2_000;
+
 /** A fetch for graph-client.mjs that runs every request inside the page. */
-export function pageFetch({ host, on, timeoutMs = PAGE_TIMEOUT_MS }) {
+export function pageFetch({ host, on, timeoutMs = PAGE_TIMEOUT_MS, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   async function inPage(requests) {
     let result;
-    try {
-      result = await host.run({ on, timeoutMs }, `(${PAGE_RUNNER})(${JSON.stringify(requests)}, ${PAGE_PARALLEL})`);
-    } catch (cause) {
-      throw new HostError("MAIL_PAGE_UNAVAILABLE", `The Outlook page (profile ${on}) is gone: ${cause?.message || cause}. Reconnect it and load mail again.`, { cause });
+    // The HostLink transport drops and reconnects now and then while the page
+    // lives on; wait for it. A repeated batch is safe: flag writes are
+    // idempotent and an already-moved message's old id answers 404 (missing).
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        result = await host.run({ on, timeoutMs }, `(${PAGE_RUNNER})(${JSON.stringify(requests)}, ${PAGE_PARALLEL})`);
+        if (result?.status !== 0 && DISCONNECTED.test(`${result?.stderr || ""} ${result?.error?.message || ""}`)) throw new Error(result?.error?.message || result?.stderr);
+        break;
+      } catch (cause) {
+        if (DISCONNECTED.test(String(cause?.message || cause)) && attempt < RECONNECT_ATTEMPTS) { await sleep(RECONNECT_WAIT_MS * attempt); continue; }
+        throw new HostError("MAIL_PAGE_UNAVAILABLE", `The Outlook page (profile ${on}) is gone: ${cause?.message || cause}. Reconnect it and load mail again.`, { cause });
+      }
     }
-    if (result?.status !== 0) throw new HostError("MAIL_PAGE_UNAVAILABLE", `The Outlook page (profile ${on}) failed to run the request: ${result?.stderr || "no result"}`);
+    if (result?.status !== 0) {
+      const reason = result?.stderr || result?.error?.message || (result?.error ? JSON.stringify(result.error) : `status ${result?.status}`);
+      throw new HostError("MAIL_PAGE_UNAVAILABLE", `The Outlook page (profile ${on}) failed to run the request: ${reason}`, { details: { status: result?.status ?? null } });
+    }
     if (result.value?.error === "token")
       throw new HostError("MAIL_PAGE_TOKEN_MISSING", "The Outlook page holds no current mail token; use the page (or reload it and reconnect) so it renews its sign-in.");
     return result.value.results;
@@ -182,9 +197,9 @@ export function pageFetch({ host, on, timeoutMs = PAGE_TIMEOUT_MS }) {
 }
 
 /** A connection for graph.mjs backed by the page (see pageFetch). */
-export async function pageConnection({ host, on }) {
+export async function pageConnection({ host, on, sleep }) {
   await probeOutlookPage(host, on);
-  const fetchImpl = pageFetch({ host, on });
+  const fetchImpl = pageFetch({ host, on, ...(sleep ? { sleep } : {}) });
   const me = await (await fetchImpl(`${GRAPH_ROOT}/me`, { method: "GET" })).json();
   const user = me?.emailAddress || me?.mailboxAddress || null;
   return {
