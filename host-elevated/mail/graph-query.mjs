@@ -18,11 +18,16 @@ const ADDRESS_SELECT = { from: "from", to: "toRecipients", cc: "ccRecipients", b
  * (measured: 1000 messages with every list took 7 s).
  */
 export function predicateFields(query = {}) {
-  return [BASE_FIELDS, ...Object.keys(ADDRESS_SELECT).filter((key) => query[key]).map((key) => ADDRESS_SELECT[key])].join(",");
+  const branches = [query, ...(query.or || [])];
+  const used = (key) => branches.some((branch) => branch[key]);
+  return [BASE_FIELDS, ...(query.or?.some((b) => b.subject) ? ["subject"] : []),
+    ...Object.keys(ADDRESS_SELECT).filter(used).map((key) => ADDRESS_SELECT[key])].join(",");
 }
+// query.or branches may use these keys; they are matched here, not by Graph.
+const OR_KEYS = new Set([...Object.keys(ADDRESS_FIELDS), "subject"]);
 const SUPPORTED = new Set([
   ...Object.keys(TEXT_FIELDS), ...Object.keys(ADDRESS_FIELDS), "text", "all", "seen", "flagged", "draft",
-  "since", "before", "on", "sentSince", "sentBefore", "sentOn", "threadId",
+  "since", "before", "on", "sentSince", "sentBefore", "sentOn", "threadId", "or",
 ]);
 const DAY_MS = 86_400_000;
 
@@ -41,6 +46,11 @@ export function graphQuery(query) {
   if (unsupported.length)
     throw new HostError("MAIL_QUERY_UNSUPPORTED", `Outlook (Microsoft Graph) accounts do not support query.${unsupported.join(", query.")}.`, {
       details: { unsupported },
+    });
+  const orKeys = (query.or || []).flatMap((branch) => Object.keys(branch)).filter((key) => !OR_KEYS.has(key));
+  if (orKeys.length)
+    throw new HostError("MAIL_QUERY_UNSUPPORTED", `Outlook (Microsoft Graph) accounts support only from, to, cc, bcc and subject inside query.or, not ${[...new Set(orKeys)].join(", ")}.`, {
+      details: { unsupported: [...new Set(orKeys)] },
     });
   const kql = [];
   for (const [key, field] of Object.entries(TEXT_FIELDS)) if (query[key]) kql.push(...terms(field, query[key]));
@@ -70,13 +80,17 @@ export function graphQuery(query) {
     return (!from || time >= from.getTime()) && (!to || time < to.getTime());
   };
   const addressKeys = Object.keys(ADDRESS_FIELDS).filter((key) => query[key]);
-  const matchesAddress = (message, key) => {
-    const needle = query[key].toLowerCase();
+  const matchesAddress = (message, key, source = query) => {
+    const needle = source[key].toLowerCase();
     return (ADDRESS_FIELDS[key](message) || []).some((r) =>
       String(r?.emailAddress?.address || "").toLowerCase().includes(needle) || String(r?.emailAddress?.name || "").toLowerCase().includes(needle));
   };
+  const matchesBranch = (message, branch) => Object.keys(branch).every((key) => key === "subject"
+    ? String(message.subject || "").toLowerCase().includes(branch.subject.toLowerCase())
+    : matchesAddress(message, key, branch));
   const predicate = (message) =>
     addressKeys.every((key) => matchesAddress(message, key)) &&
+    (!query.or || query.or.some((branch) => matchesBranch(message, branch))) &&
     inRange(message.receivedDateTime, ranges.received) &&
     (!ranges.sent[0] && !ranges.sent[1] || inRange(message.sentDateTime, ranges.sent)) &&
     (query.seen === undefined || Boolean(message.isRead) === query.seen) &&
@@ -87,5 +101,5 @@ export function graphQuery(query) {
   // exact: the server applies every condition, so its counts are the answer.
   return kql.length
     ? { search: `"${kql.join(" ")}"`, filter: null, predicate, exact: false }
-    : { search: null, filter: clauses.join(" and "), predicate, exact: !addressKeys.length };
+    : { search: null, filter: clauses.join(" and "), predicate, exact: !addressKeys.length && !query.or };
 }

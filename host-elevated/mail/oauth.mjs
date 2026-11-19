@@ -13,7 +13,10 @@ export const PROVIDERS = Object.freeze({
     authUrl: "https://accounts.google.com/o/oauth2/v2/auth",
     tokenUrl: "https://oauth2.googleapis.com/token",
     api: "imap",
-    scope: "https://mail.google.com/ openid email",
+    // gmail.settings.basic lets the rules sync manage Gmail filters.
+    scope: "https://mail.google.com/ https://www.googleapis.com/auth/gmail.settings.basic openid email",
+    legacyScope: "https://mail.google.com/ openid email",
+    rulesScope: "gmail.settings.basic",
     redirectHost: "127.0.0.1",
     imap: Object.freeze({ host: "imap.gmail.com", port: 993, secure: true }),
     // https://mail.google.com/ also covers SMTP.
@@ -26,10 +29,12 @@ export const PROVIDERS = Object.freeze({
     authUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
     tokenUrl: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
     api: "graph",
-    scope: "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send offline_access openid email",
+    // MailboxSettings.ReadWrite lets the rules sync manage inbox rules.
+    scope: "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/MailboxSettings.ReadWrite offline_access openid email",
     // Accounts signed in before sending existed hold only Mail.ReadWrite.
     legacyScope: "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email",
     sendScope: "Mail.Send",
+    rulesScope: "MailboxSettings.ReadWrite",
     refreshScope: true,
     redirectHost: "localhost",
     clientIdKey: "MAIL_MICROSOFT_CLIENT_ID",
@@ -42,10 +47,12 @@ export const PROVIDERS = Object.freeze({
     api: "graph",
     authUrl: "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
     tokenUrl: "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
-    scope: "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send offline_access openid email",
+    // MailboxSettings.ReadWrite lets the rules sync manage inbox rules.
+    scope: "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/MailboxSettings.ReadWrite offline_access openid email",
     // Accounts signed in before sending existed hold only Mail.ReadWrite.
     legacyScope: "https://graph.microsoft.com/Mail.ReadWrite offline_access openid email",
     sendScope: "Mail.Send",
+    rulesScope: "MailboxSettings.ReadWrite",
     refreshScope: true,
     redirectHost: "localhost",
     clientIdKey: "MAIL_MICROSOFT_CLIENT_ID",
@@ -195,10 +202,18 @@ export function grantedScope(account) {
   return account.scope || provider.legacyScope || provider.scope;
 }
 
+const holds = (account, wanted) => grantedScope(account).split(" ").some((s) => s.slice(s.lastIndexOf("/") + 1).toLowerCase() === wanted.toLowerCase());
+
 /** Whether a saved account's sign-in allows sending. */
 export function canSend(account) {
   const { sendScope } = providerOf(account.provider);
-  return !sendScope || grantedScope(account).split(" ").some((s) => s.slice(s.lastIndexOf("/") + 1).toLowerCase() === sendScope.toLowerCase());
+  return !sendScope || holds(account, sendScope);
+}
+
+/** Whether a saved account's sign-in allows managing server-side filters or rules. */
+export function canManageRules(account) {
+  const { rulesScope } = providerOf(account.provider);
+  return Boolean(rulesScope) && holds(account, rulesScope);
 }
 
 /**

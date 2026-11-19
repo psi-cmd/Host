@@ -8,8 +8,8 @@ Each capability instance works on one account: `host.ns.work ??= await host.elev
 
 **Gmail and Outlook.com (OAuth, browser sign-in).** Once per provider, register your own OAuth app and put its client in the ignored `secrets.env`; one app serves every account of that provider.
 
-- Gmail: a Google Cloud project with an External OAuth consent screen, the scope `https://mail.google.com/`, every Gmail address to use listed as a test user, and a *Desktop app* client: `MAIL_GOOGLE_CLIENT_ID`, `MAIL_GOOGLE_CLIENT_SECRET`. While the app's publishing status is *Testing*, Google expires its refresh tokens after 7 days; publish it (no verification needed for your own accounts, sign-in then shows an "unverified app" notice) to keep sign-ins.
-- Outlook.com/Hotmail: an app registration in the Azure portal (a free Azure account supplies the directory a personal Microsoft account needs) with *Personal Microsoft accounts only* and a *Mobile and desktop* redirect URI `http://localhost`: `MAIL_MICROSOFT_CLIENT_ID` (no secret). Sign-in asks for `Mail.ReadWrite` and `Mail.Send`; nothing needs adding under API permissions. Accounts signed in before sending existed hold only `Mail.ReadWrite`: they keep working, can save drafts, and fail to send with `MAIL_SEND_NOT_GRANTED` until signed in again. A newly registered app can answer `server_error` for a few minutes. Outlook accounts use Microsoft Graph, so the mailbox's "Let devices and apps use IMAP" setting does not matter.
+- Gmail: a Google Cloud project with an External OAuth consent screen, the scopes `https://mail.google.com/` and `https://www.googleapis.com/auth/gmail.settings.basic` (filters, for sorting rules), the Gmail API enabled in the project, every Gmail address to use listed as a test user, and a *Desktop app* client: `MAIL_GOOGLE_CLIENT_ID`, `MAIL_GOOGLE_CLIENT_SECRET`. While the app's publishing status is *Testing*, Google expires its refresh tokens after 7 days; publish it (no verification needed for your own accounts, sign-in then shows an "unverified app" notice) to keep sign-ins.
+- Outlook.com/Hotmail: an app registration in the Azure portal (a free Azure account supplies the directory a personal Microsoft account needs) with *Personal Microsoft accounts only* and a *Mobile and desktop* redirect URI `http://localhost`: `MAIL_MICROSOFT_CLIENT_ID` (no secret). Sign-in asks for `Mail.ReadWrite`, `Mail.Send` and `MailboxSettings.ReadWrite` (inbox rules); nothing needs adding under API permissions. Accounts signed in before sending existed hold only `Mail.ReadWrite`: they keep working, can save drafts, and fail to send with `MAIL_SEND_NOT_GRANTED` until signed in again. A newly registered app can answer `server_error` for a few minutes. Outlook accounts use Microsoft Graph, so the mailbox's "Let devices and apps use IMAP" setting does not matter.
 - Microsoft 365 work or school mail (for example a university `.edu` address hosted by Microsoft): the same app, with its supported account types set to *Any Entra ID Tenant + Personal Microsoft accounts*, signed in with provider `m365`. It also uses Microsoft Graph. The organization may require an administrator to approve the app before users can grant it mail access ("Need admin approval"); that is the organization's policy, not something this capability can bypass.
 
 Then sign in each account from a terminal: `node host-elevated/mail/login.mjs <gmail|outlook|m365> <account-name> [address-hint]`. It opens the provider's sign-in page, receives the result on a loopback address, checks mail access (IMAP for Gmail, Graph for Outlook), and saves the refresh token in the ignored `.cache/host-elevated/mail/accounts.json` (an account credential: never commit or paste it). Rerun it when a call fails with `MAIL_OAUTH_RELOGIN_REQUIRED` or `MAIL_AUTH_FAILED`.
@@ -69,6 +69,22 @@ Measured on real accounts (Gmail 1,350 inbox / 5,618 total; Outlook 13,289 inbox
 - On Outlook, select senders by address (`from`), not by words: an address condition scans the folder exactly, while words go to keyword search, which is capped at 1000 results.
 - A failed or timed-out call is not lost: its operation record keeps what was done, and `resume(op)` or `undo(op)` continues from there. If an apply ends before the result arrives, the newest record is in `.cache/host-elevated/mail/ops/`.
 - Prefer additive changes (labels, categories, flags) for a first pass; they are cheap to undo and leave mail where the user expects it.
+
+## Sorting rules
+
+Each account keeps a list of sorting rules in the ignored `.cache/host-elevated/mail/rules/<account>.json` (it names real senders). A rule matches by sender or by subject and files the message in a folder (Gmail: label), by default marking it read and keeping it out of the inbox:
+
+```js
+{ name: "音频/Steven Slate", from: ["news@stevenslateaudio.com"], folder: "Market/音频/Steven Slate" }
+{ name: "验证码", subject: ["verification code", "验证码"], folder: "验证码", markRead: false, expireDays: 30 }
+```
+
+`from` entries are substrings of the sender address (a full address, a domain such as `emails.waves-audio.com`, or a fragment of an Apple private-relay address); `subject` entries are phrases. Put more specific rules first: on Outlook the first matching rule wins.
+
+- `rules()` lists them; `setRules(list)` replaces the list (validated, nothing on the server changes yet).
+- `syncRules()` mirrors the list on the server so new mail is sorted on arrival: Gmail filters (labels are created; filters Host created earlier and no longer wanted are deleted, others are left alone) or Outlook inbox rules named `Host: <name>`, placed after the account's own rules. Accounts signed in before rules existed fail with `MAIL_RULES_NOT_GRANTED`; sign them in again.
+- `applyRules({mailboxes?, seconds?})` sorts mail already there. Gmail: every match in All Mail gets the label (and is marked read), and matches are archived from the inbox; Outlook: one scan of each mailbox in `mailboxes` (default the inbox; folders are created as needed), then matches are marked read and moved. It returns `{complete, results[{rule,action,op,count,complete,pending}]}`; call it again until `complete`.
+- `expire({seconds?})` moves messages older than a rule's `expireDays` from its folder to Trash. Neither provider can expire by age, so `node host-elevated/mail/sweep.mjs [account ...]` runs `applyRules({mailboxes:["INBOX"]})` and `expire()` for every account with rules, logging to `.cache/host-elevated/mail/sweep.log`; on this machine the Windows task "Host mail rules sweep" runs it daily.
 
 ## Sending
 

@@ -31,14 +31,14 @@ test("authorization URL carries PKCE S256, state, scope and offline access", () 
   assert.equal(url.origin + url.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
   const q = Object.fromEntries(url.searchParams);
   assert.equal(q.client_id, "cid");
-  assert.equal(q.scope, "https://mail.google.com/ openid email");
+  assert.equal(q.scope, "https://mail.google.com/ https://www.googleapis.com/auth/gmail.settings.basic openid email");
   assert.equal(q.access_type, "offline");
   assert.equal(q.code_challenge_method, "S256");
   assert.equal(q.code_challenge, crypto.createHash("sha256").update(request.verifier).digest("base64url"));
   assert.equal(q.state, request.state);
   assert.equal(q.login_hint, "a@gmail.com");
   const outlook = new URL(authorizationRequest("outlook", { clientId: "m", redirectUri: "http://localhost:1" }).url);
-  assert.equal(outlook.searchParams.get("scope"), "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send offline_access openid email");
+  assert.equal(outlook.searchParams.get("scope"), "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/MailboxSettings.ReadWrite offline_access openid email");
   assert.equal(outlook.pathname, "/consumers/oauth2/v2.0/authorize");
 });
 

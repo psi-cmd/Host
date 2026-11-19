@@ -459,3 +459,19 @@ test("search view senders groups a folder by sender", async () => {
   const filtered = await mail.search({ from: "m2@" }, { view: "senders" });
   assert.deepEqual(filtered.senders.map((s) => s.address), ["m2@shop.test"]);
 });
+
+test("graphQuery: or branches of senders and subjects are matched locally", async () => {
+  const { predicateFields } = await import("./graph-query.mjs");
+  const query = searchQuery({ seen: false, or: [{ from: "slate" }, { subject: "Verification Code" }] });
+  const plan = graphQuery(query);
+  assert.equal(plan.search, null);
+  assert.equal(plan.exact, false);
+  assert.match(predicateFields(query), /subject/);
+  assert.match(predicateFields(query), /from/);
+  const message = (from, subject, isRead = false) => ({ from: { emailAddress: { address: from } }, subject, isRead, receivedDateTime: "2026-11-01T00:00:00Z" });
+  assert.ok(plan.predicate(message("news@stevenslateaudio.com", "Sale")));
+  assert.ok(plan.predicate(message("a@b.c", "Your verification code")));
+  assert.ok(!plan.predicate(message("a@b.c", "Your verification code", true)));
+  assert.ok(!plan.predicate(message("a@b.c", "hello")));
+  assert.throws(() => graphQuery(searchQuery({ or: [{ from: "a" }, { body: "b" }] })), { code: "MAIL_QUERY_UNSUPPORTED" });
+});
