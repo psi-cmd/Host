@@ -186,6 +186,14 @@ export function createMailCapability({
         const missing = chunk.filter((uid) => !existing.includes(uid));
         if (!existing.length) return { done: [], missing };
         const response = await c[method](uidSet(existing), record.target, { uid: true });
+        if (!response && record.kind === "move") {
+          // Gmail can answer a bulk MOVE with an error after moving the
+          // messages (seen moving 32 from a label to Trash): count what left.
+          const left = [];
+          for await (const m of c.fetch(uidSet(existing), { uid: true }, { uid: true })) left.push(m.uid);
+          const moved = existing.filter((uid) => !left.includes(uid));
+          if (moved.length) return { done: moved, missing, map: {}, failed: left.map((uid) => ({ id: uid, status: null, code: "MAIL_MOVE_REJECTED" })) };
+        }
         if (!response) throw mailError("MAIL_OPERATION_FAILED", `${record.action} to ${record.target} was rejected by the server.`);
         if (response.uidValidity != null) record.targetUidValidity = String(response.uidValidity);
         const map = response.uidMap instanceof Map ? Object.fromEntries([...response.uidMap].map(([a, b]) => [String(a), b])) : {};

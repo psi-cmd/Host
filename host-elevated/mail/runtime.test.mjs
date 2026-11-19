@@ -36,7 +36,7 @@ function uidsOf(range) {
   return parseUidSet(String(range), 1e6);
 }
 
-function fakeServer({ gmail = false, specials = {}, boxes = {}, connectError } = {}) {
+function fakeServer({ gmail = false, specials = {}, boxes = {}, connectError, moveFailsAfter = null } = {}) {
   const state = { writes: [], locks: [], boxes: {} };
   for (const [name, { uidValidity = 1, messages = [] }] of Object.entries(boxes)) {
     state.boxes[name] = { uidValidity: BigInt(uidValidity), next: Math.max(0, ...messages.map((m) => m.uid)) + 1, messages: new Map(messages.map((m) => [m.uid, m])) };
@@ -125,6 +125,7 @@ function fakeServer({ gmail = false, specials = {}, boxes = {}, connectError } =
       if (op === "move") source.messages.delete(uid);
       uidMap.set(uid, next);
     }
+    if (op === "move" && moveFailsAfter && moveFailsAfter(uidMap.size)) return false;
     return { path: client.mailbox.path, destination, uidValidity: target.uidValidity, uidMap };
   }
   return { client, state };
@@ -562,4 +563,16 @@ test("an HTML reply puts the note above a quoted original", async () => {
   assert.match(raw, /Content-Type: text\/html/);
   assert.match(raw, /<p>Yes!<\/p>/);
   assert.match(raw, /<blockquote/);
+});
+
+test("a move the server reports as failed counts the messages that did leave the source", async () => {
+  const { mail, server } = setup({ ...gmailBoxes(), moveFailsAfter: () => true });
+  const result = await mail.trash({ query: { from: "news@shop.test" } });
+  assert.equal(result.complete, true);
+  assert.equal(result.count, 2);
+  assert.equal(server.state.boxes.INBOX.messages.size, 1);
+  // Nothing moved at all: still an error.
+  const { mail: none, server: noneServer } = setup({ ...gmailBoxes() });
+  noneServer.client.messageMove = async () => false;
+  await assert.rejects(none.trash([2]), { code: "MAIL_OPERATION_FAILED" });
 });

@@ -466,6 +466,8 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
     },
 
     async mailboxes() {
+      // Counts change with every write; the cached tree only serves path lookups.
+      graph.forgetFolders();
       const { rows } = await graph.folders();
       return mark({ gmail: false, mailboxes: rows.map(({ id, path: p, name, specialUse, messages, unseen }) => ({ path: p, name, specialUse, id, messages, unseen })) });
     },
