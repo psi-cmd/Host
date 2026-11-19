@@ -99,10 +99,10 @@ test("applyRules on Gmail labels All Mail, marks read and archives the inbox", a
   const result = await mail.applyRules();
   assert.equal(result.complete, true);
   assert.deepEqual(calls.map(([a, s]) => [a, s.query.gmraw, s.query.seen]), [
-    ["label", "from:(news@stevenslateaudio.com)", undefined],
+    ["label", '(from:(news@stevenslateaudio.com)) -label:"推送/音频/Steven Slate"', undefined],
     ["markRead", "from:(news@stevenslateaudio.com)", false],
     ["archive", "from:(news@stevenslateaudio.com)", undefined],
-    ["label", 'subject:("verification code" OR 验证码)', undefined],
+    ["label", '(subject:("verification code" OR 验证码)) -label:"验证码"', undefined],
     ["archive", 'subject:("verification code" OR 验证码)', undefined],
   ]);
   assert.equal(calls[0][3].mailbox, "[Gmail]/All Mail");
@@ -181,4 +181,42 @@ test("Outlook rules: sync writes Host inbox rules after the account's own, apply
     ["move", ["m1"], "Market/音频/Steven Slate"],
     ["move", ["m2"], "验证码"],
   ]);
+});
+
+test("Outlook applyRules continues a saved plan instead of scanning the inbox again", async () => {
+  let scans = 0;
+  const fetchImpl = async (url, init) => {
+    const route = url.replace("https://graph.microsoft.com/v1.0", "");
+    if (route.startsWith("/me/mailFolders?")) return json(200, { value: [{ id: "INBOX-ID", displayName: "Inbox", childFolderCount: 0 }, { id: "C-ID", displayName: "验证码", childFolderCount: 0 }] });
+    if (route === "/$batch") {
+      const { requests: items } = JSON.parse(init.body);
+      return json(200, { responses: items.map((item) => (item.url.includes("inbox") ? { id: item.id, status: 200, body: { id: "INBOX-ID" } } : { id: item.id, status: 404, body: {} })) });
+    }
+    if (route.startsWith("/me/mailFolders/INBOX-ID/messages")) {
+      scans += 1;
+      return json(200, { value: [{ id: "m2", from: { emailAddress: { address: "a@b.c" } }, subject: "Your verification code", isRead: false }] });
+    }
+    return json(404, {});
+  };
+  const calls = [];
+  let finished = false;
+  const cap = {
+    createMailbox: async () => ({ created: false }),
+    move: async (ids, target, opts) => { calls.push(["move", ids, target]); return { action: "move", op: "op-1", mailbox: opts.mailbox, complete: false, count: 0, pending: 1 }; },
+    resume: async (op) => { calls.push(["resume", op]); finished = true; return { action: "move", op, complete: true, count: 1, pending: 0 }; },
+  };
+  const connection = { account: "o", provider: "outlook", api: "graph", canManageRules: true, credentials: async () => ({ accessToken: "t" }) };
+  const cacheDir = tempDir();
+  const mail = withRules(cap, { connection, cacheDir, fetchImpl });
+  mail.setRules([RULES[1]]);
+  assert.equal((await mail.applyRules()).complete, false);
+  // A new instance (the next Host call) reads the saved plan.
+  const again = withRules(cap, { connection, cacheDir, fetchImpl });
+  assert.equal((await again.applyRules()).complete, true);
+  assert.equal(scans, 1);
+  assert.deepEqual(calls, [["move", ["m2"], "验证码"], ["resume", "op-1"]]);
+  assert.ok(finished);
+  // Once complete, the plan is dropped and the next call scans afresh.
+  await again.applyRules();
+  assert.equal(scans, 2);
 });

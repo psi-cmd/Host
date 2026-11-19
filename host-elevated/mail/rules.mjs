@@ -16,6 +16,8 @@ const DAY_MS = 86_400_000;
 const RESERVE_MS = 2_000;
 // Without { seconds } a call stays inside Host's apply deadline.
 const DEFAULT_MS = 16_000;
+// An Outlook classification is reused by later applyRules calls this long.
+const PLAN_MAX_MS = 6 * 3600_000;
 
 const strings = (value, name) => {
   if (!Array.isArray(value) || !value.length || value.some((v) => typeof v !== "string" || !v.trim() || /[\r\n"()]/.test(v)))
@@ -39,7 +41,7 @@ export function normalizeRules(list) {
     names.add(name.toLowerCase());
     if (Boolean(rule.from) === Boolean(rule.subject)) throw new TypeError(`Rule ${name} needs exactly one of from or subject.`);
     const folder = typeof rule.folder === "string" ? rule.folder.split("/").map((p) => p.trim()).filter(Boolean).join("/") : "";
-    if (!folder) throw new TypeError(`Rule ${name} needs a folder.`);
+    if (!folder || folder.includes('"')) throw new TypeError(`Rule ${name} needs a folder (without quotes).`);
     if (rule.expireDays !== undefined && (!Number.isInteger(rule.expireDays) || rule.expireDays < 1 || rule.expireDays > 3650))
       throw new TypeError(`Rule ${name}: expireDays must be an integer between 1 and 3650.`);
     for (const key of ["markRead", "skipInbox"])
@@ -236,16 +238,18 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
   }
 
   // Gmail: the server search is the filter's own query, run per rule.
+  // Labelling selects only matches still missing the label, so a repeat is cheap.
   async function gmailSteps(rules, { mailboxes }) {
     const all = await gmailAllMail();
     const steps = [];
     for (const rule of rules) {
       const gmraw = gmailQuery(rule);
-      if (!mailboxes) steps.push(async (seconds) => brief(rule.name, await cap.label({ query: { gmraw } }, { add: [rule.folder] }, { mailbox: all, seconds })));
+      const unlabelled = { gmraw: `(${gmraw}) -label:"${rule.folder}"` };
+      if (!mailboxes) steps.push(async (seconds) => brief(rule.name, await cap.label({ query: unlabelled }, { add: [rule.folder] }, { mailbox: all, seconds })));
       if (rule.markRead) steps.push(async (seconds) => brief(rule.name, await cap.markRead({ query: { gmraw, seen: false } }, { mailbox: mailboxes ? "INBOX" : all, seconds })));
       if (rule.skipInbox) {
         steps.push(async (seconds) => {
-          if (mailboxes) await cap.label({ query: { gmraw } }, { add: [rule.folder] }, { mailbox: "INBOX", seconds });
+          if (mailboxes) await cap.label({ query: unlabelled }, { add: [rule.folder] }, { mailbox: "INBOX", seconds });
           return brief(rule.name, await cap.archive({ query: { gmraw } }, { mailbox: "INBOX", seconds }));
         });
       }
@@ -253,8 +257,29 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
     return steps;
   }
 
-  // Outlook: one scan per source folder, classified here, then id-list writes.
-  async function graphSteps(rules, { mailboxes = ["INBOX"] }) {
+  // Outlook: one scan per source folder, classified here into id-list writes.
+  // The plan is saved, so a call that runs out of time continues it next
+  // time (resuming each write's operation) instead of scanning again.
+  async function graphSteps(rules, { mailboxes = ["INBOX"] }, state) {
+    const key = JSON.stringify(mailboxes);
+    const saved = state.plan;
+    const fresh = saved && saved.key === key && now() - Date.parse(saved.createdAt) < PLAN_MAX_MS;
+    if (!fresh) state.plan = { key, createdAt: new Date(now()).toISOString(), steps: await classify(rules, mailboxes) };
+    store.save(state);
+    return state.plan.steps.filter((step) => !step.done).map((step) => async (seconds) => {
+      const report = step.op
+        ? await cap.resume(step.op, { seconds })
+        : step.kind === "markRead"
+          ? await cap.markRead(step.ids, { mailbox: step.mailbox, seconds })
+          : await cap.move(step.ids, step.target, { mailbox: step.mailbox, seconds });
+      step.op = report.op;
+      step.done = report.complete !== false;
+      store.save(state);
+      return brief(step.rule, report);
+    });
+  }
+
+  async function classify(rules, mailboxes) {
     for (const folder of new Set(rules.map((r) => r.folder))) await cap.createMailbox(folder);
     const graph = createGraphClient({ connection, fetchImpl });
     const steps = [];
@@ -273,8 +298,8 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
         next = page?.["@odata.nextLink"] || null;
       }
       for (const [rule, group] of groups) {
-        if (rule.markRead && group.unread.length) steps.push(async (seconds) => brief(rule.name, await cap.markRead(group.unread, { mailbox: source.path, seconds })));
-        if (rule.skipInbox || source.specialUse !== "\\Inbox") steps.push(async (seconds) => brief(rule.name, await cap.move(group.all, rule.folder, { mailbox: source.path, seconds })));
+        if (rule.markRead && group.unread.length) steps.push({ rule: rule.name, kind: "markRead", mailbox: source.path, ids: group.unread });
+        if (rule.skipInbox || source.specialUse !== "\\Inbox") steps.push({ rule: rule.name, kind: "move", mailbox: source.path, target: rule.folder, ids: group.all });
       }
     }
     return steps;
@@ -293,6 +318,7 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
       const state = need();
       state.rules = normalizeRules(list);
       state.syncedAt = null;
+      delete state.plan;
       store.save(state);
       return { account: connection.account, count: state.rules.length, synced: false };
     },
@@ -314,10 +340,12 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
      * (default the inbox) are marked read and moved. Repeat while complete is false.
      */
     async applyRules({ mailboxes, seconds } = {}) {
-      const { rules } = need();
+      const state = need();
       if (mailboxes !== undefined && (!Array.isArray(mailboxes) || !mailboxes.length)) throw new TypeError("mailboxes must be a non-empty array.");
-      const build = () => (graphApi ? graphSteps(rules, { mailboxes }) : gmailSteps(rules, { mailboxes }));
-      return { action: "applyRules", ...(await runSteps(build, { seconds })) };
+      const build = () => (graphApi ? graphSteps(state.rules, { mailboxes }, state) : gmailSteps(state.rules, { mailboxes }));
+      const result = await runSteps(build, { seconds });
+      if (graphApi && result.complete) { delete state.plan; store.save(state); }
+      return { action: "applyRules", ...result };
     },
 
     /** Moves messages older than each rule's expireDays from its folder to Trash. */

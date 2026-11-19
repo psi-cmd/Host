@@ -575,7 +575,8 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
         rows.push({ ...parent, name: wanted[depth - 1], specialUse: null, messages: 0, unseen: 0 });
         created = true;
       }
-      if (created) graph.forgetFolders();
+      // New folders were added to the cached tree above; rereading the whole
+      // tree after each one made creating 40 rule folders take minutes.
       return mark({ action: "createMailbox", path: wanted.join("/"), created });
     },
 

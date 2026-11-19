@@ -144,3 +144,13 @@ test("accounts signed in before sending keep refreshing with their old scope and
   assert.equal(canSend({ ...legacy, scope: PROVIDERS.outlook.scope }), true);
   assert.equal(canSend({ provider: "gmail", refreshToken: "r" }), true);
 });
+
+test("a token request that loses its connection is retried, then fails as MAIL_OAUTH_NETWORK", async () => {
+  const { impl } = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", expires_in: 3599, id_token: idToken({ email: "a@gmail.com" }) } }]);
+  let drops = 1;
+  const flaky = async (url, init) => { if (drops-- > 0) throw new TypeError("fetch failed"); return impl(url, init); };
+  const args = { code: "k", verifier: "v", redirectUri: "r" };
+  assert.equal((await exchangeCode("gmail", { clientId: "c", clientSecret: "s" }, { ...args, fetchImpl: flaky })).accessToken, "at");
+  const down = async () => { throw new TypeError("fetch failed"); };
+  await assert.rejects(exchangeCode("gmail", { clientId: "c", clientSecret: "s" }, { ...args, fetchImpl: down }), { code: "MAIL_OAUTH_NETWORK" });
+});

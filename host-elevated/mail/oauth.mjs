@@ -133,6 +133,8 @@ export function authorizationRequest(providerName, { clientId, redirectUri, logi
   return { url: url.toString(), verifier, state };
 }
 
+const TOKEN_ATTEMPTS = 3;
+
 async function tokenRequest(providerName, client, fields, fetchImpl) {
   const provider = providerOf(providerName);
   const body = new URLSearchParams({
@@ -141,14 +143,20 @@ async function tokenRequest(providerName, client, fields, fetchImpl) {
     ...fields,
   });
   let response;
-  try {
-    response = await fetchImpl(provider.tokenUrl, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-      body,
-    });
-  } catch (cause) {
-    throw new HostError("MAIL_OAUTH_NETWORK", `Token request to ${providerName} failed: ${cause?.message || cause}`, { cause });
+  // Token endpoints occasionally drop a connection ("fetch failed"); the
+  // request is safe to repeat.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      response = await fetchImpl(provider.tokenUrl, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        body,
+      });
+      break;
+    } catch (cause) {
+      if (attempt < TOKEN_ATTEMPTS) { await new Promise((resolve) => setTimeout(resolve, 500 * attempt)); continue; }
+      throw new HostError("MAIL_OAUTH_NETWORK", `Token request to ${providerName} failed: ${cause?.message || cause}`, { cause });
+    }
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok || !data.access_token) {
