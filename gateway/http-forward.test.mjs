@@ -130,6 +130,47 @@ test("generic HTTP forward replays a JSON body already consumed by Express", asy
   assert.deepEqual(JSON.parse(value.body), { profile: "wolfram", language: "wolfram" });
 });
 
+test("generic HTTP forward streams a body larger than the JSON parser's limit when parsing skips forwarded routes", async (t) => {
+  const upstream = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ length: Buffer.concat(chunks).length }));
+    });
+  });
+  const upstreamAddress = await listen(upstream);
+  t.after(() => upstream.close());
+
+  const forwarder = createHttpForwarder([{ path: "/pi-web", upstream: `http://127.0.0.1:${upstreamAddress.port}`, stripPrefix: true }]);
+  const app = express();
+  const json = express.json();  // 100 kb: what rejected a pasted screenshot with 413
+  app.use((req, res, next) => (forwarder.matches(req) ? next() : json(req, res, next)));
+  app.use((req, res, next) => forwarder.handle(req, res, next));
+  app.post("/local", (req, res) => res.json({ parsed: typeof req.body }));
+  const outer = http.createServer(app);
+  const outerAddress = await listen(outer);
+  t.after(() => { forwarder.close(); outer.close(); });
+
+  const body = JSON.stringify({ type: "prompt", images: [{ data: "A".repeat(2_000_000) }] });
+  const response = await fetch(`http://127.0.0.1:${outerAddress.port}/pi-web/api/agent/x`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).length, Buffer.byteLength(body));
+  assert.equal(forwarder.matches({ url: "/pi-web/api/agent/x" }), true);
+  assert.equal(forwarder.matches({ url: "/local" }), false);
+
+  const local = await fetch(`http://127.0.0.1:${outerAddress.port}/local`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ a: 1 }),
+  });
+  assert.deepEqual(await local.json(), { parsed: "object" });  // other routes are still parsed
+});
+
 test("Upgrade client reset during upstream handshake does not crash the gateway", async () => {
   const source = [
     'import http from "node:http";',

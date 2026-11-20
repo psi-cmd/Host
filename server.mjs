@@ -5,7 +5,7 @@ import {
   getOAuthProtectedResourceMetadataUrl,
   mcpAuthRouter,
 } from "@modelcontextprotocol/sdk/server/auth/router.js";
-import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
+import { localhostHostValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express from "express";
 import {
@@ -326,12 +326,20 @@ const issuerUrl = new URL(publicOrigin);
 const oauthStore = new PersistentOAuthStore(OAUTH_STORE_FILE);
 const oauthProvider = new LocalOAuthProvider(mcpUrl, oauthStore, { issuerUrl, authPasscode: AUTH_PASSCODE });
 const ipBanGuard = createIpBanGuard();
-const app = createMcpExpressApp({ host });
+// The SDK's createMcpExpressApp({ host }) with its body parsing kept off forwarded routes: its express.json() (100 kb)
+// ran first on every request, so a pasted screenshot sent to /pi-web got 413 before the forwarder saw it. The
+// forwarder streams a forwarded request's body through unread; everything else is parsed as before.
+const app = express();
+const jsonBody = express.json();
+const formBody = express.urlencoded({ extended: false });
+const unlessForwarded = (parser) => (req, res, next) => (httpForwarder.matches(req) ? next() : parser(req, res, next));
+app.use(unlessForwarded(jsonBody));
+if (["127.0.0.1", "localhost", "::1"].includes(host)) app.use(localhostHostValidation());  // DNS rebinding, as the SDK
 
 app.use(httpAccessLog);
 app.use(ipBanGuard.middleware);
 app.use(sendCors);
-app.use(express.urlencoded({ extended: false }));
+app.use(unlessForwarded(formBody));
 
 app.post("/oauth-passcode", (req, res) => {
   if (!AUTH_PASSCODE) {

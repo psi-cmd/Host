@@ -146,6 +146,9 @@ export function createHttpForwarder(initialRoutes = []) {
   return Object.freeze({
     handle,
     setRoutes,
+    // true when handle() would forward this request: body parsers skip it so the body streams through unread
+    // (a parser's size limit would otherwise reject a large upload before it reaches the upstream)
+    matches: (req) => matchRoute(routes, req.url) !== null,
     attach(server) {
       if (attachedServer === server) return;
       if (attachedServer) attachedServer.off("upgrade", onUpgrade);
