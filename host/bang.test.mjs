@@ -31,6 +31,42 @@ test("multiple bang cells interleave with JavaScript and keep payloads outside t
   assert.match(parsed.transformedSource, /const middle = shot\.status/);
 });
 
+test("longer outer markers preserve inner host source exactly without recursive parsing", () => {
+  const source = [
+    "!!! host-b host_apply b",
+    "const inB = true;",
+    "!! host-c host_apply c",
+    "! windows-bash run r",
+    "printf 'nested'",
+    "! <EOF>",
+    "return r.stdout;",
+    "!! <EOF>",
+    "return c.value;",
+    "!!! <EOF>",
+    "return b.value;",
+  ].join("\n");
+  const parsed = transformBangCells(source);
+  assert.equal(parsed.cells.length, 1);
+  assert.equal(parsed.cells[0].operation, "host_apply");
+  assert.equal(parsed.cells[0].profile, "host-b");
+  assert.equal(parsed.cells[0].target, "b");
+  assert.equal(parsed.cells[0].payload, source.slice(source.indexOf("\n") + 1, source.indexOf("!!! <EOF>")));
+  assert.doesNotMatch(parsed.transformedSource, /printf|inB|host-c/);
+  const next = transformBangCells(parsed.cells[0].payload);
+  assert.equal(next.cells.length, 1);
+  assert.equal(next.cells[0].profile, "host-c");
+  assert.equal(transformBangCells(next.cells[0].payload).cells[0].operation, "run");
+});
+
+test("n-mark terminators match exactly and are valid for ordinary raw writes", () => {
+  const source = "!! windows-bash write out.txt\n! <EOF>\n! windows-bash run x\ninner\n! <EOF>\n!! <EOF>\nreturn 1;";
+  const parsed = transformBangCells(source);
+  assert.equal(parsed.cells.length, 1);
+  assert.equal(parsed.cells[0].payload, "! <EOF>\n! windows-bash run x\ninner\n! <EOF>\n");
+  assert.throws(() => transformBangCells("!! host-b host_apply r\ncode\n! <EOF>"), /missing !! <EOF>/);
+  assert.throws(() => transformBangCells("!! <EOF>"), /unexpected !! <EOF>/);
+});
+
 test("LF and CRLF payloads plus the newline before EOF are exact", () => {
   const lf = transformBangCells("! windows-bash run out\none\ntwo\n! <EOF>\nreturn out;");
   assert.equal(lf.cells[0].payload, "one\ntwo\n");

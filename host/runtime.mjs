@@ -89,6 +89,7 @@ import {
 } from "./profiles/session.mjs";
 import { PROFILE_HELPERS } from "./profiles/helpers.mjs";
 import { adapterProfileDriver, normalizeDynamicProfile } from "./profiles/adapter.mjs";
+import { closeRemoteHostConnections, forgetRemoteHostFlow } from "./profiles/remote.mjs";
 import {
   assertFlowProfileNameFree,
   capabilityMissing,
@@ -666,6 +667,7 @@ export async function disposeHostApiContext(flowId, applyGate) {
 
 async function clearNamespace(flowId) {
   cancelInboxWaiter(String(flowId), "Host flow closed while waiting for inbox mail");
+  forgetRemoteHostFlow(String(flowId));
   hostSelfBindings.delete(String(flowId));
   const slot = namespaces.get(String(flowId));
   if (!slot) return { id: String(flowId), closed: true };
@@ -1074,6 +1076,24 @@ export function createHostApi(
         return { on, removed: profileRegistryFor(flowId).delete(on) };
       },
     },
+    remote: {
+      readme(on, task = "") {
+        if (!applyGate.active) throw new HostEditError("host.remote.readme requires an active apply", flowId);
+        const driver = lookupProfileDriver(String(on).toLowerCase(), profileRegistryFor(flowId));
+        if (!driver?.readme || !driver.capabilities.has("readme")) throw capabilityMissing(String(on), "readme");
+        return driver.readme(flowId, String(task));
+      },
+      host_apply(on, source) {
+        if (!applyGate.active) throw new HostEditError("host.remote.host_apply requires an active apply", flowId);
+        const driver = lookupProfileDriver(String(on).toLowerCase(), profileRegistryFor(flowId));
+        if (!driver?.hostApply || !driver.capabilities.has("host_apply")) throw capabilityMissing(String(on), "host_apply");
+        return driver.hostApply(flowId, String(source), {
+          onMedia: (kind, bytes) => kind === "image"
+            ? observeMedia("image", decodeObservedImage, bytes, {})
+            : observeMedia("audio", decodeObservedAudio, bytes, {}),
+        });
+      },
+    },
     ns: createNamespaceApi(flowId),
     get workspace() {
       return workspaceApiFor(flowId);
@@ -1324,6 +1344,8 @@ export async function closeAllHostSessions(reason = "runtime shutdown") {
     cancelInboxWaiter(flowId, `Host runtime closed while waiting for inbox mail: ${reason}`);
   }
   const open = [...sessions.values()];
+  for (const flowId of namespaces.keys()) forgetRemoteHostFlow(flowId);
+  await closeRemoteHostConnections();
   sessions.clear();
   namespaces.clear();
   pendingMessages.clear();
@@ -1436,6 +1458,9 @@ function projectUnboundBangResults(
   return rows.map((entry, rowIndex) => {
     const cell = entry?.cell || {};
     const result = entry?.result || {};
+    if (cell.operation === "readme" || cell.operation === "host_apply") {
+      return { ref: bangTraceLabel(cell), profile: cell.profile, value: result };
+    }
     const stdoutText = String(result.stdout ?? "");
     const stderrText = String(result.stderr ?? "");
     const rowsLeft = rows.length - rowIndex;
@@ -1518,6 +1543,18 @@ function createBangDispatcher(host, cells, sessionId, trace, unboundResults = []
   const traced = (cell, suffix, args, invoke) =>
     trace.call(`${bangTraceLabel(cell)}${suffix ? ` ${suffix}` : ""}`, args, invoke);
   return Object.freeze({
+    async readme(index) {
+      const cell = requireCell(index, "readme");
+      const result = await traced(cell, "", bangTraceArgs(cell), () => host.remote.readme(cell.profile, cell.payload));
+      if (!cell.target) unboundResults.push({ cell, result });
+      return result;
+    },
+    async host_apply(index) {
+      const cell = requireCell(index, "host_apply");
+      const result = await traced(cell, "", bangTraceArgs(cell), () => host.remote.host_apply(cell.profile, cell.payload));
+      if (!cell.target) unboundResults.push({ cell, result });
+      return result;
+    },
     async run(index) {
       const cell = requireCell(index, "run");
       const result = await traced(cell, "", bangTraceArgs(cell), () => host.run({ on: cell.profile }, cell.payload, RAW_BANG_RUN));
@@ -1719,6 +1756,12 @@ export function hostEditToMcpResult(result) {
 }
 
 function failWithSession(sessionId, error, traceback = "") {
+  // A remote failure remains an exception; append its original traceback once.
+  let remote = error;
+  while (remote && !remote.remoteTraceback && remote.cause && remote.cause !== remote) remote = remote.cause;
+  if (remote?.remoteTraceback && traceback && !traceback.includes(remote.remoteTraceback)) {
+    traceback += `\n\nRemote Host ${remote.remoteProfile} (${remote.remoteFlowId || "unknown flow"}):\n${remote.remoteTraceback}`;
+  }
   if (error instanceof HostEditError) {
     if (!error.sessionId) error.sessionId = sessionId;
     if (traceback && !error.hostTraceback) error.hostTraceback = traceback;

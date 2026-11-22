@@ -11,6 +11,7 @@ Profiles come from three lifetimes:
 - Locked built-ins are supplied by Host and cannot be replaced.
 - Flow-local profiles are created with `host.profiles.register(name, adapter)` and disappear with that Host flow.
 - HostLink-connected profiles are process-wide while their remote execution world remains connected; every flow can discover them with `host.profiles.list()`.
+- Authenticated remote Hosts are persistent `kind: "remote-host"` profiles with `readme` and `host_apply` capabilities; they are discovered from the Node CLI login store.
 
 Profile rows expose `capabilities`. Connected interactive profiles also expose `kind` and `language`; shell HostLink profiles expose their shell. A current message-shell client advertises `files-v1` in its handshake and then exposes `read`, `readBytes`, `write`, `writeBytes`, and `patch`; older SHELL clients remain usable for execution but only expose the legacy `write`/`patch` file lowering. `host.environments` remains a compatibility alias for the profile listing.
 
@@ -80,6 +81,14 @@ return result.value;
 The helper uses CDP `Runtime.evaluate` with `replMode`, `awaitPromise`, and `returnByValue`, allowing top-level `await` and `let` re-declaration as in Chrome DevTools Console. The page execution context persists across calls to the same page, while navigation resets page-side bindings. The run's `value` is JSON-serializable when Chrome can provide one; otherwise the CDP result descriptor is returned. The evaluated value is also printed to stdout for unbound bang cells. Browser `console.log` events remain available on the CDP handle (`on`/`readEvents`) but are not translated into per-command stdout. Closing the Host console does not close the CDP page; closing the CDP handle invalidates the adapter.
 
 Flow-local adapters may provide a `fileOps` object implementing `read`, `readBytes`, `write`, `writeBytes`, and `patch`. Host then routes `{ on: profile }` file APIs through that adapter and advertises the matching capabilities. Adapters without `fileOps` remain execution-only.
+
+## Remote Host profiles
+
+From the repository root, run `node scripts/host-remote-login.mjs add host-scnet --url "https://remote.example/mcp?scope=host"`. The CLI performs OAuth login using a temporary localhost callback, validates the remote Host with `README_FIRST` and `host_apply`, and prints its `host.profiles.list()`. To supply an existing bearer token instead, use `--token <token>` or `HOST_REMOTE_TOKEN`. `list` and `remove <name>` manage saved connections. Credentials reside in `.cache/host-remote/hosts.json` (override with `HOST_REMOTE_FILE`).
+
+The local `host.profiles.list()` then includes `host-scnet` with `kind: "remote-host"` and `capabilities: ["readme", "host_apply"]`. These are Host-level capabilities, not shell `run` or `console`; remote Hosts are not exposed as Node REPLs. Use `await host.remote.readme("host-scnet")` or `await host.remote.host_apply("host-scnet", "return host.profiles.list();")`. The latter returns the remote Host's JSON unchanged on success and throws on error. A local Host flow retains its own remote Flow ID and is isolated from other local flows. A remote Host need not be running at the moment of profile discovery; connectivity is checked when used.
+
+Bang shorthand supports remote operations with matched exclamation marks. `!! host-scnet host_apply result` sends everything until `!! <EOF>` unchanged; inside this payload, `! windows-bash run r` and its own `! <EOF>` belong to the remote Host and are not parsed locally. See `host.doc("bang")`. Each Host failure halts the calling apply unless explicitly caught, and its traceback is appended to the local traceback. Shell exit status is still an ordinary run result and is not automatically an apply failure.
 
 ## HostLink-connected profiles
 

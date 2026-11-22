@@ -53,18 +53,18 @@ const BANG_WRITE_ESCAPING_HINT =
 const BANG_PROTOCOL_HINT =
   "This is a raw bang protocol/framing error, not a payload execution failure. " +
   "Fix the bang header/framing named by the error and retry; preserve the payload unchanged when possible. " +
-  "Raw bang cells start at the first column and terminate with a first-column `! <EOF>` line.";
+  "Raw bang cells start at column one and require an EOF with the same number of exclamation marks as the header.";
 
 const BANG_MISSING_EOF_HINT =
   BANG_PROTOCOL_HINT +
-  " For missing `! <EOF>`, reissue the same cell unchanged and append `! <EOF>` only instead of reconstructing the payload.";
+  " For a missing EOF, reissue the same cell unchanged and append `! <EOF>` (or `!! <EOF>`, etc., matching the header depth) instead of reconstructing the payload.";
 
 export function bangHintForFailure(source, error) {
   const edit = String(source ?? "");
   const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? "");
   const bangSyntaxFailure = /^BangSyntaxError:/i.test(message) || /bang syntax at line \d+:/i.test(message);
   if (bangSyntaxFailure) {
-    return /missing ! <EOF>/i.test(message) ? BANG_MISSING_EOF_HINT : BANG_PROTOCOL_HINT;
+    return /missing !+ <EOF>/i.test(message) ? BANG_MISSING_EOF_HINT : BANG_PROTOCOL_HINT;
   }
   const inlinePatch = /\bhost\.patch\s*\(/.test(edit) && /\*\*\*\s+Begin Patch|\*\*\*\s+(?:Add|Update|Delete) File:/m.test(edit);
   if (
@@ -345,13 +345,13 @@ export function createJsShellMcpServer({ mediaMode = "inline" } = {}) {
     {
       title: "Host eval",
       description:
-        "JavaScript host-console edit with access to the 'host' global and bounded String.prototype.seek(patterns, { maxChars? }) context projection. Before the first normal use of a Host flow, call README_FIRST once for the startup guide; do not repeat it between host_apply calls. Use host.doc(topic) for detailed contracts. First-column bang raw cells can embed unescaped run, console, write, and complete V4A patch payloads. Example: 'const r = await host.run({ on: \"windows-bash\" }, \"pwd\"); return r;'",
+        "JavaScript host-console edit with access to the 'host' global and bounded String.prototype.seek(patterns, { maxChars? }) context projection. Before the first normal use of a Host flow, call README_FIRST once for the startup guide; do not repeat it between host_apply calls. Use host.doc(topic) for detailed contracts. First-column bang cells support run, console, write, patch, and remote readme/host_apply; same-depth exclamation marks delimit literal payloads. Example: 'const r = await host.run({ on: \"windows-bash\" }, \"pwd\"); return r;'",
       inputSchema: {
         code: z
           .string()
           .min(1)
           .describe(
-            "JavaScript host-console edit. host is in scope and every string has seek(patterns, { maxChars? }) for bounded relevant context. Before the first normal use of a Host flow, call README_FIRST once to start the flow; do not repeat it between host_apply calls. Read host.doc('bang') for full raw-cell grammar. First-column '! <profile> run|console|write|patch ...' raw cells end at '! <EOF>' and keep their payload outside JavaScript string escaping. Profiles are windows-bash, windows-pwsh, or wsl-<distro>.",
+            "JavaScript host-console edit. host is in scope and every string has seek(patterns, { maxChars? }) for bounded relevant context. Before the first normal use of a Host flow, call README_FIRST once to start the flow; do not repeat it between host_apply calls. Read host.doc('bang') for full raw-cell grammar. First-column bang cells support run|console|write|patch and remote readme|host_apply; opening !, !!, !!! markers require matching same-depth EOF, and their payload stays literal. Profiles are windows-bash, windows-pwsh, or wsl-<distro>.",
           ),
         timeout: z
           .number()

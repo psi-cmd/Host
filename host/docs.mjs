@@ -5,8 +5,8 @@ import { HostError } from "./errors.mjs";
 // Profiles retain their existing document and public entry point.
 const topics = new Map([
   ["runtime", ["Flow state, handle retention, timers, errors, and bounded output", "host/runtime.md"]],
-  ["profiles", ["Execution, consoles, UAC, SSH, adapters, and HostLink", "host-profiles.md"]],
-  ["bang", ["Raw run/console/write/patch grammar and result binding", "host/bang.md"]],
+  ["profiles", ["Execution, consoles, UAC, SSH, remote Hosts, adapters, and HostLink", "host-profiles.md"]],
+  ["bang", ["Raw run/console/write/patch/readme/host_apply grammar and result binding", "host/bang.md"]],
   ["files", ["Workspace routing, text/bytes, patches, and source discovery", "host/files.md"]],
   ["messaging", ["Peer mail, history, listeners, and Self provider binding", "host/messaging.md"]],
   ["tasks", ["Persistent work, claims, reports, threads, and timeout observation", "host/tasks.md"]],

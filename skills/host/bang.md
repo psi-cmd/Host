@@ -7,9 +7,13 @@ First-column bang cells keep commands, file bodies, and V4A patches outside Java
 ! <profile> console <console-target> [<result-target>]
 ! <profile> write <path including spaces>
 ! <profile> patch
+! <remote-host-profile> readme [<target>]
+! <remote-host-profile> host_apply [<target>]
 ~~~
 
 Unbound `run`/`console` cells return status/stdout/stderr/error summaries in top-level `unboundResults`. Each cell's stdout+stderr shares 8,000 characters, all unbound cells share 16,000 per apply, and oversized streams are middle-clipped. Bind a result target when later JavaScript needs the full record.
+
+Unbound `readme` and `host_apply` cells preserve the returned text or Host JSON in `unboundResults[].value`. Bound `host_apply` returns the remote Host's original JSON (`id`, `value`, optional `logs`, etc.); remote failures throw and extend the outer Host traceback rather than returning an error value.
 
 A plain target is apply-local; `host.ns.<identifier>` can persist. `run` assigns its full record to the optional target. `console` binds the console object and optionally assigns the command's full record to a separate, different result target. For example:
 
@@ -25,6 +29,16 @@ A full `console` header creates a missing target with `host.open({ on })`, then 
 
 For privileged commands and UAC recovery, read `host.profiles.doc()` before opening an admin console.
 
-Headers and the exact terminator line `! <EOF>` must start in column 1. Payload text is preserved literally rather than JS-escaped, so a literal `! <EOF>` line cannot occur inside it. Bang scanning precedes JavaScript lexing, so a first-column bang marker inside a comment or template is still protocol syntax. Operations are exactly `run`, `console`, `write`, and `patch`; there is no `shell` alias.
+Headers and terminators must start in column 1. An opening marker of `n` exclamation marks requires an exactly matching `n`-mark `<EOF>` line, e.g. `!! host-b host_apply r` ends at `!! <EOF>`. All lines between are copied literally, without recursive parsing, rewriting, or executing inner cells; the receiving remote Host independently parses the delivered source. Use longer markers for outer cells and shorter markers inside. For ordinary shells and file writes, payload bytes stay unchanged. Bang scanning precedes JavaScript lexing, so a first-column bang marker inside a comment or template is still protocol syntax. Operations are `run`, `console`, `write`, `patch`, `readme`, and `host_apply`; there is no `shell` alias.
+
+~~~text
+!! host-b host_apply r
+! windows-bash run x
+pwd
+! <EOF>
+return x.stdout;
+!! <EOF>
+return r.value;
+~~~
 
 If an intended complete long cell reports `missing ! <EOF>`, retry the complete cell once: incomplete tool-call generation can lose the terminator. Split only after repeated incomplete delivery or when edits are independently useful; avoid serial wait-and-retry writes by default.

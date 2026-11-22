@@ -173,6 +173,7 @@ export function createApplyTrace({
 
 const TRACE_BRANCHES = new Set([
   "profiles",
+  "remote",
   "workspace",
   "observe",
   "cdp",

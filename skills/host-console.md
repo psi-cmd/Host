@@ -9,7 +9,7 @@ Call `README_FIRST()` once to allocate a flow, then pass its exact returned `id`
 - Reuse the flow id (`host.id`); each apply is fresh JavaScript.
 - Retain live handles directly on top-level `host.ns.*`; nested or unretained handles close at cleanup.
 - Every launch needs an explicit `on` profile. `host.run` is one-shot.
-- Raw cells start in column 1 and end with `! <EOF>`. Prefer raw `patch`/`write` for source edits; do not base64-wrap source to avoid quoting.
+- Raw cells start in column 1 and end with a same-depth EOF (`! <EOF>`, `!! <EOF>`, etc.). Prefer raw `patch`/`write` for source edits; do not base64-wrap source to avoid quoting.
 - Await asynchronous operations. A command's `error: null` does not imply exit success: inspect `status` too. Diagnose apply failures using `code` and `traceback`; bound large output with `.seek(...)`.
 - An apply deadline does not stop an in-flight console command. Inspect its state before retrying side effects. Apply-scoped timers cannot schedule work after the apply ends.
 - Before first use of a subsystem, read its relevant topic below unless that document is already in context. Familiarity with the underlying library does not replace Host's contract. Capabilities have `host.elevated.doc(name)`.
@@ -38,6 +38,8 @@ With ordinary shell profiles, `host.run` starts a fresh process each time: a `cd
 Inspect both `status` and `error`. Normal process exits, including nonzero statuses, have `error: null`. Output can be a tail: check `stdoutTruncated`, `stderrTruncated`, or `outputTruncated` before treating it as complete. Read `host.profiles.doc()` for run options and before using consoles, SSH, custom adapters, or HostLink.
 
 `windows-pwsh-admin` is console-only and requires raw bang commands. Read the profile document for its UAC binding procedure. If an apply ends with `waiting for UAC`, approve the existing prompt and repeat the `host.open(...)` binding on the same flow; pending startup is preserved. Do not request a second elevation.
+
+Authenticated remote Hosts are listed as `kind: "remote-host"` profiles with `readme` and `host_apply` capabilities. Add one via `node scripts/host-remote-login.mjs add host-b --url "https://example/mcp?scope=host"`, then use `await host.remote.host_apply("host-b", source)` or `!! host-b host_apply result` through `!! <EOF>`. A remote failure throws and its traceback is included in the outer Host error. Read `host.doc("profiles")` and `host.doc("bang")` for details.
 
 Raw cells are recognized at column 1 before JavaScript parsing, even inside comments or template strings. An unbound `run` or `console` cell emits a bounded result summary; bind its result when later JavaScript needs the full record. For a missing `! <EOF>` on an otherwise complete long cell, retry the complete cell once before splitting it into many writes. Read `host.doc("bang")` before composing raw file edits or console bindings.
 
@@ -87,7 +89,7 @@ The topic index is listed here so you can choose directly. Read the relevant doc
 
 - `host.doc("runtime")` — state, timers, failure traces, and output projection.
 - `host.doc("profiles")` / `host.profiles.doc()` — execution profiles, consoles, UAC, SSH, and HostLink.
-- `host.doc("bang")` — raw run/console/write/patch grammar and result binding.
+- `host.doc("bang")` - raw run/console/write/patch/readme/host_apply grammar and nested delimiters.
 - `host.doc("files")` — workspace routing, text/bytes, patches, and source discovery.
 - `host.doc("messaging")` — peer mail, history, listeners, and Self provider binding.
 - `host.doc("tasks")` — persistent work, claims, reports, threads, and timeout observation.

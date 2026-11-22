@@ -1,6 +1,6 @@
 const TARGET_RE = /^(?:[A-Za-z_$][A-Za-z0-9_$]*|host\.ns\.[A-Za-z_$][A-Za-z0-9_$]*)$/;
 const PROFILE_RE = /^[a-z][a-z0-9-]*$/;
-const OPERATIONS = new Set(["run", "console", "write", "patch"]);
+const OPERATIONS = new Set(["run", "console", "write", "patch", "readme", "host_apply"]);
 const RESERVED_BARE_TARGETS = new Set([
   "await",
   "break",
@@ -101,9 +101,9 @@ function requireTarget(line, target) {
   return target;
 }
 
-function parseHeader(line) {
-  if (line.text === "! <EOF>") invalid(line, "unexpected ! <EOF>");
-  const body = line.text.slice(2);
+function parseHeader(line, marker) {
+  if (line.text === `${marker} <EOF>`) invalid(line, `unexpected ${marker} <EOF>`);
+  const body = line.text.slice(marker.length + 1);
   if (!body) invalid(line, "empty bang header");
 
   if (!/[ \t]/.test(body)) {
@@ -143,7 +143,7 @@ function parseHeader(line) {
   const operationEnd = afterProfile.search(/[ \t]/);
   const operation = operationEnd < 0 ? afterProfile : afterProfile.slice(0, operationEnd);
   if (!OPERATIONS.has(operation)) {
-    invalid(line, `unknown operation ${JSON.stringify(operation)}; expected run, console, write, or patch`);
+    invalid(line, `unknown operation ${JSON.stringify(operation)}; expected run, console, write, patch, readme, or host_apply`);
   }
   const rest = operationEnd < 0 ? "" : afterProfile.slice(operationEnd + 1);
 
@@ -155,7 +155,7 @@ function parseHeader(line) {
     if (!rest) invalid(line, "write requires a path");
     return { operation, profile, path: rest };
   }
-  if (operation === "run" && !rest) {
+  if (["run", "readme", "host_apply"].includes(operation) && !rest) {
     return { operation, profile, target: null, shorthand: false };
   }
   if (operation === "console") {
@@ -182,10 +182,10 @@ function dispatcherNameFor(source) {
 
 function statementFor(cell, index, dispatcherName) {
   const call = `${dispatcherName}`;
-  if (cell.operation === "run") {
+  if (["run", "readme", "host_apply"].includes(cell.operation)) {
     return cell.target
-      ? `{ ${cell.target} = await ${call}.run(${index}); }`
-      : `{ await ${call}.run(${index}); }`;
+      ? `{ ${cell.target} = await ${call}.${cell.operation}(${index}); }`
+      : `{ await ${call}.${cell.operation}(${index}); }`;
   }
   if (cell.operation === "write") return `{ await ${call}.write(${index}); }`;
   if (cell.operation === "patch") return `{ await ${call}.patch(${index}); }`;
@@ -211,20 +211,22 @@ export function transformBangCells(input) {
 
   for (let index = 0; index < lines.length; index += 1) {
     const headerLine = lines[index];
-    if (!headerLine.text.startsWith("! ")) continue;
+    const marker = /^(!+) /.exec(headerLine.text)?.[1];
+    if (!marker) continue;
     const currentBangIndex = ++bangIndex;
     let header;
     try {
-      header = parseHeader(headerLine);
+      header = parseHeader(headerLine, marker);
     } catch (error) {
       if (error instanceof BangSyntaxError && error.bangIndex == null) error.setBangIndex(currentBangIndex);
       throw error;
     }
     let eofIndex = index + 1;
-    while (eofIndex < lines.length && lines[eofIndex].text !== "! <EOF>") eofIndex += 1;
+    const terminator = `${marker} <EOF>`;
+    while (eofIndex < lines.length && lines[eofIndex].text !== terminator) eofIndex += 1;
     if (eofIndex >= lines.length) {
       throw new BangSyntaxError(
-        "missing ! <EOF>; if this was an intended complete long payload, retry the same full cell once before splitting it—an incomplete generation can look exactly like a missing terminator",
+        `missing ${terminator}; if this was an intended complete long payload, retry the same full cell once before splitting it-an incomplete generation can look exactly like a missing terminator`,
         headerLine.number,
         currentBangIndex,
       );

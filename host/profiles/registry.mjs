@@ -3,6 +3,7 @@ import { listHostEnvironments } from "../environments.mjs";
 import { adapterProfileDriver } from "./adapter.mjs";
 import { hostLinkProfileDriver, hostLinkProfileNames, listConnectedProfiles } from "./hostlink.mjs";
 import { localProfileDriver, localProfileInfo } from "./local.mjs";
+import { listRemoteHostProfiles, remoteHostProfileDriver } from "./remote.mjs";
 
 // Every profile name resolves to a driver, and the kernel dispatches only on
 // what the driver declares:
@@ -31,7 +32,7 @@ export function registeredProfileDriver(on, flowProfiles = null) {
 }
 
 export function lookupProfileDriver(on, flowProfiles = null) {
-  return registeredProfileDriver(on, flowProfiles) || localProfileDriver(on);
+  return registeredProfileDriver(on, flowProfiles) || remoteHostProfileDriver(on) || localProfileDriver(on);
 }
 
 export function capabilityMissing(on, capability) {
@@ -64,6 +65,7 @@ export function listProfileInfos(flowProfiles = null) {
   return [
     ...listHostEnvironments().map(localProfileInfo),
     ...listConnectedProfiles(),
+    ...listRemoteHostProfiles(),
     ...[...(flowProfiles?.values?.() ?? [])].map((profile) => adapterProfileDriver(profile).info),
   ];
 }
@@ -73,6 +75,8 @@ export function profileInfo(name, flowProfiles = null) {
   const on = String(name ?? "").trim().toLowerCase();
   const registered = registeredProfileDriver(on, flowProfiles);
   if (registered) return registered.info;
+  const remote = remoteHostProfileDriver(on);
+  if (remote) return remote.info;
   const builtin = listHostEnvironments().find((item) => item.on === on);
   return builtin ? localProfileInfo(builtin) : null;
 }
@@ -84,5 +88,8 @@ export function assertFlowProfileNameFree(on) {
   }
   if (hostLinkProfileDriver(on)) {
     throw new Error(`profile ${JSON.stringify(on)} is connected through HostLink and cannot be shadowed by a flow-local profile`);
+  }
+  if (remoteHostProfileDriver(on)) {
+    throw new Error(`profile ${JSON.stringify(on)} is a remote Host and cannot be shadowed by a flow-local profile`);
   }
 }
