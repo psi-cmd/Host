@@ -1,0 +1,6 @@
+/target/
+/system-ocr.node
+/cargo-build.log
+/cargo-build.err
+/cargo-build.done
+/test-results.tap

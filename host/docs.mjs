@@ -11,6 +11,7 @@ const topics = new Map([
   ["messaging", ["Peer mail, history, listeners, and Self provider binding", "host/messaging.md"]],
   ["tasks", ["Persistent work, claims, reports, threads, and timeout observation", "host/tasks.md"]],
   ["observe", ["Images/audio and inline versus media-handle transport", "host/observe.md"]],
+  ["ocr", ["Local OCR for screenshots and image bytes", "host/ocr.md"]],
   ["automation", ["Browser, CDP, desktop, and GUI handle semantics", "host/automation.md"]],
   ["frida", ["Sessions, control endpoints, byte results, and native probes", "host/frida.md"]],
   ["mcp", ["Configured nested MCP clients and their README latch", "host/mcp.md"]],

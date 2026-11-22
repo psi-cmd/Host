@@ -12,6 +12,7 @@ import {
   launchHostBrowser,
 } from "./browser.mjs";
 import { turnstileApplyGate } from "./turnstile.mjs";
+import { recognizeOcr } from "./ocr.mjs";
 import {
   attachHostCdp,
   closeAllHostCdpSessions,
@@ -1108,6 +1109,10 @@ export function createHostApi(
       audio(input, opts = {}) {
         return observeMedia("audio", decodeObservedAudio, input, opts);
       },
+    },
+    ocr(input, options = {}) {
+      if (!applyGate.active) throw new HostEditError("host.ocr is only valid during this apply", flowId);
+      return recognizeOcr(input, options, { readPath: (file) => fsFor().readBytes(file) });
     },
     async open(opts = {}, diagnostics = null) {
       if (!applyGate.active) {

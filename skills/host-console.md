@@ -69,7 +69,7 @@ The apply deadline does not itself stop an in-flight console command. Inspect th
 
 `setTimeout` / `clearTimeout` are apply-scoped: awaited timers work, but pending timers are cancelled when the apply ends. Do not use an un-awaited timer to schedule future background work.
 
-Use `seek(patterns, {maxChars?})` on large strings instead of returning entire files/logs. It projects bounded matching context, not exhaustive search results. Use `host.observe.image(...)` / `host.observe.audio(...)` for media; do not return raw buffers or base64. Their JSON stub is not the image/audio itself: inline mode emits sibling media blocks; handle mode requires the direct Host `media({ids})` tool to retrieve the content.
+Use `seek(patterns, {maxChars?})` on large strings instead of returning entire files/logs. It projects bounded matching context, not exhaustive search results. Use `host.observe.image(...)` / `host.observe.audio(...)` for media; do not return raw buffers or base64. Their JSON stub is not the image/audio itself: inline mode emits sibling media blocks; handle mode requires the direct Host `media({ids})` tool to retrieve the content. For local screenshot text and pixel word boxes use `await host.ocr(image, { language? })` (see `host.doc("ocr")`).
 
 ## Coordination and automation boundaries
 
@@ -92,6 +92,7 @@ The topic index is listed here so you can choose directly. Read the relevant doc
 - `host.doc("messaging")` — peer mail, history, listeners, and Self provider binding.
 - `host.doc("tasks")` — persistent work, claims, reports, threads, and timeout observation.
 - `host.doc("observe")` — images/audio and inline versus media-handle transport.
+- `host.doc("ocr")` — Windows native OCR, image inputs, recognized text and pixel coordinates.
 - `host.doc("automation")` — browser, CDP, desktop, and GUI handle semantics.
 - `host.doc("frida")` — native sessions, control endpoints, byte results, and probes.
 - `host.doc("mcp")` — configured nested MCP clients and their README latch.
