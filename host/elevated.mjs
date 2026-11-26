@@ -204,6 +204,28 @@ export function listElevatedCapabilities() {
   return out;
 }
 
+// meta.json "selfProvider": true marks a Host Self provider. The kernel
+// persists its binding and, after restart, calls its restoreSelf(saved).
+export function isSelfProviderCapability(name) {
+  try { return readMeta(normalizeElevatedName(name)).selfProvider === true; }
+  catch { return false; }
+}
+
+// meta.json "startup": "<file>.mjs" names a module whose default export Host
+// calls once after process start with { name, cacheDir, load(host?) }.
+export function listElevatedStartupHooks() {
+  const hooks = [];
+  for (const { name } of listElevatedCapabilities()) {
+    let meta;
+    try { meta = readMeta(name); } catch { continue; }
+    if (typeof meta.startup !== "string" || !meta.startup.trim()) continue;
+    const file = path.resolve(itemDir(name), meta.startup);
+    if (path.dirname(file) !== path.resolve(itemDir(name))) throw new Error(`elevated startup for ${JSON.stringify(name)} must be a file in its folder.`);
+    hooks.push({ name, file, cacheDir: elevatedCapabilityCacheDir(name) });
+  }
+  return hooks;
+}
+
 export function readElevatedDoc(name) {
   const key = normalizeElevatedName(name);
   const meta = readMeta(key);

@@ -75,6 +75,7 @@ import {
 } from "./task-store.mjs";
 import { invalidateReadmeReceipt, restoreReadmeReceipt } from "./readme-receipts.mjs";
 import {
+  isSelfProviderCapability,
   listElevatedCapabilities,
   loadElevatedCapability,
   readElevatedDoc,
@@ -371,7 +372,7 @@ function setInboxOnMailListener(flowId, callback) {
 function bindHostSelf(flowId, { provider, activeReceive, target = null, senders = undefined, transfer = false } = {}) {
   const kind = String(provider || "").trim();
   if (!kind) throw new HostEditError("host self binding requires a provider.", flowId);
-  const store = kind === "chatgpt" || kind === "claude" ? selfBindingStore() : null;
+  const store = isSelfProviderCapability(kind) ? selfBindingStore() : null;
   const persisted = store?.get(flowId) || null;
   const current = hostSelfBindings.get(flowId);
   const priorProvider = current?.provider || persisted?.provider || null;
@@ -396,10 +397,25 @@ function bindHostSelf(flowId, { provider, activeReceive, target = null, senders 
   return { id: flowId, provider: kind, activeReceive: Boolean(activeReceive) };
 }
 
+function hostSelfProviderOf(flowId) {
+  const id = String(flowId);
+  return hostSelfBindings.get(id)?.provider || selfBindingStore().get(id)?.provider || null;
+}
+
+// The durable sender allowlist of a flow's Self. A provider replaces it only
+// while it is the persisted provider of that flow; otherwise nothing changes.
+function setHostSelfSenders(flowId, senders, { provider } = {}) {
+  const store = selfBindingStore();
+  const saved = store.get(flowId);
+  if (!saved || (provider && saved.provider !== provider)) return false;
+  store.setSenders(flowId, [...senders]);
+  return true;
+}
+
 function createHostSelfApi(flowId) {
   return Object.freeze({
     get id() { return flowId; },
-    get provider() { return hostSelfBindings.get(flowId)?.provider || selfBindingStore().get(flowId)?.provider || null; },
+    get provider() { return hostSelfProviderOf(flowId); },
     get activeReceive() {
       const implementation = hostSelfBindings.get(flowId)?.activeReceive;
       if (!implementation || ["add", "remove", "list"].some((name) => typeof implementation[name] !== "function")) {
@@ -1263,6 +1279,17 @@ export function createHostApi(
     },
     _bindSelf(binding) {
       return bindHostSelf(flowId, binding);
+    },
+    // Self state for provider capabilities: this flow's durable allowlist, and
+    // which provider owns any flow (a provider stops waking a flow it lost).
+    _selfSenders() {
+      return selfBindingStore().get(flowId)?.senders || null;
+    },
+    _setSelfSenders(senders, options) {
+      return setHostSelfSenders(flowId, senders, options);
+    },
+    _selfProviderOf(otherFlowId) {
+      return hostSelfProviderOf(otherFlowId);
     },
     task: createHostTaskApi(flowId),
     _allocateFlowId() {

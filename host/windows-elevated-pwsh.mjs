@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { encodePowerShellCommand, psSingleQuote } from "./shell-quote.mjs";
 
 function pipePath(token, channel) {
-  return "\\\\.\\pipe\\chatgpt-host-admin-" + token + "-" + channel;
+  return "\\\\.\\pipe\\host-admin-" + token + "-" + channel;
 }
 
 function helperScript({ exe, stdinPipe, stdoutPipe, stderrPipe, hostCommandEncoded }) {

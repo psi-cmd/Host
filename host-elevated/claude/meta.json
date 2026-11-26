@@ -2,5 +2,6 @@
   "name": "claude",
   "summary": "Bind the current Host flow to the current Claude Code session and actively wake it on subscribed Host mail through Claude Code Channels.",
   "usageLine": "Claude Code pairing adapter: the local host-mail-channel supplies channelId; call self({channelId}) once, then host.self.activeReceive can wake this session on subscribed Host mail.",
-  "requires": []
+  "requires": [],
+  "selfProvider": true
 }

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { hostCachePath } from "./cache-paths.mjs";
+import { hostCachePath } from "#host/cache-paths.mjs";
 
 export const DEFAULT_CLAUDE_CHANNEL_REGISTRY_DIR =
   process.env.HOST_CLAUDE_CHANNEL_REGISTRY_DIR ||

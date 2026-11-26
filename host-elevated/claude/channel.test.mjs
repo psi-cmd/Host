@@ -13,8 +13,8 @@ import {
   newClaudeChannelId,
   readClaudeChannelRegistration,
   sendClaudeChannelWake,
-} from "./claude-channel-registry.mjs";
-import { createClaudeChannelMcpServer, startClaudeChannelWakeServer } from "./claude-channel-server.mjs";
+} from "./channel-registry.mjs";
+import { createClaudeChannelMcpServer, startClaudeChannelWakeServer } from "./channel-server.mjs";
 
 test("Claude channel MCP advertises the channel capability and pairing instructions", async () => {
   const channelId = "cc_channel_TEST123";
@@ -73,7 +73,7 @@ test("stdio Channel sends its one-time pairing event after MCP initialization", 
   const client = new Client({ name: "claude-code-test", version: "0.0.0" });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [path.join(process.cwd(), "host", "claude-channel-server.mjs")],
+    args: [path.join(process.cwd(), "host-elevated", "claude", "channel-server.mjs")],
     cwd: process.cwd(),
     env: {
       ...process.env,
@@ -126,7 +126,7 @@ test("resuming the same Claude session reuses its Channel id without sending pai
     const client = new Client({ name: "claude-code-test", version: "0.0.0" });
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [path.join(process.cwd(), "host", "claude-channel-server.mjs")],
+      args: [path.join(process.cwd(), "host-elevated", "claude", "channel-server.mjs")],
       cwd: process.cwd(),
       env: { ...process.env, HOST_CLAUDE_CHANNEL_REGISTRY_DIR: registryDir, CLAUDE_CODE_SESSION_ID: sessionId },
       stderr: "pipe",

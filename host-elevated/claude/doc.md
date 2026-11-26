@@ -8,7 +8,7 @@ Pairing is supplied by the local `host-mail-channel` MCP Channel. Each Claude Co
 
 When matching Host mail becomes observable while this flow has no active Host apply, the listener POSTs only a wake to the paired local channel. The Channel injects exactly `@host Mail Received.` into this Claude session. The mail body is never copied into the Channel; it remains in Host and arrives through the next ordinary Host result's `mail[]`. Multiple queued messages may coalesce into one wake, and Channel transport acceptance is not treated as mail acknowledgement.
 
-The local Channel is separate from the ordinary Host MCP connection. This matters when Claude reaches Host through an HTTP MCP endpoint: Claude Code Channels are local stdio MCP subprocesses. During the research preview, configure this repository's `host/claude-channel-server.mjs` as a local MCP server (for example named `host-mail-channel`) and start Claude Code with `--dangerously-load-development-channels server:host-mail-channel`.
+The local Channel is separate from the ordinary Host MCP connection. This matters when Claude reaches Host through an HTTP MCP endpoint: Claude Code Channels are local stdio MCP subprocesses. During the research preview, configure this repository's `host-elevated/claude/channel-server.mjs` as a local MCP server (for example named `host-mail-channel`) and start Claude Code with `--dangerously-load-development-channels server:host-mail-channel`.
 
 The binding, sender list and Host listener are process-local. Restarting Host clears them; restarting/resuming Claude creates a new local channel and its pairing event re-arms the current flow.
 

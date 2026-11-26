@@ -12,7 +12,7 @@ import {
   newClaudeChannelId,
   removeClaudeChannelRegistration,
   writeClaudeChannelRegistration,
-} from "./claude-channel-registry.mjs";
+} from "./channel-registry.mjs";
 
 const WAKE_CONTENT = "@host Mail Received.";
 

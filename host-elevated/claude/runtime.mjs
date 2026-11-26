@@ -1,6 +1,5 @@
 import { processServices } from "#host/services.mjs";
-import { readClaudeChannelRegistration, sendClaudeChannelWake } from "#host/claude-channel-registry.mjs";
-import { selfBindingStore } from "#host/self-binding-store.mjs";
+import { readClaudeChannelRegistration, sendClaudeChannelWake } from "./channel-registry.mjs";
 
 const ACTIVE_RECEIVE_KEY = "host.claude-active-receive.v1";
 const FLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -15,17 +14,19 @@ function states() {
   return processServices.map(ACTIVE_RECEIVE_KEY);
 }
 
-export function createClaudeCapability({ host, channelRegistry = null, cacheDir = null } = {}) {
+export function createClaudeCapability({ host, channelRegistry = null } = {}) {
   if (!host || typeof host !== "object") throw new TypeError("Claude elevated requires Host.");
   const flowId = normalizeFlowId(host.id);
   const resolveChannel = channelRegistry?.read || readClaudeChannelRegistration;
   const wakeChannel = channelRegistry?.wake || sendClaudeChannelWake;
   // Host Self identity and mail authority are provider-neutral. Claude holds
-  // only its in-process channel callback, never the authoritative allowlist.
-  const subscriptions = cacheDir ? selfBindingStore() : null;
+  // only its in-process channel callback; Host keeps the durable allowlist.
+  function savedSenders() {
+    return host?._selfSenders?.() || null;
+  }
 
-  function persist(current) {
-    subscriptions?.setSenders(flowId, [...current.senders]);
+  function persist(senders) {
+    host?._setSelfSenders?.(senders, { provider: "claude" });
   }
 
   function state() {
@@ -35,8 +36,7 @@ export function createClaudeCapability({ host, channelRegistry = null, cacheDir 
   function ensureState() {
     let current = state();
     if (!current) {
-      const saved = subscriptions?.get(flowId);
-      current = { flowId, channelId: null, senders: new Set(saved?.senders || []), listenerInstalled: false };
+      current = { flowId, channelId: null, senders: new Set(savedSenders() || []), listenerInstalled: false };
       states().set(flowId, current);
     }
     return current;
@@ -70,11 +70,11 @@ export function createClaudeCapability({ host, channelRegistry = null, cacheDir 
     const before = current.senders.size;
     current.senders.add(sender);
     try {
-      persist(current);
+      persist([...current.senders]);
       installListener(current);
     } catch (error) {
       if (current.senders.size !== before) current.senders.delete(sender);
-      try { persist(current); } catch {}
+      try { persist([...current.senders]); } catch {}
       throw error;
     }
     return Object.freeze({ added: current.senders.size !== before, flowId: sender, flows: Object.freeze([...current.senders]) });
@@ -88,7 +88,7 @@ export function createClaudeCapability({ host, channelRegistry = null, cacheDir 
     const current = state();
     if (!current) return Object.freeze({ removed: false, flowId: sender, flows: Object.freeze([]) });
     if (!current.senders.has(sender)) return Object.freeze({ removed: false, flowId: sender, flows: Object.freeze([...current.senders]) });
-    if (subscriptions?.get(flowId)) subscriptions.setSenders(flowId, [...current.senders].filter((item) => item !== sender));
+    persist([...current.senders].filter((item) => item !== sender));
     const removed = current.senders.delete(sender);
     const flows = Object.freeze([...current.senders]);
     if (!current.senders.size && current.listenerInstalled) {
@@ -133,9 +133,9 @@ export function createClaudeCapability({ host, channelRegistry = null, cacheDir 
     host._bindSelf({ provider: "claude", activeReceive,
       target: { channelId: registration.channelId || requested }, transfer: options?.channelId != null });
     current.channelId = registration.channelId || requested;
-    const saved = subscriptions?.get(flowId);
-    if (saved?.senders) current.senders = new Set(saved.senders);
-    persist(current);
+    const saved = savedSenders();
+    if (saved) current.senders = new Set(saved);
+    persist([...current.senders]);
     // Host may have retired an old provider callback during transfer.
     current.listenerInstalled = false;
     if (current.senders.size) installListener(current);
@@ -144,6 +144,13 @@ export function createClaudeCapability({ host, channelRegistry = null, cacheDir 
 
   return Object.freeze({
     self,
+    // Host startup (meta.json "selfProvider"): rebind the persisted channel.
+    restoreSelf(saved) {
+      const channelId = saved?.target?.channelId;
+      if (!channelId) throw new Error("Missing persisted Claude channel id.");
+      self({ channelId });
+      return true;
+    },
     status() {
       const current = state();
       return Object.freeze({

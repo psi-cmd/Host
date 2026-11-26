@@ -12,7 +12,7 @@ import { startHostAttachServer } from "./attach-server.mjs";
 import { startHostLinkServer } from "./link-server.mjs";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
 import { logHostApply, logHostReadme } from "./apply-log.mjs";
-import { restoreChatGPTMailAtStartup } from "./chatgpt-mail-startup.mjs";
+import { runCapabilityStartupHooks } from "./capability-startup.mjs";
 import { restoreSelfBindingsAtStartup } from "./self-startup.mjs";
 import {
   allocateFlowId,
@@ -355,10 +355,10 @@ async function startStdio() {
     );
     startupPhase = "stdio-mcp-startup";
     await server.connect(transport);
-    // Register durable ChatGPT receive-flow listeners even if no agent reloads
-    // its elevated capability after Host restarts. Do not block MCP startup.
+    // Capability startup hooks (e.g. durable mail-wake listeners), then each
+    // persisted Self's provider callback. Do not block MCP startup.
     void (async () => {
-      await restoreChatGPTMailAtStartup();
+      await runCapabilityStartupHooks();
       await restoreSelfBindingsAtStartup();
     })().catch((error) => logHostMcpUnhandled("mail-and-self-restore", error));
   } catch (error) {
