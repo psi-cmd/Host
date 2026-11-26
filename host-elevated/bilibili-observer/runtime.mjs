@@ -717,10 +717,11 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
   const ASR_PROFILE = { on: "wsl-ubuntu" };
   const ASR_WORKER = windowsPathToWslPath(fileURLToPath(workerUrl));
   const ASR_CACHE_DIR = windowsPathToWslPath(runtimeCacheDir);
-  const ASR_PY = "/home/psi-cmd/miniconda3/envs/whisper_server/bin/python";
-  const ASR_PYTHONPATH = "/home/psi-cmd/.cache/asr-bench/faster-whisper-py";
-  const ASR_LD =
-    "/home/psi-cmd/miniconda3/envs/whisper_server/lib:/home/psi-cmd/miniconda3/envs/whisper_server/lib/python3.12/site-packages/torch/lib";
+  // Paths under the WSL user's $HOME, emitted as shell words that expand there.
+  const homeWords = (...parts) => parts.map((part) => '"$HOME"/' + shq(part)).join(":");
+  const ASR_PY = homeWords("miniconda3/envs/whisper_server/bin/python");
+  const ASR_PYTHONPATH = homeWords(".cache/asr-bench/faster-whisper-py");
+  const ASR_LD = homeWords("miniconda3/envs/whisper_server/lib", "miniconda3/envs/whisper_server/lib/python3.12/site-packages/torch/lib");
   const estimateAsrSeconds = (duration) => Math.max(3, Math.ceil(2 + (Number(duration) || 0) / 70 + (Number(duration) || 0) / 300));
   const publicTranscriptState = (state, opts = {}) => {
     if (!state || typeof state !== "object") return state;
@@ -764,11 +765,11 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
       " HOST_ELEVATED_CACHE_DIR=" +
       shq(ASR_CACHE_DIR) +
       " PYTHONPATH=" +
-      shq(ASR_PYTHONPATH) +
+      ASR_PYTHONPATH +
       " LD_LIBRARY_PATH=" +
-      shq(ASR_LD);
+      ASR_LD;
     const args =
-      shq(ASR_PY) +
+      ASR_PY +
       " " +
       shq(ASR_WORKER) +
       " --job " +

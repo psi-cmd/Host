@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -192,8 +193,8 @@ export default async ({ host, backendFactory, background } = {}) => {
   host.ns.gitnexusBackendClients = backendClients;
   const WSL = "wsl-ubuntu";
   const WIN = "windows-bash";
-  const DEFAULT_WSL_CWD = "/home/psi-cmd/projects";
-  const DEFAULT_WIN_CWD = "C:/Users/me/projects";
+  const DEFAULT_WSL_CWD = "/home/" + (String(process.env.MCP_WSL_USER || "").trim() || os.userInfo().username) + "/projects";
+  const DEFAULT_WIN_CWD = path.join(os.homedir(), "projects").replace(/\\/g, "/");
   const isWindowsPath = (p) => /^[A-Za-z]:[\\/]/.test(String(p || "")) || /^\\\\/.test(String(p || ""));
   const isMntWindowsPath = (p) => /^\/mnt\/[A-Za-z](?:\/|$)/.test(String(p || ""));
   const mntToWindows = (p) => {

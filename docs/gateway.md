@@ -142,7 +142,7 @@ under its own scope:
     "host/realm": {
       "name": "example",
       "README_FIRST": "skills/host-realms/example.md",
-      "workspace": { "on": "windows-bash", "cwd": "C:/Users/me/projects/ExampleProject" }
+      "workspace": { "on": "windows-bash", "cwd": "C:/src/example-project" }
     }
   },
   "upstream": { "...": "same as host" },

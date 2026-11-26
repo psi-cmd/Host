@@ -15,7 +15,7 @@ import {
 } from "./fs.mjs";
 import { applyChunksToText, detectNewline, parsePatch, PatchParseError, seekSequence } from "./v4a.mjs";
 
-const UBUNTU_FILE_ENV = Object.freeze({ on: "wsl-ubuntu", platform: "wsl", distro: "Ubuntu", user: "psi-cmd" });
+const UBUNTU_FILE_ENV = Object.freeze({ on: "wsl-ubuntu", platform: "wsl", distro: "Ubuntu", user: "dev" });
 const WINDOWS_FILE_ENV = Object.freeze({ on: "windows-bash", platform: "windows", distro: "Windows", user: "Windows" });
 
 async function withTempDir(fn) {
@@ -33,7 +33,7 @@ test("classifyHostPath splits Windows, POSIX, UNC, and relative", () => {
   assert.equal(classifyHostPath("C:/Users/a"), "windows");
   assert.equal(classifyHostPath("\\\\wsl$\\Ubuntu\\home\\a"), "wsl-unc");
   assert.equal(classifyHostPath("/mnt/c/Users/a"), "mnt-drive");
-  assert.equal(classifyHostPath("/home/psi-cmd/a"), "posix");
+  assert.equal(classifyHostPath("/home/dev/a"), "posix");
   assert.equal(classifyHostPath("~/work"), "home");
   assert.equal(classifyHostPath("src/a.ts"), "relative");
 });
@@ -44,28 +44,28 @@ test("resolveHostPath has no implicit WSL distro", () => {
   assert.equal(mnt.native, "C:\\Users\\foo");
 
   if (process.platform === "win32") {
-    assert.throws(() => resolveHostPath("/home/psi-cmd/work"), /has no environment/);
+    assert.throws(() => resolveHostPath("/home/dev/work"), /has no environment/);
     assert.throws(() => resolveHostPath("~/app"), /has no environment/);
   }
 
-  const posix = resolveHostPath("/home/psi-cmd/work", { environment: UBUNTU_FILE_ENV });
+  const posix = resolveHostPath("/home/dev/work", { environment: UBUNTU_FILE_ENV });
   assert.equal(posix.kind, "wsl");
   assert.equal(posix.on, "wsl-ubuntu");
   assert.equal(posix.distro, "Ubuntu");
-  assert.equal(posix.posix, "/home/psi-cmd/work");
+  assert.equal(posix.posix, "/home/dev/work");
   if (process.platform === "win32") {
-    assert.equal(posix.native, "\\\\wsl$\\Ubuntu\\home\\psi-cmd\\work");
+    assert.equal(posix.native, "\\\\wsl$\\Ubuntu\\home\\dev\\work");
   }
 
   const home = resolveHostPath("~/app", { environment: UBUNTU_FILE_ENV });
-  assert.equal(home.posix, "/home/psi-cmd/app");
+  assert.equal(home.posix, "/home/dev/app");
 });
 
 test("explicit environment fences self-describing paths", () => {
-  const ubuntu = resolveHostPath("\\\\wsl$\\Ubuntu\\home\\psi-cmd\\a", { environment: UBUNTU_FILE_ENV });
+  const ubuntu = resolveHostPath("\\\\wsl$\\Ubuntu\\home\\dev\\a", { environment: UBUNTU_FILE_ENV });
   assert.equal(ubuntu.on, "wsl-ubuntu");
   assert.throws(
-    () => resolveHostPath("\\\\wsl$\\Debian\\home\\psi-cmd\\a", { environment: UBUNTU_FILE_ENV }),
+    () => resolveHostPath("\\\\wsl$\\Debian\\home\\dev\\a", { environment: UBUNTU_FILE_ENV }),
     /belongs to wsl-debian, not wsl-ubuntu/i,
   );
   assert.throws(() => resolveHostPath("C:/tmp/a", { environment: UBUNTU_FILE_ENV }), /belongs to windows/);
@@ -86,9 +86,9 @@ test("explicit environment fences self-describing paths", () => {
 
 test("relative paths inherit workspace environment and reject an explicit mismatch", () => {
   assert.throws(() => resolveHostPath("src/a.ts"), /workspace\.set/);
-  const workspace = resolveHostPath("/home/psi-cmd/work", { environment: UBUNTU_FILE_ENV });
+  const workspace = resolveHostPath("/home/dev/work", { environment: UBUNTU_FILE_ENV });
   const joined = resolveHostPath("src/a.ts", { workspace });
-  assert.equal(joined.posix, "/home/psi-cmd/work/src/a.ts");
+  assert.equal(joined.posix, "/home/dev/work/src/a.ts");
   assert.equal(joined.on, "wsl-ubuntu");
   assert.throws(() => resolveHostPath("src/a.ts", { workspace, environment: WINDOWS_FILE_ENV }), /inherits workspace wsl-ubuntu/);
   assert.throws(() => resolveHostPath("../secret", { workspace }), /\.\./);

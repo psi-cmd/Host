@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { HOST_DEFAULT_WSL_USER } from "./defaults.mjs";
 import { installTurnstileGuard } from "./turnstile.mjs";
 
 export const DEFAULT_CAMOUFOX_INSTALL_DIR = path.join(os.homedir(), ".cache", "camoufox");
@@ -62,7 +63,7 @@ export function camoufoxWslDistro() {
 }
 
 export function camoufoxWslUser() {
-  return String(process.env.CAMOUFOX_WSL_USER || "psi-cmd").trim() || "psi-cmd";
+  return String(process.env.CAMOUFOX_WSL_USER || "").trim() || HOST_DEFAULT_WSL_USER;
 }
 
 export function wslCamoufoxEnvFromLaunchOpts(launchOpts = {}) {

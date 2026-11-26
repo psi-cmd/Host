@@ -2,13 +2,14 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { HOST_DEFAULT_WSL_USER } from "./defaults.mjs";
 import { resolveHostEnvironment, wslEnvironmentOn } from "./environments.mjs";
 import { shSingleQuote } from "./shell-quote.mjs";
 import { HostError } from "./errors.mjs";
 import { assertReplaceArgs, replaceExactText } from "./text-replace.mjs";
 import { applyChunksToText, parsePatch } from "./v4a.mjs";
 
-export const DEFAULT_FILE_WSL_USER = process.env.MCP_WSL_USER || (process.platform === "win32" ? "psi-cmd" : process.env.USER || "psi-cmd");
+export const DEFAULT_FILE_WSL_USER = HOST_DEFAULT_WSL_USER;
 export const MAX_FILE_CHARS = 8_000_000;
 
 const WIN_DRIVE_RE = /^(?:\/\/\?\/|\\\\\?\\)?[A-Za-z]:[\\/]/;
