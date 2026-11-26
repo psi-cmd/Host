@@ -15,10 +15,7 @@ import {
   resolveBrowserProfileDir,
   resolveCamoufoxProfileDir,
   camoufoxHeadless,
-  useWslCamoufoxBackend,
   setHostBrowserLaunchForTest,
-  windowsPathToWsl,
-  wslCamoufoxEnvFromLaunchOpts,
 } from "./browser.mjs";
 import { freezeJsonValue } from "./observe.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
@@ -137,56 +134,6 @@ test("camoufoxHeadless defaults true unless headless is false", () => {
   assert.equal(camoufoxHeadless({ headless: true }), true);
   assert.equal(camoufoxHeadless({ headless: "virtual" }), true);
   assert.equal(camoufoxHeadless({ headless: false }), false);
-});
-
-test("useWslCamoufoxBackend is opt-in; Windows defaults to native", () => {
-  if (process.platform !== "win32") {
-    assert.equal(useWslCamoufoxBackend(), false);
-    return;
-  }
-  const prev = process.env.CAMOUFOX_BACKEND;
-  try {
-    delete process.env.CAMOUFOX_BACKEND;
-    assert.equal(useWslCamoufoxBackend(), false);
-    process.env.CAMOUFOX_BACKEND = "windows";
-    assert.equal(useWslCamoufoxBackend(), false);
-    process.env.CAMOUFOX_BACKEND = "wsl";
-    assert.equal(useWslCamoufoxBackend(), true);
-    process.env.CAMOUFOX_BACKEND = "linux";
-    assert.equal(useWslCamoufoxBackend(), true);
-  } finally {
-    if (prev === undefined) delete process.env.CAMOUFOX_BACKEND;
-    else process.env.CAMOUFOX_BACKEND = prev;
-  }
-});
-
-test("wslCamoufoxEnvFromLaunchOpts forwards coop, addon, and eval flags", () => {
-  assert.deepEqual(wslCamoufoxEnvFromLaunchOpts({}), {});
-  const addon = "C:/src/host/host-elevated/doi-article/playwright-captcha-addon";
-  assert.deepEqual(
-    wslCamoufoxEnvFromLaunchOpts({
-      disable_coop: true,
-      mainWorldEval: true,
-      humanize: true,
-      addons: [addon],
-    }),
-    {
-      CAMOUFOX_DISABLE_COOP: "1",
-      CAMOUFOX_MAIN_WORLD_EVAL: "1",
-      CAMOUFOX_HUMANIZE: "1",
-      CAMOUFOX_ADDONS: JSON.stringify([windowsPathToWsl(addon)]),
-    },
-  );
-});
-
-test("wslCamoufoxEnvFromLaunchOpts forwards os, locale, and fingerprint", () => {
-  assert.equal(wslCamoufoxEnvFromLaunchOpts({ os: "windows" }).CAMOUFOX_OS, "windows");
-  assert.equal(wslCamoufoxEnvFromLaunchOpts({ os: ["windows", "macos"] }).CAMOUFOX_OS, JSON.stringify(["windows", "macos"]));
-  assert.equal(wslCamoufoxEnvFromLaunchOpts({ locale: "en-US" }).CAMOUFOX_LOCALE, "en-US");
-  assert.equal(
-    wslCamoufoxEnvFromLaunchOpts({ fingerprint: { navigator: { userAgent: "Mozilla/5.0" } } }).CAMOUFOX_FINGERPRINT,
-    JSON.stringify({ navigator: { userAgent: "Mozilla/5.0" } }),
-  );
 });
 
 test("playwrightJsonStub and freezeJsonValue do not dump a Page graph", () => {
