@@ -39,7 +39,6 @@ import {
   freezeJsonValue,
   mcpContentFromHostEdit,
 } from "./observe.mjs";
-import { storeHostMedia } from "./media-store.mjs";
 import {
   PROFILE_PROTOCOLS,
 } from "./profiles/protocols.mjs";
@@ -964,7 +963,6 @@ export function createHostApi(
     extraIds: new Set(),
     observations: [],
     deadlineMs: DEFAULT_EDIT_TIMEOUT_MS,
-    mediaMode: "inline",
   },
 ) {
   if (!flowId) throw new HostEditError("flow id is required");
@@ -999,14 +997,8 @@ export function createHostApi(
       throw HostEditError.wrap(error, flowId);
     }
     const observation = { observe: kind, mimeType: decoded.mimeType, bytes: decoded.bytes };
-    if (applyGate.mediaMode !== "handle") {
-      applyGate.observations.push(observation);
-      return decoded.stub;
-    }
-    const media = storeHostMedia(observation);
-    observation.id = media.id;
     applyGate.observations.push(observation);
-    return { ...decoded.stub, id: media.id };
+    return decoded.stub;
   };
   const hostApi = {
     doc: readHostDoc,
@@ -1769,17 +1761,12 @@ function failWithSession(sessionId, error, traceback = "") {
  * `host.open({ on })` handles assigned to own keys of `host.ns`). Each apply
  * is a new JS evaluation.
  */
-export async function runHostEdit(edit, { timeoutMs, id, mediaMode = "inline" } = {}) {
+export async function runHostEdit(edit, { timeoutMs, id } = {}) {
   const source = String(edit ?? "");
   if (!source.trim()) throw new HostEditError("edit must be a non-empty string.", normalizeFlowId(id));
   if (source.length > MAX_EDIT_CHARS) {
     throw new HostEditError(`edit exceeds ${MAX_EDIT_CHARS} characters.`, normalizeFlowId(id));
   }
-  const normalizedMediaMode = String(mediaMode ?? "inline").trim().toLowerCase();
-  if (normalizedMediaMode !== "inline" && normalizedMediaMode !== "handle") {
-    throw new HostEditError(`mediaMode must be \"inline\" or \"handle\", got ${JSON.stringify(mediaMode)}.`, normalizeFlowId(id));
-  }
-
   const sessionId = normalizeFlowId(id) || allocateFlowId();
   reservedFlowIds.delete(sessionId);
   const trace = createApplyTrace();
@@ -1807,7 +1794,6 @@ export async function runHostEdit(edit, { timeoutMs, id, mediaMode = "inline" } 
     extraIds: new Set(),
     observations: [],
     deadlineMs,
-    mediaMode: normalizedMediaMode,
     onMailAfterApplyCallback: undefined,
   };
   activeFlowApplies.set(sessionId, (activeFlowApplies.get(sessionId) || 0) + 1);

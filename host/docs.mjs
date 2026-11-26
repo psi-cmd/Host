@@ -11,7 +11,7 @@ const topics = new Map([
   ["files", ["profile routing, text/byte APIs, read projection, and patch hunk diagnostics", "host/files.md"]],
   ["messaging", ["peer mail, inbox history, listeners, and Self provider binding", "host/messaging.md"]],
   ["tasks", ["persistent work, claims, reports, threads, and timeout observation", "host/tasks.md"]],
-  ["observe", ["image/audio inputs and inline versus media-handle transport", "host/observe.md"]],
+  ["observe", ["image/audio inputs and how media reaches the client", "host/observe.md"]],
   ["ocr", ["local Windows OCR: image inputs, recognized text, and pixel word boxes", "host/ocr.md"]],
   ["automation", ["browser, CDP, desktop, and GUI handle semantics", "host/automation.md"]],
   ["frida", ["native sessions, control endpoints, byte results, and probes", "host/frida.md"]],

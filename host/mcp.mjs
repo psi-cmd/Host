@@ -14,7 +14,6 @@ import { closeAllHostMcpClients } from "./ns-mcp.mjs";
 import { logHostApply, logHostReadme } from "./apply-log.mjs";
 import { restoreChatGPTMailAtStartup } from "./chatgpt-mail-startup.mjs";
 import { restoreSelfBindingsAtStartup } from "./self-startup.mjs";
-import { getHostMedia } from "./media-store.mjs";
 import {
   allocateFlowId,
   closeAllHostSessions,
@@ -30,7 +29,6 @@ import { bindFlowRealm, parseHostRealm, readFlowRealm, resolveCallRealm } from "
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
-export const HOST_MEDIA_TOOL_NAME = "media";
 const HOST_SKILL_PATH = fileURLToPath(new URL("../skills/host-console.md", import.meta.url));
 const README_PINNED_HEADING = "## Pinned invariants";
 
@@ -193,42 +191,6 @@ export async function handleReadmeFirstTool({ id } = {}, { meta } = {}) {
   return { content: [{ type: "text", text: result.text }] };
 }
 
-export function normalizeHostMediaMode(value = "inline") {
-  const mode = String(value ?? "inline").trim().toLowerCase() || "inline";
-  if (mode !== "inline" && mode !== "handle") {
-    throw new Error(`HOST_MEDIA_MODE must be \"inline\" or \"handle\", got ${JSON.stringify(value)}.`);
-  }
-  return mode;
-}
-
-export function resolveHostMediaMode({ env = process.env, argv = process.argv.slice(2) } = {}) {
-  if (argv.includes("--media-handles")) return "handle";
-  return normalizeHostMediaMode(env.HOST_MEDIA_MODE || "inline");
-}
-
-export async function handleHostMediaTool({ ids } = {}) {
-  try {
-    const media = ids.map((id) => getHostMedia(id));
-    return {
-      content: media.map((item) => ({
-        type: item.observe,
-        mimeType: item.mimeType,
-        data: item.bytes.toString("base64"),
-      })),
-    };
-  } catch (error) {
-    return {
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify({ ids: ids ?? null, error: error instanceof Error ? error.message : String(error) }, null, 2),
-        },
-      ],
-    };
-  }
-}
-
 // Error details reach the client only when they are small, JSON-safe data.
 function safeDetails(details) {
   if (!details || typeof details !== "object") return null;
@@ -240,7 +202,7 @@ function safeDetails(details) {
   }
 }
 
-export async function handleHostEvalTool({ code, timeout, id }, { mediaMode = "inline", meta } = {}) {
+export async function handleHostEvalTool({ code, timeout, id }, { meta } = {}) {
   const started = Date.now();
   const idAllocated = id == null || String(id).trim() === "";
   try {
@@ -249,7 +211,7 @@ export async function handleHostEvalTool({ code, timeout, id }, { mediaMode = "i
     return realmErrorResult(id, error);
   }
   try {
-    const result = await runHostEdit(code, { timeoutMs: timeout, id, mediaMode });
+    const result = await runHostEdit(code, { timeoutMs: timeout, id });
     const readme = readmeTelemetry(result.id);
     void logHostApply({
       source: code,
@@ -300,8 +262,7 @@ export async function handleHostEvalTool({ code, timeout, id }, { mediaMode = "i
   }
 }
 
-export function createJsShellMcpServer({ mediaMode = "inline" } = {}) {
-  const normalizedMediaMode = normalizeHostMediaMode(mediaMode);
+export function createJsShellMcpServer() {
   const server = new McpServer({ name: "js-shell", version: "0.1.0" });
   server.registerTool(
     README_FIRST_TOOL_NAME,
@@ -355,32 +316,8 @@ export function createJsShellMcpServer({ mediaMode = "inline" } = {}) {
           ),
       },
     },
-    (args, extra) => handleHostEvalTool(args, { mediaMode: normalizedMediaMode, meta: extra?._meta }),
+    (args, extra) => handleHostEvalTool(args, { meta: extra?._meta }),
   );
-  if (normalizedMediaMode === "handle") {
-    server.registerTool(
-      HOST_MEDIA_TOOL_NAME,
-      {
-        title: "Host media",
-        description:
-          "Resolve opaque media ids returned by host_apply in handle mode. Returns the original images/audio as MCP media content blocks in input order.",
-        inputSchema: {
-          ids: z
-            .array(z.string().min(1).max(128))
-            .min(1)
-            .max(64)
-            .describe("Opaque Host media ids returned by host_apply, in the order their media should be returned."),
-        },
-        annotations: {
-          readOnlyHint: true,
-          openWorldHint: false,
-          destructiveHint: false,
-          idempotentHint: true,
-        },
-      },
-      handleHostMediaTool,
-    );
-  }
   return server;
 }
 
@@ -401,8 +338,7 @@ export function installHostMcpProcessGuards() {
 
 async function startStdio() {
   installHostMcpProcessGuards();
-  const mediaMode = resolveHostMediaMode();
-  const server = createJsShellMcpServer({ mediaMode });
+  const server = createJsShellMcpServer();
   const transport = new StdioServerTransport();
   let attachServer = null;
   let linkServer = null;
