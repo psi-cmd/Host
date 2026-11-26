@@ -1,14 +1,17 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const BACKEND_PREFIX = "@@GITNEXUS_HOST@@";
+const DEFAULT_QUERY_TIMEOUT_MS = 60000;
+const BACKEND_PROTOCOL_VERSION = 2;
 const BACKEND_WORKER_PATH = fileURLToPath(new URL("./gitnexus-backend-worker.mjs", import.meta.url));
 const toWslPath = (value) => String(value).replace(/^([A-Za-z]):[\\/]/, (_, drive) => "/mnt/" + drive.toLowerCase() + "/").replace(/\\/g, "/");
 
 class GitNexusHttpBackendClient {
   constructor({ key, port, token, drop }) { this.key = key; this.port = port; this.token = token; this.drop = drop; this.closed = false; }
-  async call(method, params, timeoutMs = 20000) {
+  async call(method, params, timeoutMs = DEFAULT_QUERY_TIMEOUT_MS) {
     if (this.closed) throw new Error("GitNexus WSL backend is closed");
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -41,6 +44,7 @@ class GitNexusBackendClient {
     this.stdout = "";
     this.stderr = "";
     this.closed = false;
+    this.protocolVersion = BACKEND_PROTOCOL_VERSION;
     this.ready = new Promise((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject; });
     this.readyTimer = setTimeout(() => this.fail(new Error("GitNexus backend worker startup timed out")), 15000);
     child.stdout.setEncoding("utf8");
@@ -66,6 +70,14 @@ class GitNexusBackendClient {
         this.resolveReady(msg);
         continue;
       }
+      if (msg.type === "started") {
+        const pending = this.pending.get(msg.id);
+        if (!pending || pending.started) continue;
+        pending.started = true;
+        clearTimeout(pending.timer);
+        pending.timer = setTimeout(() => this.expire(pending, "execution"), pending.timeoutMs);
+        continue;
+      }
       if (msg.type !== "result") continue;
       const pending = this.pending.get(msg.id);
       if (!pending) continue;
@@ -86,27 +98,44 @@ class GitNexusBackendClient {
     this.pending.clear();
     this.drop(this.key, this);
   }
-  async call(method, params, timeoutMs = 20000) {
+  expire(pending, phase) {
+    if (this.closed || !this.pending.has(pending.id)) return;
+    this.fail(new Error("GitNexus backend " + phase + " timed out after " +
+      (phase === "queue" ? pending.queueTimeoutMs : pending.timeoutMs) +
+      "ms: " + pending.method));
+    // The worker may still be running synchronously. Do not reuse it.
+    this.child.kill();
+  }
+  async call(method, params, timeoutMs = DEFAULT_QUERY_TIMEOUT_MS) {
     await this.ready;
     if (this.closed || !this.child.stdin.writable) throw new Error("GitNexus backend worker is not writable");
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error("GitNexus backend call timed out after " + timeoutMs + "ms: " + method)); }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      const queueTimeoutMs = Math.max(120000, timeoutMs * 3);
+      const pending = { id, method, timeoutMs, queueTimeoutMs, started: false, resolve, reject, timer: null };
+      pending.timer = setTimeout(() => this.expire(pending, "queue"), queueTimeoutMs);
+      this.pending.set(id, pending);
       this.child.stdin.write(JSON.stringify({ id, method, params }) + "\n", error => {
         if (!error) return;
         const pending = this.pending.get(id);
         if (!pending) return;
-        this.pending.delete(id); clearTimeout(timer); reject(error);
+        this.pending.delete(id); clearTimeout(pending.timer); reject(error);
       });
     });
   }
 }
 
+export { GitNexusBackendClient };
+
 const defaultBackendFactory = async ({ on, cwd, packageRoot, clientCache }) => {
   const key = on + "\u0000" + packageRoot;
   const prior = clientCache.get(key);
-  if (prior && !prior.closed) return prior;
+  if (prior && !prior.closed && prior.protocolVersion === BACKEND_PROTOCOL_VERSION) return prior;
+  if (prior && !prior.closed) {
+    if (prior.pending?.size > 0) return prior;
+    prior.child?.kill();
+    prior.fail(new Error("GitNexus backend protocol upgraded"));
+  }
   if (on.startsWith("wsl-")) throw new Error("WSL backends must be launched through the Host WSL profile");
   const child = spawn(process.execPath, [BACKEND_WORKER_PATH, packageRoot], { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const client = new GitNexusBackendClient(child, key, (k, value) => { if (clientCache.get(k) === value) clientCache.delete(k); });
@@ -117,6 +146,10 @@ const defaultBackendFactory = async ({ on, cwd, packageRoot, clientCache }) => {
 
 const AUTO_INDEX_SOURCE = readFileSync(new URL("./gitnexus-auto-index.cjs", import.meta.url), "utf8");
 const HOOK_MARKER = "# gitnexus-host-auto-index";
+// Hook wrappers may exec a hook under .git/hooks even when core.hooksPath
+// points elsewhere. Always resolve the effective helper, not dirname($0).
+const HOOK_HELPER_COMMAND = 'node "$(git rev-parse --path-format=absolute --git-path hooks 2>/dev/null)/gitnexus-auto-index.cjs" "$repo_root" "${0##*/}" >/dev/null 2>&1 || true';
+const LEGACY_HOOK_HELPER_COMMAND = 'node "$(dirname "$0")/gitnexus-auto-index.cjs" "$repo_root" "${0##*/}" >/dev/null 2>&1 || true';
 const LOCAL_STATE_MARKER = "# gitnexus-host-local-state";
 const LOCAL_STATE_PATTERN = "/.gitnexus/";
 const USAGE_SKILL = Object.freeze({
@@ -153,7 +186,7 @@ const USAGE_SKILL = Object.freeze({
   }),
 });
 
-export default async ({ host, backendFactory } = {}) => {
+export default async ({ host, backendFactory, background } = {}) => {
   if (!host) throw new Error("GitNexus elevated factory requires host");
   const backendClients = host.ns.gitnexusBackendClients instanceof Map ? host.ns.gitnexusBackendClients : new Map();
   host.ns.gitnexusBackendClients = backendClients;
@@ -172,6 +205,32 @@ export default async ({ host, backendFactory } = {}) => {
     const s = String(p || "");
     if (isWindowsPath(s) || isMntWindowsPath(s)) return { on: WIN, cwd: isMntWindowsPath(s) ? mntToWindows(s) : s };
     return { on: WSL, cwd: s || DEFAULT_WSL_CWD };
+  };
+  const windowsGitRoot = (target) => {
+    if (!isWindowsPath(target)) return null;
+    let dir = path.resolve(target);
+    try { if (statSync(dir).isFile()) dir = path.dirname(dir); }
+    catch { return null; }
+    while (true) {
+      if (existsSync(path.join(dir, ".git"))) return dir.replace(/\\/g, "/");
+      const parent = path.dirname(dir);
+      if (parent === dir) return null;
+      dir = parent;
+    }
+  };
+  const windowsGitExclude = (repoRoot) => {
+    if (!isWindowsPath(repoRoot)) return null;
+    const dotGit = path.join(repoRoot, ".git");
+    if (!existsSync(dotGit)) return null;
+    let gitDir = dotGit;
+    if (statSync(dotGit).isFile()) {
+      const pointer = readFileSync(dotGit, "utf8").match(/^gitdir:\s*(.+)\s*$/im);
+      if (!pointer) return null;
+      gitDir = path.resolve(repoRoot, pointer[1].trim());
+      const common = path.join(gitDir, "commondir");
+      if (existsSync(common)) gitDir = path.resolve(gitDir, readFileSync(common, "utf8").trim());
+    }
+    return path.join(gitDir, "info", "exclude").replace(/\\/g, "/");
   };
   const q = (v) => "'" + String(v).replace(/'/g, "'\"'\"'") + "'";
   const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -242,12 +301,27 @@ export default async ({ host, backendFactory } = {}) => {
   const packageRootPromises = host.ns.gitnexusPackageRootPromises instanceof Map ? host.ns.gitnexusPackageRootPromises : new Map();
   host.ns.gitnexusPackageRootPromises = packageRootPromises;
   const gitnexusPackageRoot = async (rt) => {
+    // Older factory versions could leave a rejected promise in this flow-wide
+    // map indefinitely. On reload, discard it and perform one fresh lookup.
+    const cached = packageRootPromises.get(rt.on);
+    if (cached) {
+      try { return await cached; }
+      catch {
+        if (packageRootPromises.get(rt.on) === cached) packageRootPromises.delete(rt.on);
+      }
+    }
     if (!packageRootPromises.has(rt.on)) {
-      packageRootPromises.set(rt.on, (async () => {
-        const npmRoot = String(await exec(rt.on, rt.cwd, ["npm", "root", "-g"], { timeoutMs: 2500 })).trim();
+      const attempt = (async () => {
+        // On Windows, npm.cmd startup may exceed 2.5s even when it succeeds.
+        const npmRoot = String(await exec(rt.on, rt.cwd, ["npm", "root", "-g"], { timeoutMs: 10000 })).trim();
         if (!npmRoot) throw new Error("could not resolve global npm root for GitNexus");
         return npmRoot.replace(/[\\/]+$/, "") + "/gitnexus";
-      })());
+      })();
+      packageRootPromises.set(rt.on, attempt);
+      // Do not permanently cache a transient npm startup failure.
+      attempt.catch(() => {
+        if (packageRootPromises.get(rt.on) === attempt) packageRootPromises.delete(rt.on);
+      });
     }
     return packageRootPromises.get(rt.on);
   };
@@ -270,7 +344,12 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
     const rt = runtimeForPath(target);
     const packageRoot = await gitnexusPackageRoot(rt);
     const line = ["node", "-e", q(CODING_STATUS_SCRIPT), q(packageRoot), q(rt.cwd)].join(" ");
-    const r = await host.run({ on: rt.on, cwd: rt.cwd, timeoutMs: 8000, maxOutputChars: 100000 }, line);
+    // On large working trees, content-drift inspection may exceed the ordinary
+    // Host apply deadline even though it is progressing normally.
+    const run = () => host.run({ on: rt.on, cwd: rt.cwd, timeoutMs: 60000, maxOutputChars: 100000 }, line);
+    const r = background?.deadline?.runPaused
+      ? await background.deadline.runPaused(run)
+      : await run();
     const out = (r.stdout || "").trim();
     if (r.status !== 0) throw new Error(r.error?.message || (r.stderr || "").trim() || out || "GitNexus coding status failed");
     try { return JSON.parse(out); } catch { throw new Error("GitNexus coding status returned invalid JSON"); }
@@ -336,14 +415,23 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
     const n = Number(value);
     return Number.isFinite(n) ? n : undefined;
   };
-  const graphCall = async (method, params, o = {}, timeoutMs = 20000) => {
+  const graphCall = async (method, params, o = {}, timeoutMs = DEFAULT_QUERY_TIMEOUT_MS) => {
     if (!o.cwd && !o.repo) {
       throw new Error("GitNexus repository is not bound; use gitnexus.repo(path) or pass an explicit repo/cwd");
     }
     const rt = await runtimeFor(o);
     const packageRoot = await gitnexusPackageRoot(rt);
     const backend = await graphBackendFactory({ on: rt.on, cwd: rt.cwd, packageRoot });
-    const result = await backend.call(method, params, timeoutMs);
+    const effectiveTimeoutMs = o.timeoutMs === undefined ? timeoutMs : Number(o.timeoutMs);
+    if (!Number.isSafeInteger(effectiveTimeoutMs) || effectiveTimeoutMs <= 0) {
+      throw new TypeError("GitNexus timeoutMs must be a positive integer in milliseconds");
+    }
+    const invoke = () => backend.call(method, params, effectiveTimeoutMs);
+    // The native backend can legitimately take longer than a Host apply's
+    // ordinary deadline; the worker call itself remains bounded above.
+    const result = background?.deadline?.runPaused
+      ? await background.deadline.runPaused(invoke)
+      : await invoke();
     if (result && typeof result === "object" && !Array.isArray(result)) {
       const failed = (typeof result.error === "string" && result.error.trim()) || result.partial === true;
       if (failed) {
@@ -463,15 +551,18 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
   };
   const ensureLocalStateIgnored = async (repoRoot, rt = runtimeForPath(repoRoot)) => {
     let excludePath;
-    try {
-      excludePath = String(await exec(
-        rt.on,
-        repoRoot,
-        ["git", "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
-        { timeoutMs: 2500 },
-      )).trim();
-    } catch (error) {
-      return { status: "unmanaged", reason: "exclude-path-unavailable", error: error instanceof Error ? error.message : String(error) };
+    excludePath = rt.on === WIN ? windowsGitExclude(repoRoot) : null;
+    if (!excludePath) {
+      try {
+        excludePath = String(await exec(
+          rt.on,
+          repoRoot,
+          ["git", "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
+          { timeoutMs: 20000 },
+        )).trim();
+      } catch (error) {
+        return { status: "unmanaged", reason: "exclude-path-unavailable", error: error instanceof Error ? error.message : String(error) };
+      }
     }
     let current = "";
     try { current = (await host.read({ on: rt.on }, excludePath)).text; } catch {}
@@ -522,11 +613,12 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
         if (resolved) return Promise.resolve(resolved);
         if (resolving) return resolving;
         resolving = (async () => {
-          const repoRoot = String(await exec(
+          const directRoot = initialRt.on === WIN ? windowsGitRoot(initialRt.cwd) : null;
+          const repoRoot = directRoot || String(await exec(
             initialRt.on,
             initialRt.cwd,
             ["git", "rev-parse", "--show-toplevel"],
-            { timeoutMs: 2500 },
+            { timeoutMs: 20000 },
           )).trim();
           if (!repoRoot) throw new Error("GitNexus repository binding could not resolve a repository root");
           const rt = runtimeForPath(repoRoot);
@@ -600,8 +692,8 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
       let repoRoot;
       let hooksDir;
       try {
-        repoRoot = await exec(rt.on, rt.cwd, ["git", "rev-parse", "--show-toplevel"], { timeoutMs: 2500 });
-        hooksDir = await exec(rt.on, rt.cwd, ["git", "rev-parse", "--path-format=absolute", "--git-path", "hooks"], { timeoutMs: 2500 });
+        repoRoot = await exec(rt.on, rt.cwd, ["git", "rev-parse", "--show-toplevel"], { timeoutMs: 8000 });
+        hooksDir = await exec(rt.on, rt.cwd, ["git", "rev-parse", "--path-format=absolute", "--git-path", "hooks"], { timeoutMs: 8000 });
       } catch (error) {
         return { status: "skipped", reason: "not-git-repository", error: error instanceof Error ? error.message : String(error) };
       }
@@ -628,11 +720,19 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
       }
       let status = "present";
       for (const { hookPath, current, present } of hooks) {
-        if (present) continue;
+        if (present) {
+          // Upgrade already-installed helpers; the old dirname($0) expression
+          // can point at a delegated .git/hooks copy instead of core.hooksPath.
+          if (current.includes(HOOK_MARKER) && current.includes(LEGACY_HOOK_HELPER_COMMAND)) {
+            await host.write(profile, hookPath, current.replace(LEGACY_HOOK_HELPER_COMMAND, HOOK_HELPER_COMMAND));
+            status = "installed";
+          }
+          continue;
+        }
         const block = [
           HOOK_MARKER,
           'repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0',
-          'node "$(dirname "$0")/gitnexus-auto-index.cjs" "$repo_root" "${0##*/}" >/dev/null 2>&1 || true',
+          HOOK_HELPER_COMMAND,
           "",
         ].join("\n");
         if (!current) {
@@ -646,7 +746,7 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
         }
         status = "installed";
       }
-      try { await exec(rt.on, repoRoot, ["chmod", "+x", helperPath, ...hooks.map(hook => hook.hookPath)], { timeoutMs: 2500 }); } catch {}
+      try { await exec(rt.on, repoRoot, ["chmod", "+x", helperPath, ...hooks.map(hook => hook.hookPath)], { timeoutMs: 8000 }); } catch {}
       return { status, repoRoot, hooksDir, helperPath, helperUpdated };
     },
     analyze: async (path, o = {}) => {

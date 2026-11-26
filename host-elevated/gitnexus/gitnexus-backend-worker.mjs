@@ -32,6 +32,8 @@ const dispatch = async (line) => {
   try { request = JSON.parse(line); }
   catch (error) { send({ type: "protocol-error", error: error instanceof Error ? error.message : String(error) }); return; }
   const { id, method, params } = request;
+  // Start execution timing when a request leaves the serialized worker queue.
+  send({ type: "started", id });
   try {
     const result = await backend.callTool(method, params || {});
     send({ type: "result", id, ok: true, result });

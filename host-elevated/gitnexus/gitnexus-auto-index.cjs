@@ -55,10 +55,21 @@ function installAnalyzerIdentityCache(childEnv) {
 
 const DEFAULT_ANALYZE_BUFFER_POOL_BYTES = 4 * 1024 * 1024 * 1024;
 
-function installAnalyzeResourceDefaults(childEnv) {
+function installAnalyzeResourceDefaults(childEnv, repoRoot) {
   const key = 'GITNEXUS_LBUG_BUFFER_POOL_SIZE';
   if (childEnv[key] === undefined || childEnv[key] === '') {
     childEnv[key] = String(DEFAULT_ANALYZE_BUFFER_POOL_BYTES);
+  }
+  // Optional repo-local override; do not raise the ceiling for unrelated repos.
+  const maxDbKey = 'GITNEXUS_LBUG_MAX_DB_SIZE';
+  if (childEnv[maxDbKey] === undefined || childEnv[maxDbKey] === '') {
+    try {
+      const config = JSON.parse(fs.readFileSync(path.join(repoRoot, '.gitnexus', 'auto-index-config.json'), 'utf8'));
+      const bytes = config.maxDbSizeBytes;
+      if (Number.isSafeInteger(bytes) && bytes > 0) childEnv[maxDbKey] = String(bytes);
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error(`GitNexus auto-index config ignored: ${error.message}`);
+    }
   }
   return childEnv[key];
 }
@@ -109,7 +120,7 @@ function runOne(repoRoot, request, p) {
   }
   const childEnv = { ...process.env, GITNEXUS_AUTO_INDEX_EVENT: request.eventName };
   const identityCacheDir = installAnalyzerIdentityCache(childEnv);
-  const bufferPoolSize = installAnalyzeResourceDefaults(childEnv);
+  const bufferPoolSize = installAnalyzeResourceDefaults(childEnv, repoRoot);
   const gitRuntimeDir = installGitRuntime(childEnv);
   const useLocalRunner = fs.existsSync(p.runnerPath);
   const command = useLocalRunner ? process.execPath : (process.platform === 'win32' ? 'gitnexus.cmd' : 'gitnexus');
@@ -119,7 +130,8 @@ function runOne(repoRoot, request, p) {
     `${request.eventName}: run ${childArgs.slice(useLocalRunner ? 1 : 0).join(' ')}` +
       `${gitRuntimeDir ? ` git-runtime=${gitRuntimeDir}` : ''}` +
       ` identity-cache=${identityCacheDir}` +
-      ` buffer-pool=${bufferPoolSize}`,
+      ` buffer-pool=${bufferPoolSize}` +
+      ` max-db-size=${childEnv.GITNEXUS_LBUG_MAX_DB_SIZE || 'upstream-default'}`,
   );
   const logFd = fs.openSync(p.logPath, 'a');
   try {

@@ -2,6 +2,8 @@ GitNexus is a Host-native adapter for repository structural queries. It is one r
 
 Use `skill()` for repository-level admission, not per-query optimization. GitNexus is a persistent analysis environment: provision it when a repository is expected to receive sustained structural work where the full graph/PDG/embedding substrate will be reused. Do not provision it merely to answer one local debugging question, locate one symbol, or make one tightly local edit. System maintenance, service/process diagnosis, environment configuration, package installation, machine/network work, and other non-repository tasks normally use the relevant system tools directly.
 
+For a repository that exceeds LadybugDB's default 16 GiB logical database ceiling during checkpoint or FTS work, set `.gitnexus/auto-index-config.json` to `{"maxDbSizeBytes":68719476736}` (64 GiB). The Host-managed auto-index helper sets `GITNEXUS_LBUG_MAX_DB_SIZE` only for that repository; an explicit environment value wins. This does not change standalone CLI runs outside Host's index helper.
+
 Canonical start:
 
 ```js
@@ -9,7 +11,7 @@ host.ns.repo ??= (await host.elevated.load('gitnexus')).repo(path)
 const result = await host.ns.repo.query('structural question')
 ```
 
-`repo.installHook()` installs both `post-commit` and `post-merge` in Git's effective hooks directory, including a configured `core.hooksPath`. Re-running it upgrades older commit-only installations without duplicating hooks. Successful merges, including fast-forwards, enqueue the same detached index refresh as direct commits. Existing shell hooks are preserved; incompatible hook interpreters are reported as conflicts.
+`repo.installHook()` installs both `post-commit` and `post-merge` in Git's effective hooks directory, including a configured `core.hooksPath`. Re-running it upgrades older commit-only installations and legacy dirname-based helper references without duplicating hooks. Hook commands resolve the effective hooks directory at execution time, so a wrapper forwarding to `.git/hooks` cannot accidentally run an outdated helper in that secondary directory. Successful merges, including fast-forwards, enqueue the same detached index refresh as direct commits. Existing shell hooks are preserved; incompatible hook interpreters are reported as conflicts.
 
 Keep the bound repository facade on a stable top-level `host.ns` key across applies. The `??=` form above only loads GitNexus on first use of that flow; later applies reuse the same facade directly. If one flow works with multiple repositories, give each binding a distinct `host.ns` key rather than overwriting one binding with another.
 
@@ -41,3 +43,5 @@ Graph-query calls use one flow-persistent GitNexus LocalBackend worker per execu
 `examples()` lists the workflow documents shipped by GitNexus upstream and `example(name)` reads one. These are references showing how GitNexus can be organized into a GitNexus-centric engineering workflow; their "always", "must", impact-before-every-edit, plan/work/lfg, and similar rules are examples, not Host policy. Read them only when the user asks for that workflow, when working on GitNexus itself, or when a particular example is useful.
 
 Preferred surface: synchronous `repo(path) -> {requestedPath, repository, profile, localState, analyze, installHook, query, context, impact, trace, cypher, detectChanges, check, status, verifyStatus}`, plus `skill()`, `examples()`, and `example(name)`. `repository`/`localState` reflect the canonical resolved binding after the first repository operation; ordinary work does not need to inspect them before then. Global graph helpers remain explicit-target compatibility APIs and should not be used instead of the bound facade in normal agent code.
+
+Graph-query timeouts: the default execution deadline is 60 seconds; pass `{ timeoutMs: 90000 }` (positive integer milliseconds) for a specific query. The Windows backend acknowledges when a serialized request actually starts, so queue waiting does not consume its execution time. A query/queue timeout retires the worker rather than leaving later requests stuck behind it. Host pauses its shorter apply deadline while awaiting the bounded backend call.
