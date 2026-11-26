@@ -46,7 +46,6 @@ import {
 import { FLOW_ID_RULE, isValidFlowId } from "./flow-id.mjs";
 import { errorCodeOf, GENERIC_ERROR_CODE, HostError } from "./errors.mjs";
 import { readHostDoc } from "./docs.mjs";
-import { routeHostDocs } from "./doc-routing.mjs";
 import {
   forgetFlowApplyActivity,
   hasFlowApplyActivity,
@@ -1014,7 +1013,6 @@ export function createHostApi(
   };
   const hostApi = {
     doc: readHostDoc,
-    routeDocs: routeHostDocs,
     get id() {
       return flowId;
     },

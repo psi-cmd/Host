@@ -26,7 +26,6 @@ import {
 import { getReadmeReceipt, setReadmeReceipt } from "./readme-receipts.mjs";
 import { errorCodeOf, GENERIC_ERROR_CODE } from "./errors.mjs";
 import { bindFlowRealm, parseHostRealm, readFlowRealm, resolveCallRealm } from "./realm.mjs";
-import { formatHostDocRoute, routeHostDocs } from "./doc-routing.mjs";
 
 export const HOST_EVAL_TOOL_NAME = "host_eval";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
@@ -172,7 +171,7 @@ function flowForCall(id, meta) {
   return { id: flowId, realm };
 }
 
-export async function handleReadmeFirstTool({ id, task } = {}, { meta } = {}) {
+export async function handleReadmeFirstTool({ id } = {}, { meta } = {}) {
   let flow;
   try {
     flow = flowForCall(id, meta);
@@ -190,15 +189,7 @@ export async function handleReadmeFirstTool({ id, task } = {}, { meta } = {}) {
     effectiveManualSha256: result.effectiveManualSha256,
     ...(flow.realm ? { realm: flow.realm.name } : {}),
   });
-  let text = result.text;
-  if (task?.trim() && !flow.realm) {
-    try {
-      text += formatHostDocRoute(await routeHostDocs(task));
-    } catch (error) {
-      text += `\n\nHost optional document routing failed (${error instanceof Error ? error.message : String(error)}). Read host.doc(topic) as needed.`;
-    }
-  }
-  return { content: [{ type: "text", text }] };
+  return { content: [{ type: "text", text: result.text }] };
 }
 
 export function normalizeHostMediaMode(value = "inline") {
@@ -316,14 +307,8 @@ export function createJsShellMcpServer({ mediaMode = "inline" } = {}) {
     {
       title: "README_FIRST",
       description:
-        "Bootstrap/orient one Host flow. Omit id to allocate a flow id and receive the Host startup guide. Optionally pass task to have a Decision model select and inline relevant additional Host docs (API key required). Read host.doc(topic) for detailed contracts. Call once before the first normal Host use of that flow, then reuse the same id directly for later Host calls; do not call README_FIRST merely between tool-result continuations or host_apply calls. Call it again only when Host or an explicit handoff/subtask contract requires re-orientation.",
+        "Bootstrap/orient one Host flow. Omit id to allocate a flow id and receive the Host startup guide. Read host.doc(topic) for detailed contracts. Call once before the first normal Host use of that flow, then reuse the same id directly for later Host calls; do not call README_FIRST merely between tool-result continuations or host_apply calls. Call it again only when Host or an explicit handoff/subtask contract requires re-orientation.",
       inputSchema: {
-        task: z
-          .string()
-          .min(1)
-          .max(8000)
-          .optional()
-          .describe("Optional current task description used to select extra Host documentation via the configured Decision model. The base manual is always included."),
         id: z
           .string()
           .min(1)

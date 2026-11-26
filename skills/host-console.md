@@ -1,6 +1,6 @@
 # Host console
 
-Call `README_FIRST()` once to allocate a flow, then pass its exact returned `id` to every `host_apply({id,edit,timeout?})`. Optionally call `README_FIRST({task:"..."})` to have a Decision model select and inline additional Host topic or elevated-capability documents (Google Decision 1 by default, OpenAI optional; requires its provider API key; the base manual is always included). During execution, `await host.routeDocs(task)` can select more documents; otherwise use `host.doc(topic)` or `host.elevated.doc(name)` directly. Call README again only when Host or a handoff/subtask contract requires re-orientation. An unchanged repeat returns only the pinned section; a changed effective startup manual returns the full startup text. Topic documents are read on demand.
+Call `README_FIRST()` once to allocate a flow, then pass its exact returned `id` to every `host_apply({id,edit,timeout?})`. Read `host.doc(topic)` or `host.elevated.doc(name)` when a task needs a topic's or capability's full contract. Call README again only when Host or a handoff/subtask contract requires re-orientation. An unchanged repeat returns only the pinned section; a changed effective startup manual returns the full startup text. Topic documents are read on demand.
 
 `edit` is fresh JavaScript with `host` and `console` in scope. There is no direct `fs` or `fetch`. Return a value or use `console.log`. Do not call `GET_FUNCTION_SCHEMA` for this mount. Omitting `id` from an apply is a low-level/test path that allocates a separate flow without a README receipt.
 
