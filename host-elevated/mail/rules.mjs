@@ -5,7 +5,7 @@
 // than a rule's expireDays to Trash (neither server can expire by age).
 import fs from "node:fs";
 import path from "node:path";
-import { HostError } from "../../host/errors.mjs";
+import { HostError } from "#host/errors.mjs";
 import { createGraphClient } from "./graph-client.mjs";
 import { MAX_SECONDS, secondsOf, withBudget } from "./operations.mjs";
 

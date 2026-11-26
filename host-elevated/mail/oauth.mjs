@@ -5,8 +5,8 @@
 // Refresh tokens are account credentials and live only in the ignored cache.
 import crypto from "node:crypto";
 import path from "node:path";
-import { HostError } from "../../host/errors.mjs";
-import { openDocument } from "../../host/store.mjs";
+import { HostError } from "#host/errors.mjs";
+import { openDocument } from "#host/store.mjs";
 
 export const PROVIDERS = Object.freeze({
   gmail: Object.freeze({

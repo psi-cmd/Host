@@ -6,7 +6,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { openDocument } from "../../host/store.mjs";
+import { openDocument } from "#host/store.mjs";
 import { mailError } from "./normalize.mjs";
 
 // A Host apply ends after 25 s; leave room for connecting, the snapshot and

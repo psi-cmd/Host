@@ -1,6 +1,6 @@
 // Chooses the account one capability instance works on: an OAuth account saved
 // by login.mjs, or the password account from secrets.env (named "imap").
-import { HostError } from "../../host/errors.mjs";
+import { HostError } from "#host/errors.mjs";
 import { PROVIDERS, accessTokenSource, canManageRules, canSend, clientFor, openAccounts } from "./oauth.mjs";
 import { passwordConnection } from "./runtime.mjs";
 

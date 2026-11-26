@@ -1,11 +1,11 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { hostCachePath } from "./cache-paths.mjs";
 
 export const DEFAULT_CLAUDE_CHANNEL_REGISTRY_DIR =
   process.env.HOST_CLAUDE_CHANNEL_REGISTRY_DIR ||
-  fileURLToPath(new URL("../.cache/claude-channel/", import.meta.url));
+  hostCachePath("claude-channel");
 
 const CHANNEL_ID_RE = /^cc_[A-Za-z0-9_-]{12,64}$/;
 

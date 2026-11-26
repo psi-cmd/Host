@@ -5,14 +5,14 @@
 // expireDays to Trash. Appends a line per account to .cache/host-elevated/mail/sweep.log.
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { readLocalSecrets } from "../../load-secrets.mjs";
+import { readLocalSecrets } from "#load-secrets";
 import createMail from "./create.mjs";
+import { hostCachePath } from "#host/cache-paths.mjs";
 
 const ROUNDS = 10;
 const cacheDir = path.join(process.env.HOST_ELEVATED_CACHE_DIR
   ? path.resolve(process.env.HOST_ELEVATED_CACHE_DIR)
-  : fileURLToPath(new URL("../../.cache/host-elevated/", import.meta.url)), "mail");
+  : hostCachePath("host-elevated"), "mail");
 const log = (line) => fs.appendFileSync(path.join(cacheDir, "sweep.log"), `${new Date().toISOString()} ${line}\n`);
 
 async function untilComplete(work) {

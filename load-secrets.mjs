@@ -1,7 +1,7 @@
 import fs from "node:fs";
-import { fileURLToPath } from "node:url";
+import { operatorPath } from "./operator-root.mjs";
 
-export const DEFAULT_SECRETS_FILE = fileURLToPath(new URL("./secrets.env", import.meta.url));
+export const DEFAULT_SECRETS_FILE = operatorPath("secrets.env");
 
 function unquote(value) {
   const text = String(value ?? "");

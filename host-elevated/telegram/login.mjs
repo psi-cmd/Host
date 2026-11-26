@@ -1,11 +1,11 @@
 // One-time interactive user login, independent of Host's agent tool interface.
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { TelegramClient } from "teleproto";
 import { StringSession } from "teleproto/sessions";
-import { readLocalSecrets } from "../../load-secrets.mjs";
+import { readLocalSecrets } from "#load-secrets";
+import { hostCachePath } from "#host/cache-paths.mjs";
 
 const vars = readLocalSecrets().secrets;
 const pick = (key) => String(vars[key] || process.env[key] || "").trim();
@@ -17,7 +17,7 @@ if (!Number.isSafeInteger(apiId) || apiId <= 0 || !apiHash) {
 } else {
   const cacheRoot = process.env.HOST_ELEVATED_CACHE_DIR
     ? path.resolve(process.env.HOST_ELEVATED_CACHE_DIR)
-    : fileURLToPath(new URL("../../.cache/host-elevated/", import.meta.url));
+    : hostCachePath("host-elevated");
   const sessionFile = path.join(cacheRoot, "telegram", "session.txt");
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   // Login is a recovery entrypoint: an invalidated auth key cannot be reused.

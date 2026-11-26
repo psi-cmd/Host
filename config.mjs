@@ -1,5 +1,5 @@
-import { fileURLToPath } from "node:url";
 import { loadLocalSecrets } from "./load-secrets.mjs";
+import { operatorPath } from "./operator-root.mjs";
 
 loadLocalSecrets();
 
@@ -77,7 +77,7 @@ export const AUTH_COOKIE_NAME = "mcp_oauth_ok";
 export const AUTH_COOKIE_TTL_MS = 10 * 60 * 1000;
 export const NON_EXPIRING_TOKEN_EXPIRES_AT = 253402300799;
 export const OAUTH_STORE_FILE =
-  process.env.MCP_OAUTH_STORE_FILE ?? fileURLToPath(new URL("./data/oauth-store.json", import.meta.url));
+  process.env.MCP_OAUTH_STORE_FILE ?? operatorPath("data", "oauth-store.json");
 
 export const PAGE_BRIDGE_ENABLED = process.env.MCP_PAGE_BRIDGE_ENABLED !== "false";
 export const PAGE_BRIDGE_HOST = process.env.MCP_PAGE_BRIDGE_HOST ?? "127.0.0.1";
@@ -89,12 +89,12 @@ export const PAGE_BRIDGE_ALLOWED_ORIGINS = (process.env.MCP_PAGE_BRIDGE_ALLOWED_
   .filter(Boolean);
 export const PAGE_BRIDGE_LOG_ENABLED = process.env.MCP_PAGE_BRIDGE_LOG_ENABLED !== "false";
 export const PAGE_BRIDGE_LOG_FILE =
-  process.env.MCP_PAGE_BRIDGE_LOG_FILE ?? fileURLToPath(new URL("./data/page-bridge.log.jsonl", import.meta.url));
+  process.env.MCP_PAGE_BRIDGE_LOG_FILE ?? operatorPath("data", "page-bridge.log.jsonl");
 export const PAGE_BRIDGE_LOG_PREVIEW_CHARS = Number(process.env.MCP_PAGE_BRIDGE_LOG_PREVIEW_CHARS ?? 1200);
 export const MCP_HTTP_LOG_ENABLED = process.env.MCP_HTTP_LOG_ENABLED !== "false";
 export const MCP_HTTP_LOG_CONSOLE = process.env.MCP_HTTP_LOG_CONSOLE !== "false";
 export const MCP_HTTP_LOG_FILE =
-  process.env.MCP_HTTP_LOG_FILE ?? fileURLToPath(new URL("./data/mcp-http.log.jsonl", import.meta.url));
+  process.env.MCP_HTTP_LOG_FILE ?? operatorPath("data", "mcp-http.log.jsonl");
 export const MCP_LOOPBACK_ENABLED = process.env.MCP_LOOPBACK_ENABLED !== "false";
 export const MCP_LOOPBACK_HOST = process.env.MCP_LOOPBACK_HOST ?? "127.0.0.1";
 export const MCP_LOOPBACK_PORT = Number(process.env.MCP_LOOPBACK_PORT ?? 8790);

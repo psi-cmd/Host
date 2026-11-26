@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   isBuiltinScopeName,
 } from "../../config.mjs";
@@ -10,8 +9,9 @@ import {
   parseStdioCommandSpec,
   validateStringMap,
 } from "../../mcp-config-common.mjs";
+import { operatorPath } from "../../operator-root.mjs";
 
-export const DEFAULT_LOCAL_MCP_FILE = fileURLToPath(new URL("../../local_mcp.json", import.meta.url));
+export const DEFAULT_LOCAL_MCP_FILE = operatorPath("local_mcp.json");
 export const REPO_ROOT = path.dirname(DEFAULT_LOCAL_MCP_FILE);
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);

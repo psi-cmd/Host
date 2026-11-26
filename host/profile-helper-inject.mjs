@@ -1,9 +1,12 @@
 import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { writeJsonAtomicSync } from "./atomic-file.mjs";
+import { hostCachePath } from "./cache-paths.mjs";
 
 const PROFILE_HELPER_NAME_RE = /^[a-z][a-z0-9._-]*$/;
 const PROFILE_HELPER_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const PROFILE_CACHE_ROOT = new URL("../.cache/profile/", import.meta.url);
+const PROFILE_CACHE_ROOT = pathToFileURL(hostCachePath("profile") + path.sep);
 
 function normalizeName(value, label) {
   const name = String(value ?? "").trim().toLowerCase();

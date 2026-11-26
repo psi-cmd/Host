@@ -2,7 +2,7 @@
 // (mailboxes are opened read-only, so fetching a body does not mark it \Seen).
 // Writes are resumable operations (operations.mjs): a selection is fixed
 // first, then worked through in chunks; undo(op) reverses what changed.
-import { HostError } from "../../host/errors.mjs";
+import { HostError } from "#host/errors.mjs";
 import {
   forwardMessage, outgoingMessage, replyMessage, responseInput, sentSummary,
 } from "./compose.mjs";

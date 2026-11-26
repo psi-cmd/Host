@@ -3,11 +3,11 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import repl from "node:repl";
 import util from "node:util";
-import { fileURLToPath } from "node:url";
+import { hostCachePath } from "./cache-paths.mjs";
 
 const REGISTRY_DIR =
   process.env.HOST_ATTACH_REGISTRY_DIR ||
-  fileURLToPath(new URL("../.cache/host-attach/", import.meta.url));
+  hostCachePath("host-attach");
 const REMOTE_VALUE = Symbol("host-attach.remote-value");
 
 function usage() {

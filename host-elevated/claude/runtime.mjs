@@ -1,6 +1,6 @@
-import { processServices } from "../../host/services.mjs";
-import { readClaudeChannelRegistration, sendClaudeChannelWake } from "../../host/claude-channel-registry.mjs";
-import { selfBindingStore } from "../../host/self-binding-store.mjs";
+import { processServices } from "#host/services.mjs";
+import { readClaudeChannelRegistration, sendClaudeChannelWake } from "#host/claude-channel-registry.mjs";
+import { selfBindingStore } from "#host/self-binding-store.mjs";
 
 const ACTIVE_RECEIVE_KEY = "host.claude-active-receive.v1";
 const FLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;

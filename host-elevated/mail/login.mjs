@@ -6,18 +6,18 @@
 import { execFile } from "node:child_process";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { ImapFlow } from "imapflow";
-import { readLocalSecrets } from "../../load-secrets.mjs";
+import { readLocalSecrets } from "#load-secrets";
 import { GRAPH_ROOT } from "./graph-client.mjs";
 import { PROVIDERS, accountName, authorizationRequest, clientFor, exchangeCode, openAccounts } from "./oauth.mjs";
+import { hostCachePath } from "#host/cache-paths.mjs";
 
 const TIMEOUT_MS = 5 * 60_000;
 
 function cacheDir() {
   const root = process.env.HOST_ELEVATED_CACHE_DIR
     ? path.resolve(process.env.HOST_ELEVATED_CACHE_DIR)
-    : fileURLToPath(new URL("../../.cache/host-elevated/", import.meta.url));
+    : hostCachePath("host-elevated");
   return path.join(root, "mail");
 }
 

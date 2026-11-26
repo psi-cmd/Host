@@ -6,7 +6,7 @@
 // Address keys (from/to/cc/bcc) are always matched here, as substrings of the
 // address or display name: KQL matches address fragments such as a domain
 // only for part of the mailbox (measured: from:linkedin.com found 275 of 374).
-import { HostError } from "../../host/errors.mjs";
+import { HostError } from "#host/errors.mjs";
 
 const TEXT_FIELDS = { subject: "subject", body: "body" };
 const ADDRESS_FIELDS = { from: (m) => [m.from], to: (m) => m.toRecipients, cc: (m) => m.ccRecipients, bcc: (m) => m.bccRecipients };

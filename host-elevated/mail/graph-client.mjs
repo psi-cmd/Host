@@ -1,7 +1,7 @@
 // Microsoft Graph transport for the mail capability: authorized requests with
 // one token retry, JSON $batch (20 per call) with throttling retries, and the
 // mail folder tree (paths, well-known folders).
-import { HostError } from "../../host/errors.mjs";
+import { HostError } from "#host/errors.mjs";
 
 export const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
 const BATCH_SIZE = 20;

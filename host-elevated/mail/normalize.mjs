@@ -1,6 +1,6 @@
 // Input validation and output shaping for the mail capability. Pure helpers:
 // nothing here talks to the IMAP server.
-import { HostError } from "../../host/errors.mjs";
+import { HostError } from "#host/errors.mjs";
 
 export const MAX_SELECTION = 100_000;
 

@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -12,8 +11,9 @@ import {
   resolveStdioCommand,
   validateStringMap,
 } from "../mcp-config-common.mjs";
+import { operatorPath } from "../operator-root.mjs";
 
-export const DEFAULT_HOST_MCP_FILE = fileURLToPath(new URL("../host_mcp.json", import.meta.url));
+export const DEFAULT_HOST_MCP_FILE = operatorPath("host_mcp.json");
 
 /** @type {{ servers: Map<string, object> } | null} */
 let loadedConfig = null;

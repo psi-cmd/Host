@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { DEFAULT_HOST_ELEVATED_DIR, importElevatedFactory } from "../host/elevated.mjs";
+import { DEFAULT_HOST_ELEVATED_DIR, importElevatedFactory } from "#host/elevated.mjs";
 
 const LIBRARY = DEFAULT_HOST_ELEVATED_DIR;
 const NAMES = ["bilibili-observer", "youtube-observer", "chatgpt", "doi-article", "scholar-lab", "example-workbench"];

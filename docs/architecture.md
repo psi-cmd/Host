@@ -11,7 +11,7 @@ says which one is wrong.
 
 | Layer | Directory | Purpose | May import |
 |---|---|---|---|
-| Root | `*.mjs` at the top level | Process wiring (`server.mjs`), configuration, helpers shared by several layers (`load-secrets.mjs`, `mcp-config-common.mjs`) | root, `gateway/`, `host/` |
+| Root | `*.mjs` at the top level | Process wiring (`server.mjs`), configuration, helpers shared by several layers (`load-secrets.mjs`, `mcp-config-common.mjs`, `operator-root.mjs`) | root, `gateway/`, `host/` |
 | Gateway | `gateway/` | Network edge: HTTP, OAuth, IP bans, access logs, MCP mounts, the page write bridge | root, `gateway/` |
 | Host kernel | `host/` | The Host console substrate: execution profiles, files, flow namespaces, mail/task, capability loading, observation | root, `host/` |
 | Capabilities | `host-elevated/<name>/` | One capability per directory: its factory, runtime, doc and tests | root, `host/`, its own directory, `host-elevated/shared/` |
@@ -20,6 +20,27 @@ says which one is wrong.
 
 Tests may import across layers. Capabilities never import each other; move
 the shared part to `host-elevated/shared/` instead.
+
+Capabilities reach Host modules through the `package.json` import aliases
+`#host/<module>.mjs` and `#load-secrets`, never through `../../host/` paths,
+so a capability directory does not depend on where it sits relative to the
+Host source. A deployment that keeps capabilities in its own package maps the
+same aliases in its own `package.json`.
+
+## Package root and operator root
+
+The package root is this checkout: `host/`, `gateway/`, `skills/` and the
+rest of the source. The operator root holds one deployment's own files:
+`secrets.env`, `local_mcp.json`, `host_mcp.json`, `data/`, `.cache/` and the
+default capability directory `host-elevated/`. It is the package root unless
+`HOST_HOME` names another directory (`operator-root.mjs`). Code that reads or
+writes deployment files resolves them through `operatorPath()` or
+`hostCachePath()`, never relative to its own module.
+
+`HOST_ELEVATED_DIR` is the primary capability directory (where `register()`
+writes). `HOST_ELEVATED_PATH` adds read-only directories, separated by the
+platform path delimiter, searched after it; the first directory holding a
+name wins.
 
 ## Where new code goes
 
@@ -108,7 +129,7 @@ for code that has settled. `npm run repo:review` only produces **signals**:
   this per path. The report lists changes in stable code since the last
   recorded review, what disappeared since then, and churn in developing code.
 - It looks at layer imports (capabilities importing Host modules other than
-  `atomic-file`, `errors`, `flow-activity`, `flow-id`, `services`,
+  `atomic-file`, `cache-paths`, `errors`, `flow-activity`, `flow-id`, `services`,
   `shell-quote`, `store`), process-global slots, Symbol keys
   shared across layers, errors rebuilt from messages, tests reading source
   text, and module size in lines.

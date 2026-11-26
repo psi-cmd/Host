@@ -3,7 +3,7 @@
 // addressed by Graph message id (a string) instead of an IMAP UID. Reads never
 // change message state; writes are resumable operations (operations.mjs) whose
 // per-message requests go through JSON $batch.
-import { HostError } from "../../host/errors.mjs";
+import { HostError } from "#host/errors.mjs";
 import { outgoingMessage, responseInput, sentSummary, textHtml } from "./compose.mjs";
 import { createGraphClient } from "./graph-client.mjs";
 import { graphQuery, predicateFields } from "./graph-query.mjs";

@@ -10,7 +10,7 @@
 // REST API and maps the replies back, and runs a $batch as one page round trip,
 // so the Graph backend (graph.mjs) works unchanged. The token never leaves the
 // page.
-import { HostError } from "../../host/errors.mjs";
+import { HostError } from "#host/errors.mjs";
 import { GRAPH_ROOT } from "./graph-client.mjs";
 
 export const OUTLOOK_PAGE_HOSTS = /^(outlook\.cloud\.microsoft|outlook\.office\.com|outlook\.office365\.com)$/i;

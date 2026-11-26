@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { HostError } from "../errors.mjs";
+import { hostCachePath } from "../cache-paths.mjs";
 
-export const HOST_REMOTE_FILE = process.env.HOST_REMOTE_FILE || fileURLToPath(new URL("../../.cache/host-remote/hosts.json", import.meta.url));
+export const HOST_REMOTE_FILE = process.env.HOST_REMOTE_FILE || hostCachePath("host-remote", "hosts.json");
 const NAME_RE = /^[a-z][a-z0-9-]*$/;
 const connections = new Map();
 const remoteFlows = new Map();
