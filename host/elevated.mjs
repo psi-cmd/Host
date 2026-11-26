@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { readLocalSecrets } from "../load-secrets.mjs";
 import { HOST_PROJECT_ROOT, hostCachePath } from "./cache-paths.mjs";
 import { attachHostCdp, listHostCdpTargets, openHostCdpPage } from "./cdp.mjs";
+import { createApplyBackground } from "./apply-effects.mjs";
 import { applyDeadlineGate } from "./turnstile.mjs";
 
 export { HOST_PROJECT_ROOT };
@@ -282,6 +283,7 @@ export async function loadElevatedCapability(name, host, opts) {
       attach: (cdpOpts = {}) => attachHostCdp(cdpOpts),
       newPage: (url, cdpOpts = {}) => openHostCdpPage(url, cdpOpts),
     }),
+    apply: createApplyBackground(host.id),
     deadline: Object.freeze({
       async runPaused(operation) {
         if (typeof operation !== "function") throw new TypeError("background.deadline.runPaused requires a function.");

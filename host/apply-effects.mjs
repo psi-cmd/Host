@@ -44,3 +44,24 @@ export async function finishApplyEffects(value, gate) {
 export function abortApplyEffects(gate, error) {
   for (const effect of effects.get(gate) || []) effect.abort?.(error);
 }
+
+// The factory's background.apply: a capability joins work to, and resolves
+// values for, the current apply of its own flow without touching the gate.
+// effect() returns an opaque per-apply key for the capability's own bookkeeping.
+const applyKeys = new WeakMap();
+export function createApplyBackground(flowId) {
+  const current = () => {
+    const store = applyDeadlineGate.getStore();
+    return store?.applyGate?.active && store.flowId === flowId ? store.applyGate : null;
+  };
+  return Object.freeze({
+    effect(effect) {
+      const gate = registerApplyEffect(effect, flowId);
+      let key = applyKeys.get(gate);
+      if (!key) applyKeys.set(gate, key = Object.freeze({}));
+      return key;
+    },
+    value(value, resolve) { registerApplyValue(value, resolve); return value; },
+    console() { return current()?.sandbox?.console || null; },
+  });
+}
