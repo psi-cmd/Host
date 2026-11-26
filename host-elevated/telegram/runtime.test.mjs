@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -23,11 +23,32 @@ function setup(t, { session = "saved-session", apiId = "123456", apiHash = "test
     },
     async getMessages(chat, opts) {
       calls.push({ op: "get", chat, opts });
+      if (opts.ids[0] === 99) return [{ id: 99, message: "", richMessage: { blocks: [
+        { className: "PageBlockParagraph", text: { className: "TextConcat", texts: [{ className: "TextPlain", text: "Spend " }, { className: "TextBold", text: { className: "TextPlain", text: "limits" } }] } },
+        { className: "PageBlockTable", rows: [{ cells: [{ text: { text: "item" } }, { text: { text: "USD" } }] }, { cells: [{ text: { text: "each member" } }, { text: { text: "5.00" } }] }] },
+        { className: "PageBlockFooter", text: { text: "No daily refill" } },
+      ] } }];
       return [{ id: opts.ids[0], date: 1700000000, message: "one" }, undefined];
     },
     async getDialogs(opts) {
       calls.push({ op: "dialogs", opts });
       return [{ id: -100777, name: "Demo", entity: { username: "demo_channel" }, isChannel: true }];
+    },
+    async sendMessage(chat, opts) {
+      calls.push({ op: "send", chat, opts });
+      return { id: 101, chatId: -100777, date: 1700000010, message: opts.message, replyTo: { replyToMsgId: opts.replyTo } };
+    },
+    async editMessage(chat, opts) {
+      calls.push({ op: "edit", chat, opts });
+      return { id: opts.message, chatId: -100777, date: 1700000020, message: opts.text };
+    },
+    async deleteMessages(chat, ids, opts) {
+      calls.push({ op: "delete", chat, ids, opts });
+      return [{ pts: 1 }];
+    },
+    async sendFile(chat, opts) {
+      calls.push({ op: "file", chat, opts });
+      return { id: 105, chatId: -100777, date: 1700000030, message: opts.caption || "", media: { className: "MessageMediaDocument" } };
     },
   };
   const capability = createTelegramCapability({
@@ -36,7 +57,7 @@ function setup(t, { session = "saved-session", apiId = "123456", apiHash = "test
     cacheDir,
     makeClient: async (args) => { calls.push({ op: "factory", ...args }); return fake; },
   });
-  return { capability, calls, stats: () => ({ connectCount, disconnectCount }) };
+  return { capability, calls, cacheDir, stats: () => ({ connectCount, disconnectCount }) };
 }
 
 test("global search returns normalized, bounded Telegram results and reuses its client", async (t) => {
@@ -71,6 +92,7 @@ test("history, exact ID retrieval, and dialogs retain normalized data", async (t
   const dialogs = await tg.dialogs({ limit: 2 });
   assert.equal(dialogs.dialogs[0].username, "demo_channel");
   assert.equal(dialogs.dialogs[0].id, "-100777");
+  await tg.disconnect();
 });
 
 test("config/login errors are actionable without network access", async (t) => {
@@ -83,4 +105,75 @@ test("config/login errors are actionable without network access", async (t) => {
   assert.throws(() => b.search(""), /non-empty/);
   assert.throws(() => b.search("x", { limit: 101 }), /limit/);
   await assert.rejects(b.getMessages("x", []), /ids/);
+});
+
+test("send, reply, edit, delete and file calls preserve message IDs and plain text", async (t) => {
+  const { capability: tg, calls, cacheDir } = setup(t);
+  const first = await tg.sendMessage("-100777", "literal **bold**", { silent: true, linkPreview: false });
+  assert.equal(first.id, 101);
+  assert.equal(first.chatId, "-100777");
+  assert.equal(calls.at(-1).opts.message, "literal **bold**");
+  assert.deepEqual(calls.at(-1).opts.formattingEntities, []);
+  assert.equal(calls.at(-1).opts.silent, true);
+  assert.equal(calls.at(-1).opts.linkPreview, false);
+
+  const reply = await tg.replyMessage("-100777", 101, "reply", { parseMode: "md" });
+  assert.equal(reply.replyToId, 101);
+  assert.equal(calls.at(-1).opts.replyTo, 101);
+  assert.equal(calls.at(-1).opts.parseMode, "md");
+  assert.equal(calls.at(-1).opts.formattingEntities, undefined);
+
+  const edited = await tg.editMessage("-100777", 101, "corrected");
+  assert.equal(edited.text, "corrected");
+  assert.equal(calls.at(-1).opts.message, 101);
+  assert.deepEqual(calls.at(-1).opts.formattingEntities, []);
+
+  const deleted = await tg.deleteMessage("-100777", 101, { revoke: false });
+  assert.deepEqual(deleted, { chatId: "-100777", messageId: 101, deleted: true, affectedCount: 1 });
+  assert.deepEqual(calls.at(-1).opts, { revoke: false });
+
+  const filePath = path.join(cacheDir, "test.txt");
+  writeFileSync(filePath, "hello");
+  const uploaded = await tg.sendFile("-100777", filePath, { caption: "test", forceDocument: true, replyToId: 101 });
+  assert.equal(uploaded.id, 105);
+  assert.equal(uploaded.mediaType, "MessageMediaDocument");
+  assert.equal(calls.at(-1).opts.file, filePath);
+  assert.equal(calls.at(-1).opts.replyTo, 101);
+  assert.equal(calls.at(-1).opts.forceDocument, true);
+  assert.equal(tg.status().connected, true);
+  await tg.disconnect();
+});
+
+test("write methods reject malformed input before sending", async (t) => {
+  const { capability: tg, calls } = setup(t);
+  await assert.rejects(tg.sendMessage("me", ""), /non-empty/);
+  await assert.rejects(tg.replyMessage("me", -1, "hi"), /replyToId/);
+  await assert.rejects(tg.editMessage("me", 0, "hi"), /messageId/);
+  await assert.rejects(tg.deleteMessage("me", 0), /messageId/);
+  await assert.rejects(tg.sendFile("me", "/not-a-real-file"), /existing local file/);
+  assert.equal(calls.length, 0);
+});
+
+test("simultaneous clients cannot reuse the same StringSession", async (t) => {
+  const session = "exclusive-test-session";
+  const first = setup(t, { session });
+  const second = setup(t, { session });
+  await first.capability.history("me", { limit: 1 });
+  await assert.rejects(second.capability.sendMessage("me", "before disconnect"), {
+    code: "TELEGRAM_SESSION_IN_USE",
+  });
+  assert.equal(second.stats().connectCount, 0);
+  await first.capability.disconnect();
+  const sent = await second.capability.sendMessage("me", "after disconnect");
+  assert.equal(sent.id, 101);
+  await second.capability.disconnect();
+});
+
+test("rich-only Telegram messages expose text and tables", async (t) => {
+  const tg = setup(t, {session: "rich-only-test-session"}).capability;
+  const result = await tg.getMessages("me", [99]);
+  assert.match(result.messages[0].text, /Spend limits/);
+  assert.match(result.messages[0].text, /\| each member \| 5\.00 \|/);
+  assert.match(result.messages[0].text, /No daily refill/);
+  await tg.disconnect();
 });

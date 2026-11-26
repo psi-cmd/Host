@@ -19,12 +19,16 @@ if (!Number.isSafeInteger(apiId) || apiId <= 0 || !apiHash) {
     ? path.resolve(process.env.HOST_ELEVATED_CACHE_DIR)
     : fileURLToPath(new URL("../../.cache/host-elevated/", import.meta.url));
   const sessionFile = path.join(cacheRoot, "telegram", "session.txt");
-  const saved = fs.existsSync(sessionFile) ? fs.readFileSync(sessionFile, "utf8").trim() : "";
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const client = new TelegramClient(new StringSession(saved), apiId, apiHash, {
+  // Login is a recovery entrypoint: an invalidated auth key cannot be reused.
+  // Always request a fresh authorization instead of loading session.txt.
+  const client = new TelegramClient(new StringSession(""), apiId, apiHash, {
     connectionRetries: 3,
   });
   try {
+    if (pick("TELEGRAM_SESSION"))
+      throw new Error("TELEGRAM_SESSION is configured in secrets.env or the environment and overrides the login cache. Remove this override before logging in again.");
+    console.log("Starting a fresh Telegram authorization; the previous cached session will only be replaced after a successful login.");
     await client.start({
       phoneNumber: () => rl.question("Phone (+country code): "),
       password: () => rl.question("Telegram 2FA password: "),
