@@ -5,7 +5,6 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createHostApi } from "./runtime.mjs";
 import { formatOcrResult, recognizeOcr } from "./ocr.mjs";
-import { ocrClickNorm } from "./turnstile.mjs";
 
 const root = fileURLToPath(new URL("../native/system-ocr/", import.meta.url));
 const installed = process.platform === "win32" && fs.existsSync(path.join(root, "system-ocr.node"));
@@ -36,8 +35,6 @@ test("Host OCR converts normalized native geometry to image pixels", () => {
   }, "en-US");
   assert.deepEqual(result.words, [{ text: "Verify", x: 100, y: 100, w: 200, h: 50 }]);
   assert.equal(result.lines[0].w, 500);
-  const click = ocrClickNorm(result, { innerW: 1000, innerH: 500 });
-  assert.ok(click && click.widget.imageW === 1000);
 });
 
 test("OCR recognizes PNG and JPEG from both paths and bytes", { skip: !installed }, async () => {

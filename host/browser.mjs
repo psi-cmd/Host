@@ -5,7 +5,18 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOST_DEFAULT_WSL_USER } from "./defaults.mjs";
-import { installTurnstileGuard } from "./turnstile.mjs";
+
+// The Cloudflare challenge guard is optional: a checkout without turnstile.mjs
+// launches browsers without it. Loaded on first launch (it imports back into
+// the runtime through ocr.mjs, so a module-level await would deadlock).
+let turnstileModule = null;
+function loadTurnstileGuard() {
+  turnstileModule ??= import("./turnstile.mjs").catch((error) => {
+    if (error?.code === "ERR_MODULE_NOT_FOUND" && String(error.message).includes("turnstile.mjs")) return null;
+    throw error;
+  });
+  return turnstileModule;
+}
 
 export const DEFAULT_CAMOUFOX_INSTALL_DIR = path.join(os.homedir(), ".cache", "camoufox");
 export const DEFAULT_CAMOUFOX_PROFILE_DIR = path.join(os.homedir(), ".cache", "camoufox-profiles", "main");
@@ -468,7 +479,7 @@ export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
       context = await browser.newContext({ viewport: null });
     }
     applyPlaywrightTimeouts(context, pwTimeout);
-    installTurnstileGuard(context, { headless });
+    (await loadTurnstileGuard())?.installTurnstileGuard(context, { headless });
   } catch (error) {
     await browser.close?.().catch(() => {});
     throw error;

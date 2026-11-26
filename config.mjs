@@ -1,10 +1,12 @@
+import fs from "node:fs";
 import { loadLocalSecrets } from "./load-secrets.mjs";
 import { operatorPath } from "./operator-root.mjs";
 
 loadLocalSecrets();
 
-export const APP_NAME = "chatgpt-tools-app";
-export const APP_VERSION = "0.1.0";
+const PACKAGE = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+export const APP_NAME = PACKAGE.name;
+export const APP_VERSION = PACKAGE.version;
 export const MCP_PATH = "/mcp";
 
 export const port = Number(process.env.PORT ?? 8787);

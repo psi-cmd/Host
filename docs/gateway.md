@@ -76,7 +76,7 @@ Each source declares a unique `scope` and either a loopback HTTP upstream or a s
 The checked-in forwards expose `/pi-web` at Pi Web's default `http://127.0.0.1:30141` through WSL localhost forwarding. Start Pi Web separately inside WSL:
 
 ```bash
-PI_WEB_ALLOWED_HOSTS=home.example.com pi-web --no-open
+PI_WEB_ALLOWED_HOSTS=<your-public-host> pi-web --no-open
 ```
 
 Include any other public proxy hostnames in `PI_WEB_ALLOWED_HOSTS` (comma-separated). The gateway does not manage the Pi Web process or apply MCP OAuth to HTTP forwards; Pi Web's own `PI_WEB_PASSWORD` controls its authentication.

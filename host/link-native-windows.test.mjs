@@ -10,6 +10,10 @@ import test from "node:test";
 import { startHostLinkServer } from "./link-server.mjs";
 import { createHostApi, listConnectedProfiles } from "./runtime.mjs";
 
+// Bootstrap URLs must come from the test's own listener, not the operator's
+// deployment origin that secrets.env may set.
+delete process.env.MCP_PUBLIC_ORIGIN;
+
 async function waitFor(predicate, { timeoutMs = 5000, intervalMs = 25 } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

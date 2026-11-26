@@ -19,7 +19,7 @@ npm install
 ./run_server.sh
 ```
 
-The wrappers retain deployment defaults for port `10820`, public origin `https://home.example.com/`, and log redirection. Set `MCP_PUBLIC_ORIGIN` to move the deployment to another public hostname; MCP, OAuth, and HostLink public URLs are derived from that one origin. Plain `npm start` uses the configuration defaults from `config.mjs`, including port `8787`.
+The wrappers default the port to `10820` and redirect logs. Set the deployment's public origin with `MCP_PUBLIC_ORIGIN` (usually in `secrets.env`); MCP, OAuth, and HostLink public URLs are derived from that one origin. Plain `npm start` uses the configuration defaults from `config.mjs`, including port `8787`.
 
 All entry points default the public listener to `HOST=::` with dual-stack support,
 accepting both IPv6 and IPv4 connections. Both wrappers respect explicit `HOST`
