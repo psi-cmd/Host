@@ -1,10 +1,10 @@
-# Gateway and local MCP mounts
+# Gateway and its MCP mounts
 
 `server.mjs` owns Express, OAuth routes, CORS, MCP HTTP transport, startup, and shutdown. Implementation details live under `gateway/`:
 
 - `tools-server.mjs` assembles the MCP server and enforces tool scopes.
-- `local-mcp/config.mjs` validates `gateway_mcp.json` and resolves repository-relative paths.
-- `local-mcp/gateway.mjs` manages southbound clients, catalog rewrites, and tool proxying.
+- `mcp/config.mjs` validates `gateway_mcp.json` and resolves repository-relative paths.
+- `mcp/gateway.mjs` manages southbound clients, catalog rewrites, and tool proxying.
 - `oauth/` contains provider storage and discovery helpers.
 - `logging/` contains HTTP access and page-bridge JSONL logging.
 - `http-forward.mjs` provides generic configured HTTP/Upgrade forwarding to loopback services. It has no HostLink-specific behavior.
@@ -83,7 +83,7 @@ Include any other public proxy hostnames in `PI_WEB_ALLOWED_HOSTS` (comma-separa
 
 Pi Web 0.16.0 is built for the origin root: its scripts, API calls and public assets use absolute paths. The config therefore also forwards `/_next`, `/api`, `/login`, `/icons`, `/favicon.ico`, `/provider-icons.svg`, `/manifest.webmanifest`, `/sw.js`, and `/offline.html` to the same port. Reserve those paths for Pi Web. The gateway root remains its health page; upstream links that navigate to `/` (including PWA launch and default post-login destinations) reach that page. Use `/login?next=/pi-web` for password login. A fully isolated subpath, including PWA links, requires upstream base-path support.
 
-`gateway_mcp.json` is optional. A source that fails validation is skipped with a warning while valid sources remain mounted. If the file itself or its top-level configuration is invalid, the gateway warns and starts without local MCP mounts or HTTP forwards.
+`gateway_mcp.json` is optional. A source that fails validation is skipped with a warning while valid sources remain mounted. If the file itself or its top-level configuration is invalid, the gateway warns and starts without gateway MCP mounts or HTTP forwards.
 
 ```json
 {
@@ -171,8 +171,8 @@ code runs in `node:vm`, and shell profiles can leave the workspace. Use it for t
 Reload mounts without restarting the HTTP gateway:
 
 ```bash
-curl -sS -X POST http://127.0.0.1:10820/v1/local-mcp/reload
-curl -sS -X POST "http://127.0.0.1:10820/v1/local-mcp/reload?scope=host"
+curl -sS -X POST http://127.0.0.1:10820/v1/gateway-mcp/reload
+curl -sS -X POST "http://127.0.0.1:10820/v1/gateway-mcp/reload?scope=host"
 ```
 
 `SIGHUP` reloads all sources. Invalid configuration leaves the active mounts intact.

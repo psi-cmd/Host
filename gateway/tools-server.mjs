@@ -9,10 +9,10 @@ import {
 import {
   gatewayToolRequiresScope,
   getInstructionsForExposedScopes,
-  getLocalMcpSources,
+  getGatewayMcpSources,
   registerGatewayTools,
-} from "./local-mcp/gateway.mjs";
-import { resolveUpstreamToolName, toolExposedOnMcp } from "./local-mcp/config.mjs";
+} from "./mcp/gateway.mjs";
+import { resolveUpstreamToolName, toolExposedOnMcp } from "./mcp/config.mjs";
 
 export function normalizeExposedScopes(scopes) {
   return new Set(normalizeScopeList(scopes));
@@ -37,7 +37,7 @@ export function requireToolScope(extra, scope, { enabled = authEnabled } = {}) {
  */
 function mountedToolScopeInfo(toolName, grantedScopes = [], exposedScopes = []) {
   const exposingScopes = [];
-  for (const source of getLocalMcpSources()) {
+  for (const source of getGatewayMcpSources()) {
     const upstreamName = resolveUpstreamToolName(source, toolName);
     if (toolExposedOnMcp(source.export, upstreamName)) exposingScopes.push(source.scope);
   }

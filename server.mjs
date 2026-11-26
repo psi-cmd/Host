@@ -40,34 +40,34 @@ import { startLoopbackMcpServer } from "./gateway/loopback-mcp.mjs";
 import { createHttpForwarder } from "./gateway/http-forward.mjs";
 import { resolvePublicOrigin } from "./public-origin.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
-import { loadOptionalLocalMcpConfigFile, describeUpstream } from "./gateway/local-mcp/config.mjs";
+import { loadOptionalGatewayMcpConfigFile, describeUpstream } from "./gateway/mcp/config.mjs";
 import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/discovery.mjs";
 import { httpAccessLog, MCP_HTTP_LOG_FILE } from "./gateway/logging/http-access-log.mjs";
 import { createIpBanGuard } from "./gateway/security/ip-ban.mjs";
 import {
   closeAllGatewaySessions,
-  formatLocalMcpHealthLog,
+  formatGatewayMcpHealthLog,
   getSourceByScope,
-  probeAllLocalMcpHealth,
-  reloadLocalMcpConfig,
-  setLocalMcpSources,
-} from "./gateway/local-mcp/gateway.mjs";
+  probeAllGatewayMcpHealth,
+  reloadGatewayMcpConfig,
+  setGatewayMcpSources,
+} from "./gateway/mcp/gateway.mjs";
 
-const localMcpConfig = loadOptionalLocalMcpConfigFile();
-const httpForwarder = createHttpForwarder(localMcpConfig.httpForwards);
-registerMountScopes(localMcpConfig.sources.map((source) => source.scope));
-setLocalMcpSources(localMcpConfig.sources);
-if (localMcpConfig.missing) {
-  console.log(`local MCP config not found at ${localMcpConfig.filePath}; continuing without mounts.`);
-} else if (localMcpConfig.sources.length === 0) {
-  console.log(`local MCP config loaded from ${localMcpConfig.filePath} with 0 sources.`);
+const gatewayMcpConfig = loadOptionalGatewayMcpConfigFile();
+const httpForwarder = createHttpForwarder(gatewayMcpConfig.httpForwards);
+registerMountScopes(gatewayMcpConfig.sources.map((source) => source.scope));
+setGatewayMcpSources(gatewayMcpConfig.sources);
+if (gatewayMcpConfig.missing) {
+  console.log(`gateway MCP config not found at ${gatewayMcpConfig.filePath}; continuing without mounts.`);
+} else if (gatewayMcpConfig.sources.length === 0) {
+  console.log(`gateway MCP config loaded from ${gatewayMcpConfig.filePath} with 0 sources.`);
 } else {
   console.log(
-    `local MCP mounts: ${localMcpConfig.sources.map((source) => `${source.scope}→${describeUpstream(source.upstream)}`).join(", ")}`,
+    `gateway MCP mounts: ${gatewayMcpConfig.sources.map((source) => `${source.scope}→${describeUpstream(source.upstream)}`).join(", ")}`,
   );
-  const health = await probeAllLocalMcpHealth();
+  const health = await probeAllGatewayMcpHealth();
   for (const row of health) {
-    console.log(formatLocalMcpHealthLog(row));
+    console.log(formatGatewayMcpHealthLog(row));
   }
 }
 
@@ -382,13 +382,13 @@ function requireLoopback(req, res, next) {
   res.status(403).type("text/plain").send("loopback only");
 }
 
-async function handleLocalMcpReload(req, res) {
+async function handleGatewayMcpReload(req, res) {
   try {
     const scopes = req.query.scope ?? req.query.scopes ?? req.body?.scope ?? req.body?.scopes;
-    const result = await reloadLocalMcpConfig({ scopes });
+    const result = await reloadGatewayMcpConfig({ scopes });
     httpForwarder.setRoutes(result.httpForwards);
     for (const row of result.health) {
-      console.log(formatLocalMcpHealthLog(row));
+      console.log(formatGatewayMcpHealthLog(row));
     }
     res.json(result);
   } catch (error) {
@@ -405,8 +405,11 @@ app.get(["/", "/healthz"], (_req, res) => {
   );
 });
 
-app.get("/v1/local-mcp/reload", requireLoopback, handleLocalMcpReload);
-app.post("/v1/local-mcp/reload", requireLoopback, express.json({ limit: "32kb" }), handleLocalMcpReload);
+app.get("/v1/gateway-mcp/reload", requireLoopback, handleGatewayMcpReload);
+app.post("/v1/gateway-mcp/reload", requireLoopback, express.json({ limit: "32kb" }), handleGatewayMcpReload);
+// Transitional former path of the reload endpoint.
+app.get("/v1/local-mcp/reload", requireLoopback, handleGatewayMcpReload);
+app.post("/v1/local-mcp/reload", requireLoopback, express.json({ limit: "32kb" }), handleGatewayMcpReload);
 app.use((req, res, next) => httpForwarder.handle(req, res, next));
 
 if (authEnabled) {
@@ -520,16 +523,16 @@ process.on("SIGHUP", () => {
   void (async () => {
     console.log("Received SIGHUP; reloading gateway_mcp.json mounts.");
     try {
-      const result = await reloadLocalMcpConfig();
+      const result = await reloadGatewayMcpConfig();
       httpForwarder.setRoutes(result.httpForwards);
       for (const row of result.health) {
-        console.log(formatLocalMcpHealthLog(row));
+        console.log(formatGatewayMcpHealthLog(row));
       }
       if (result.missing) {
-        console.log(`local MCP config not found at ${result.filePath}; mounts cleared.`);
+        console.log(`gateway MCP config not found at ${result.filePath}; mounts cleared.`);
       }
     } catch (error) {
-      console.error(`local MCP reload failed: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(`gateway MCP reload failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   })();
 });

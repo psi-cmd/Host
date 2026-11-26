@@ -12,37 +12,37 @@ import {
   LEGACY_LOCAL_MCP_FILE,
   REPO_ROOT,
   describeUpstream,
-  loadLocalMcpConfigFile,
-  loadOptionalLocalMcpConfigFile,
-  parseLocalMcpConfig,
+  loadGatewayMcpConfigFile,
+  loadOptionalGatewayMcpConfigFile,
+  parseGatewayMcpConfig,
   toolAllowedByExport,
-} from "../../gateway/local-mcp/config.mjs";
+} from "../../gateway/mcp/config.mjs";
 import { isBuiltinScopeName, normalizeScopeList, registerMountScopes } from "../../config.mjs";
 import {
   callGatewayTool,
   closeAllGatewaySessions,
-  formatLocalMcpHealthLog,
+  formatGatewayMcpHealthLog,
   getInstructionsForExposedScopes,
   listGatewayToolsForScope,
-  probeAllLocalMcpHealth,
-  probeLocalMcpSourceHealth,
+  probeAllGatewayMcpHealth,
+  probeGatewayMcpSourceHealth,
   registerGatewayTools,
-  reloadLocalMcpConfig,
-  restartLocalMcpSessions,
-  setLocalMcpSources,
+  reloadGatewayMcpConfig,
+  restartGatewayMcpSessions,
+  setGatewayMcpSources,
   stdioTransportEnv,
-} from "../../gateway/local-mcp/gateway.mjs";
+} from "../../gateway/mcp/gateway.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
-test("default local MCP paths remain anchored at the repository root", () => {
+test("default gateway MCP paths remain anchored at the repository root", () => {
   const expectedConfig = fileURLToPath(new URL("../../gateway_mcp.json", import.meta.url));
   assert.equal(DEFAULT_GATEWAY_MCP_FILE, expectedConfig);
   assert.equal(REPO_ROOT, path.dirname(expectedConfig));
 
-  const config = loadOptionalLocalMcpConfigFile(DEFAULT_GATEWAY_MCP_FILE, { warn() {} });
+  const config = loadOptionalGatewayMcpConfigFile(DEFAULT_GATEWAY_MCP_FILE, { warn() {} });
   const memoryForum = config.sources.find((source) => source.id === "memory_forum");
   assert.equal(memoryForum.README_FIRST, path.join(REPO_ROOT, "skills", "memory-forum-frontend-write.md"));
 });
@@ -61,8 +61,8 @@ test("gateway config path prefers the env, then gateway_mcp.json, then legacy lo
   assert.match(warnings[0], /rename it to gateway_mcp\.json/);
 });
 
-test("optional local MCP config warns and continues when a source env variable is missing", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "optional-local-mcp-"));
+test("optional gateway MCP config warns and continues when a source env variable is missing", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "optional-gateway-mcp-"));
   const filePath = path.join(dir, "gateway_mcp.json");
   const priorToken = process.env.FIGMA_ACCESS_TOKEN;
   delete process.env.FIGMA_ACCESS_TOKEN;
@@ -88,7 +88,7 @@ test("optional local MCP config warns and continues when a source env variable i
       ],
     }));
 
-    const config = loadOptionalLocalMcpConfigFile(filePath, { warn: (message) => warnings.push(message) });
+    const config = loadOptionalGatewayMcpConfigFile(filePath, { warn: (message) => warnings.push(message) });
     assert.deepEqual(config.sources.map((source) => source.id), ["valid-files"]);
     assert.deepEqual(config.httpForwards, []);
     assert.match(warnings[0], /FIGMA_ACCESS_TOKEN/);
@@ -100,16 +100,16 @@ test("optional local MCP config warns and continues when a source env variable i
   }
 });
 
-test("parseLocalMcpConfig requires a mount scope", () => {
+test("parseGatewayMcpConfig requires a mount scope", () => {
   assert.throws(
     () =>
-      parseLocalMcpConfig({
+      parseGatewayMcpConfig({
         sources: [{ id: "x", upstream: { type: "http", url: "http://127.0.0.1:9/mcp" } }],
       }),
     /scope/,
   );
 
-  const retiredScope = parseLocalMcpConfig({
+  const retiredScope = parseGatewayMcpConfig({
     sources: [
       {
         id: "retired-scope",
@@ -124,7 +124,7 @@ test("parseLocalMcpConfig requires a mount scope", () => {
 
   assert.throws(
     () =>
-      parseLocalMcpConfig({
+      parseGatewayMcpConfig({
         sources: [
           {
             id: "a",
@@ -143,7 +143,7 @@ test("parseLocalMcpConfig requires a mount scope", () => {
 
   assert.throws(
     () =>
-      parseLocalMcpConfig({
+      parseGatewayMcpConfig({
         sources: [
           {
             id: "a",
@@ -155,7 +155,7 @@ test("parseLocalMcpConfig requires a mount scope", () => {
     /loopback/,
   );
 
-  const ok = parseLocalMcpConfig({
+  const ok = parseGatewayMcpConfig({
     sources: [
       {
         id: "files",
@@ -171,10 +171,10 @@ test("parseLocalMcpConfig requires a mount scope", () => {
   assert.equal(isBuiltinScopeName("local.files"), false);
 });
 
-test("parseLocalMcpConfig accepts stdio command/args/env like Cursor mcp.json", () => {
+test("parseGatewayMcpConfig accepts stdio command/args/env like Cursor mcp.json", () => {
   process.env.FIGMA_ACCESS_TOKEN = "figd_test_token";
   try {
-    const ok = parseLocalMcpConfig({
+    const ok = parseGatewayMcpConfig({
       sources: [
         {
           id: "figma-console",
@@ -207,7 +207,7 @@ test("parseLocalMcpConfig accepts stdio command/args/env like Cursor mcp.json", 
 
   assert.throws(
     () =>
-      parseLocalMcpConfig({
+      parseGatewayMcpConfig({
         sources: [
           {
             id: "figma-console",
@@ -222,7 +222,7 @@ test("parseLocalMcpConfig accepts stdio command/args/env like Cursor mcp.json", 
 
   assert.throws(
     () =>
-      parseLocalMcpConfig({
+      parseGatewayMcpConfig({
         sources: [
           {
             id: "bad-ensure",
@@ -238,7 +238,7 @@ test("parseLocalMcpConfig accepts stdio command/args/env like Cursor mcp.json", 
 
 test("source tool request timeout is explicit, bounded, and defaults to SDK behavior", () => {
   const entry = { id: "bounded", scope: "local.bounded", upstream: { url: "http://127.0.0.1:7101/mcp" } };
-  const parse = value => parseLocalMcpConfig({ sources: [{ ...entry, ...value }] }).sources[0];
+  const parse = value => parseGatewayMcpConfig({ sources: [{ ...entry, ...value }] }).sources[0];
   assert.equal(parse({}).requestTimeoutMs, undefined);
   assert.equal(parse({ requestTimeoutMs: 900000 }).requestTimeoutMs, 900000);
   for (const requestTimeoutMs of [null, 0, -1, 1.5, Infinity, NaN, 2147483648, "900000"]) {
@@ -258,7 +258,7 @@ test("slow tool timeout preserves shared upstream state; configured longer wait 
     requestTimeoutMs: 1, ensure: null };
   const state = async () => JSON.parse((await callGatewayTool(shared.scope, "state_stdio", {})).content[0].text);
   registerMountScopes([owner.scope, shared.scope]);
-  setLocalMcpSources([owner, shared]);
+  setGatewayMcpSources([owner, shared]);
   try {
     await listGatewayToolsForScope(owner.scope);
     const before = await state();
@@ -270,13 +270,13 @@ test("slow tool timeout preserves shared upstream state; configured longer wait 
     });
     const during = await state();
     assert.deepEqual(during, { remembered: "late", mutations: 1, pid: before.pid });
-    setLocalMcpSources([{ ...owner, requestTimeoutMs: 1000 }, shared]);
+    setGatewayMcpSources([{ ...owner, requestTimeoutMs: 1000 }, shared]);
     const completed = JSON.parse((await callGatewayTool(shared.scope, "slow_remember_stdio", { text: "finished", delay: 150 })).content[0].text);
     assert.deepEqual(completed, { remembered: "finished", mutations: 2, pid: before.pid });
     assert.deepEqual(await state(), completed, "late completion does not re-execute prior mutation");
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
   }
 });
@@ -406,7 +406,7 @@ test("gateway lists, filters, overrides, and calls upstream tools", async () => 
       },
     };
     registerMountScopes([source.scope]);
-    setLocalMcpSources([source]);
+    setGatewayMcpSources([source]);
 
     assert.equal(getInstructionsForExposedScopes(["local.fake"]), "Use echo_text only.");
 
@@ -452,7 +452,7 @@ test("gateway lists, filters, overrides, and calls upstream tools", async () => 
     );
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
     await upstream.close();
   }
@@ -490,7 +490,7 @@ test("toolOverrides name and argMap remap list and call", async () => {
       },
     };
     registerMountScopes([source.scope]);
-    setLocalMcpSources([source]);
+    setGatewayMcpSources([source]);
 
     const tools = await listGatewayToolsForScope("local.rename", { forceRefresh: true });
     assert.equal(tools.length, 1);
@@ -510,7 +510,7 @@ test("toolOverrides name and argMap remap list and call", async () => {
     assert.equal(payload.edit, undefined);
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
     await upstream.close();
   }
@@ -527,12 +527,12 @@ test("gateway rejects non-exported tool calls", async () => {
       upstreamAuth: { type: "none" },
       export: { allowTools: ["echo_text"], serverInstructions: "", toolOverrides: {} },
     };
-    setLocalMcpSources([source]);
+    setGatewayMcpSources([source]);
     registerMountScopes([source.scope]);
     await assert.rejects(() => callGatewayTool("local.fake2", "hidden_tool", {}), /not exported/);
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
     await upstream.close();
   }
@@ -567,23 +567,23 @@ test("health probe reports UP tools and DOWN unreachable sources", async () => {
       export: { allowTools: ["*"], serverInstructions: "", toolOverrides: {} },
     };
     registerMountScopes([upSource.scope, downSource.scope]);
-    setLocalMcpSources([upSource, downSource]);
+    setGatewayMcpSources([upSource, downSource]);
 
-    const [up, down] = await probeAllLocalMcpHealth({ timeoutMs: 2000 });
+    const [up, down] = await probeAllGatewayMcpHealth({ timeoutMs: 2000 });
     assert.equal(up.ok, true);
     assert.deepEqual(up.plugin, ["echo_text"]);
     assert.deepEqual(up.pageBridge, ["hidden_tool"]);
-    assert.match(formatLocalMcpHealthLog(up), /local MCP health \[local\.health\] UP/);
+    assert.match(formatGatewayMcpHealthLog(up), /gateway MCP health \[local\.health\] UP/);
 
     assert.equal(down.ok, false);
     assert.match(down.error, /Failed to connect|ECONNREFUSED|timed out/i);
-    assert.match(formatLocalMcpHealthLog(down), /local MCP health \[local\.dead\] DOWN/);
+    assert.match(formatGatewayMcpHealthLog(down), /gateway MCP health \[local\.dead\] DOWN/);
 
-    const solo = await probeLocalMcpSourceHealth(upSource, { timeoutMs: 2000 });
+    const solo = await probeGatewayMcpSourceHealth(upSource, { timeoutMs: 2000 });
     assert.equal(solo.ok, true);
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
     await upstream.close();
   }
@@ -607,7 +607,7 @@ test("gateway lists and calls a stdio upstream", async () => {
     export: { allowTools: ["echo_stdio"], serverInstructions: "stdio echo", toolOverrides: {} },
   };
   registerMountScopes([source.scope]);
-  setLocalMcpSources([source]);
+  setGatewayMcpSources([source]);
   try {
     const tools = await listGatewayToolsForScope("local.stdio", { forceRefresh: true });
     assert.equal(tools.length, 1);
@@ -616,21 +616,21 @@ test("gateway lists and calls a stdio upstream", async () => {
     assert.match(JSON.stringify(result), /stdio:hi/);
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
   }
 });
 
 test("a media-style scope shares its owner's process but exposes only its own tools", async () => {
   const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-shared-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-shared-"));
   const starts = path.join(dir, "starts.txt");
   const upstream = {
     command: process.execPath,
     args: [fixture],
     env: { FAKE_STDIO_SHARED_STATE: "true", FAKE_STDIO_START_FILE: starts },
   };
-  const { sources } = parseLocalMcpConfig({ sources: [
+  const { sources } = parseGatewayMcpConfig({ sources: [
     {
       id: "owner", scope: "local.owner", upstream,
       export: { allowTools: ["remember_stdio"] },
@@ -641,7 +641,7 @@ test("a media-style scope shares its owner's process but exposes only its own to
     },
   ] });
   registerMountScopes(sources.map((source) => source.scope));
-  setLocalMcpSources(sources);
+  setGatewayMcpSources(sources);
   try {
     const mediaTools = await listGatewayToolsForScope("local.media", { forceRefresh: true });
     assert.deepEqual(mediaTools.map((tool) => tool.name), ["recall_stdio"]);
@@ -655,7 +655,7 @@ test("a media-style scope shares its owner's process but exposes only its own to
     );
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -665,7 +665,7 @@ test("a sharing scope forwards its upstreamMeta as tools/call _meta", async () =
   const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
   const upstream = { command: process.execPath, args: [fixture], env: { FAKE_STDIO_SHARED_STATE: "true" } };
   const realm = { "host/realm": { name: "lab", workspace: { on: "windows-bash", cwd: "C:/lab" } } };
-  const { sources } = parseLocalMcpConfig({ sources: [
+  const { sources } = parseGatewayMcpConfig({ sources: [
     { id: "owner", scope: "local.owner", upstream, export: { allowTools: ["meta_stdio"] } },
     {
       id: "lab", scope: "local.lab", shareUpstreamWith: "local.owner", upstream,
@@ -674,7 +674,7 @@ test("a sharing scope forwards its upstreamMeta as tools/call _meta", async () =
   ] });
   assert.equal(sources[0].upstreamMeta, null);
   registerMountScopes(sources.map((source) => source.scope));
-  setLocalMcpSources(sources);
+  setGatewayMcpSources(sources);
   try {
     const owner = await callGatewayTool("local.owner", "meta_stdio", {});
     assert.equal(JSON.parse(owner.content[0].text)?.["host/realm"], undefined);
@@ -682,18 +682,18 @@ test("a sharing scope forwards its upstreamMeta as tools/call _meta", async () =
     assert.deepEqual(JSON.parse(lab.content[0].text)["host/realm"], realm["host/realm"]);
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
   }
   assert.throws(
-    () => parseLocalMcpConfig({ sources: [{ id: "bad", scope: "local.bad", upstream, upstreamMeta: [] }] }),
+    () => parseGatewayMcpConfig({ sources: [{ id: "bad", scope: "local.bad", upstream, upstreamMeta: [] }] }),
     /upstreamMeta must be an object/,
   );
 });
 
 test("gateway automatically respawns a stdio upstream after it exits", async () => {
   const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-ensure-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-ensure-"));
   const startFile = path.join(dir, "starts.txt");
   const source = {
     id: "restarting-stdio",
@@ -719,7 +719,7 @@ test("gateway automatically respawns a stdio upstream after it exits", async () 
     },
   };
   registerMountScopes([source.scope]);
-  setLocalMcpSources([source]);
+  setGatewayMcpSources([source]);
   try {
     await assert.rejects(() => callGatewayTool(source.scope, "crash_stdio", {}), (error) => {
       assert.equal(error.code, -32000);
@@ -750,7 +750,7 @@ test("gateway automatically respawns a stdio upstream after it exits", async () 
     assert.equal(fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/).length, 2);
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -758,7 +758,7 @@ test("gateway automatically respawns a stdio upstream after it exits", async () 
 
 test("gateway recycles an ensured stdio upstream after an MCP request timeout", async () => {
   const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-timeout-ensure-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-timeout-ensure-"));
   const startFile = path.join(dir, "starts.txt");
   const reserved = net.createServer();
   await new Promise((resolve) => reserved.listen(0, "127.0.0.1", resolve));
@@ -800,7 +800,7 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
   };
 
   registerMountScopes([source.scope]);
-  setLocalMcpSources([source]);
+  setGatewayMcpSources([source]);
   try {
     const attempts = await Promise.allSettled(
       Array.from({ length: 4 }, () =>
@@ -845,7 +845,7 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
   } finally {
     Client.prototype.listTools = originalListTools;
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -853,7 +853,7 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
 
 test("ensured stdio upstream retries after a temporarily occupied port", async () => {
   const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-retry-ensure-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-retry-ensure-"));
   const startFile = path.join(dir, "starts.txt");
   const occupied = net.createServer();
   await new Promise((resolve) => occupied.listen(0, "127.0.0.1", resolve));
@@ -874,7 +874,7 @@ test("ensured stdio upstream retries after a temporarily occupied port", async (
     export: { allowTools: ["echo_stdio"], serverInstructions: "retry stdio", toolOverrides: {} },
   };
   registerMountScopes([source.scope]);
-  setLocalMcpSources([source]);
+  setGatewayMcpSources([source]);
   try {
     const deadline = Date.now() + 8_000;
     while (!fs.existsSync(startFile) && Date.now() < deadline) {
@@ -904,7 +904,7 @@ test("ensured stdio upstream retries after a temporarily occupied port", async (
   } finally {
     if (occupied.listening) await new Promise((resolve) => occupied.close(resolve));
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -952,7 +952,7 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     },
   };
   registerMountScopes([source.scope]);
-  setLocalMcpSources([source]);
+  setGatewayMcpSources([source]);
   try {
     const tools = await listGatewayToolsForScope("host", { forceRefresh: true });
     assert.deepEqual(
@@ -1078,13 +1078,13 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     assert.doesNotMatch(pictured.content[0].text, /iVBORw0KGgo/);
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
     fs.rmSync(mailTestDir, { recursive: true, force: true });
   }
 });
 
-test("restartLocalMcpSessions respawns a stdio upstream without dropping the catalog", async () => {
+test("restartGatewayMcpSessions respawns a stdio upstream without dropping the catalog", async () => {
   const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
   const source = {
     id: "fake-stdio",
@@ -1102,25 +1102,25 @@ test("restartLocalMcpSessions respawns a stdio upstream without dropping the cat
     export: { allowTools: ["echo_stdio"], serverInstructions: "stdio echo", toolOverrides: {} },
   };
   registerMountScopes([source.scope]);
-  setLocalMcpSources([source]);
+  setGatewayMcpSources([source]);
   try {
     const first = await callGatewayTool("local.stdio", "echo_stdio", { text: "one" });
     assert.match(JSON.stringify(first), /stdio:one/);
-    const restarted = await restartLocalMcpSessions({ scopes: "local.stdio" });
+    const restarted = await restartGatewayMcpSessions({ scopes: "local.stdio" });
     assert.equal(restarted.ok, true);
     assert.equal(restarted.reloaded[0].scope, "local.stdio");
     const second = await callGatewayTool("local.stdio", "echo_stdio", { text: "two" });
     assert.match(JSON.stringify(second), /stdio:two/);
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
   }
 });
 
-test("reloadLocalMcpConfig rereads a file and keeps mounts on invalid JSON", async () => {
+test("reloadGatewayMcpConfig rereads a file and keeps mounts on invalid JSON", async () => {
   const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-reload-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-reload-"));
   const filePath = path.join(dir, "gateway_mcp.json");
   fs.writeFileSync(
     filePath,
@@ -1136,21 +1136,21 @@ test("reloadLocalMcpConfig rereads a file and keeps mounts on invalid JSON", asy
     }),
   );
   try {
-    const loaded = await reloadLocalMcpConfig({ filePath });
+    const loaded = await reloadGatewayMcpConfig({ filePath });
     assert.equal(loaded.ok, true);
     assert.equal(loaded.reloaded[0].scope, "local.stdio");
     const echoed = await callGatewayTool("local.stdio", "echo_stdio", { text: "file" });
     assert.match(JSON.stringify(echoed), /stdio:file/);
 
-    await assert.rejects(() => reloadLocalMcpConfig({ filePath, scopes: "nope" }), /Unknown local MCP mount/);
+    await assert.rejects(() => reloadGatewayMcpConfig({ filePath, scopes: "nope" }), /Unknown gateway MCP mount/);
 
     fs.writeFileSync(filePath, "{ not json");
-    await assert.rejects(() => reloadLocalMcpConfig({ filePath }), /Kept existing local MCP mounts/);
+    await assert.rejects(() => reloadGatewayMcpConfig({ filePath }), /Kept existing gateway MCP mounts/);
     const still = await callGatewayTool("local.stdio", "echo_stdio", { text: "still" });
     assert.match(JSON.stringify(still), /stdio:still/);
   } finally {
     await closeAllGatewaySessions();
-    setLocalMcpSources([]);
+    setGatewayMcpSources([]);
     registerMountScopes([]);
     fs.rmSync(dir, { recursive: true, force: true });
   }

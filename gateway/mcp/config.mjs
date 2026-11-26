@@ -323,7 +323,7 @@ function validateReadmeFirst(readmeFirst, sourceLabel, { configDir }) {
   return resolved;
 }
 
-function parseLocalMcpSource(entry, index, { filePath, configDir, seenIds, seenScopes }) {
+function parseGatewayMcpSource(entry, index, { filePath, configDir, seenIds, seenScopes }) {
   const sourceLabel = `${filePath} sources[${index}]`;
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
     throw new Error(`${sourceLabel} must be an object.`);
@@ -430,7 +430,7 @@ function validateUpstreamMeta(raw, sourceLabel) {
  * Each source must declare an explicit mount `scope` that does not collide with
  * builtin scopes/aliases or with another source's mount scope.
  */
-export function parseLocalMcpConfig(raw, { filePath = "gateway_mcp.json", onSourceError } = {}) {
+export function parseGatewayMcpConfig(raw, { filePath = "gateway_mcp.json", onSourceError } = {}) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`${filePath}: root must be an object.`);
   }
@@ -449,7 +449,7 @@ export function parseLocalMcpConfig(raw, { filePath = "gateway_mcp.json", onSour
 
   for (let index = 0; index < sourcesRaw.length; index += 1) {
     try {
-      sources.push(parseLocalMcpSource(sourcesRaw[index], index, {
+      sources.push(parseGatewayMcpSource(sourcesRaw[index], index, {
         filePath,
         configDir,
         seenIds,
@@ -479,7 +479,7 @@ export function parseLocalMcpConfig(raw, { filePath = "gateway_mcp.json", onSour
   return { sources, httpForwards, filePath };
 }
 
-export function loadLocalMcpConfigFile(
+export function loadGatewayMcpConfigFile(
   filePath = gatewayMcpConfigPath(),
   { onSourceError } = {},
 ) {
@@ -499,24 +499,24 @@ export function loadLocalMcpConfigFile(
   } catch (error) {
     throw new Error(`Failed to parse ${resolved} as JSON: ${error.message}`);
   }
-  return { ...parseLocalMcpConfig(raw, { filePath: resolved, onSourceError }), missing: false };
+  return { ...parseGatewayMcpConfig(raw, { filePath: resolved, onSourceError }), missing: false };
 }
 
-export function loadOptionalLocalMcpConfigFile(
+export function loadOptionalGatewayMcpConfigFile(
   filePath = gatewayMcpConfigPath(),
   { warn = console.warn } = {},
 ) {
   const resolved = path.resolve(filePath);
   try {
-    return loadLocalMcpConfigFile(resolved, {
+    return loadGatewayMcpConfigFile(resolved, {
       onSourceError(error) {
         const detail = error instanceof Error ? error.message : String(error);
-        warn(`local MCP source failed at ${resolved}; skipping source: ${detail}`);
+        warn(`gateway MCP source failed at ${resolved}; skipping source: ${detail}`);
       },
     });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    warn(`local MCP config failed at ${resolved}; continuing without optional mounts or forwards: ${detail}`);
+    warn(`gateway MCP config failed at ${resolved}; continuing without optional mounts or forwards: ${detail}`);
     return { sources: [], httpForwards: [], filePath: resolved, missing: false };
   }
 }

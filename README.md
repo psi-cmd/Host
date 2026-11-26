@@ -1,6 +1,6 @@
 # ChatGPT Tools App
 
-Local MCP gateway and Host console for exposing machine-local capabilities to ChatGPT and coding agents. Stable transport and runtime code is separated from project-owned elevated capabilities and operator configuration.
+MCP gateway and Host console for exposing machine-local capabilities to ChatGPT and coding agents. Stable transport and runtime code is separated from project-owned elevated capabilities and operator configuration.
 
 ## Architecture
 
@@ -10,7 +10,7 @@ ChatGPT / MCP client
         v
 server.mjs -- OAuth + HTTP MCP transport
         |
-        +-- gateway/        builtin tools, local MCP mounts, page bridge
+        +-- gateway/        builtin tools, MCP mounts (gateway_mcp.json), page bridge
         +-- host/           isolated JavaScript Host console (stdio MCP)
         +-- host-elevated/  tracked project capabilities loaded by Host
 ```
@@ -81,7 +81,7 @@ The Host console is a stdio MCP mounted by the sample `gateway_mcp.json`. Call `
 
 ## Documentation
 
-- [Gateway and local MCP mounts](docs/gateway.md)
+- [Gateway and its MCP mounts](docs/gateway.md)
 - [Host console](docs/host-console.md)
 - [Local page bridge](docs/page-bridge.md)
 - [Operations, OAuth, state, and environment](docs/operations.md)

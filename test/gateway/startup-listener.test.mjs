@@ -43,11 +43,11 @@ for (const launcher of launchers) {
       // Exercise the unchanged wrapper bytes against the real application entry point.
       for (const file of ["run_server.ps1", "run_server.sh"]) fs.copyFileSync(path.join(root, file), path.join(app, file));
       fs.writeFileSync(path.join(app, "server.mjs"), `await import(${JSON.stringify(new URL("../../server.mjs", import.meta.url).href)});\n`);
-      fs.writeFileSync(path.join(temp, "local-mcp.json"), '{"sources":[]}');
+      fs.writeFileSync(path.join(temp, "gateway-mcp.json"), '{"sources":[]}');
       const port = await reservePort();
       const env = {
         ...process.env, PORT: String(port), HOST_SECRETS_FILE: path.join(temp, "no-secrets.env"),
-        MCP_GATEWAY_MCP_FILE: path.join(temp, "local-mcp.json"), MCP_REQUIRE_AUTH: "false",
+        MCP_GATEWAY_MCP_FILE: path.join(temp, "gateway-mcp.json"), MCP_REQUIRE_AUTH: "false",
         MCP_PAGE_BRIDGE_ENABLED: "false", MCP_LOOPBACK_ENABLED: "false",
         MCP_HTTP_LOG_ENABLED: "false", MCP_HTTP_LOG_CONSOLE: "false",
         MCP_OAUTH_STORE_FILE: path.join(temp, "oauth.json"), MCP_PUBLIC_ORIGIN: "http://localhost",

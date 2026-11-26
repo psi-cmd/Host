@@ -4,7 +4,7 @@ import express from "express";
 import http from "node:http";
 import net from "node:net";
 import test from "node:test";
-import { parseLocalMcpConfig } from "./local-mcp/config.mjs";
+import { parseGatewayMcpConfig } from "./mcp/config.mjs";
 import { createHttpForwarder } from "./http-forward.mjs";
 
 function listen(server) {
@@ -32,16 +32,16 @@ function readUntil(socket, delimiter) {
 }
 
 test("gateway_mcp config accepts generic loopback HTTP forwards", () => {
-  const parsed = parseLocalMcpConfig({
+  const parsed = parseGatewayMcpConfig({
     httpForwards: [{ path: "/host-link", upstream: "http://127.0.0.1:8792" }],
     sources: [],
   });
   assert.deepEqual(parsed.httpForwards, [{ path: "/host-link", upstream: "http://127.0.0.1:8792" }]);
-  assert.throws(() => parseLocalMcpConfig({ httpForwards: [{ path: "/x", upstream: "http://example.com" }], sources: [] }), /loopback/);
-  assert.deepEqual(parseLocalMcpConfig({
+  assert.throws(() => parseGatewayMcpConfig({ httpForwards: [{ path: "/x", upstream: "http://example.com" }], sources: [] }), /loopback/);
+  assert.deepEqual(parseGatewayMcpConfig({
     httpForwards: [{ path: "/pi-web/", upstream: "http://127.0.0.1:30141", stripPrefix: true }], sources: [],
   }).httpForwards, [{ path: "/pi-web", upstream: "http://127.0.0.1:30141", stripPrefix: true }]);
-  assert.throws(() => parseLocalMcpConfig({
+  assert.throws(() => parseGatewayMcpConfig({
     httpForwards: [{ path: "/x", upstream: "http://127.0.0.1:30141", stripPrefix: "true" }], sources: [],
   }), /stripPrefix must be a boolean/);
 });

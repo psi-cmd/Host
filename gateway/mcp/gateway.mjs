@@ -16,7 +16,7 @@ import {
 } from "../../config.mjs";
 import {
   describeUpstream,
-  loadLocalMcpConfigFile,
+  loadGatewayMcpConfigFile,
   northboundToolName,
   readReadmeFirstFile,
   remapToolArguments,
@@ -127,7 +127,7 @@ function upstreamFingerprint(source) {
   });
 }
 
-export function setLocalMcpSources(sources = []) {
+export function setGatewayMcpSources(sources = []) {
   configuredSources = Array.isArray(sources) ? [...sources] : [];
   const byScope = new Map(configuredSources.map((source) => [source.scope, source]));
   for (const scope of ensureRestartTimers.keys()) {
@@ -149,7 +149,7 @@ export function setLocalMcpSources(sources = []) {
   rebuildToolScopeIndex();
 }
 
-export function getLocalMcpSources() {
+export function getGatewayMcpSources() {
   return [...configuredSources];
 }
 
@@ -207,7 +207,7 @@ function scheduleEnsuredRestart(source, { delayMs = 1_000 } = {}) {
       await ensureSession(current);
     } catch (error) {
       console.error(
-        `local MCP ensure restart failed for ${current.id} (${scope}): ${describeError(error)}`,
+        `gateway MCP ensure restart failed for ${current.id} (${scope}): ${describeError(error)}`,
       );
       scheduleEnsuredRestart(current, { delayMs: 5_000 });
     }
@@ -274,7 +274,7 @@ function selectSourcesForReload(sources, scopes) {
     else if (!selected.some((entry) => entry.scope === source.scope)) selected.push(source);
   }
   if (missing.length) {
-    throw new Error(`Unknown local MCP mount: ${missing.join(", ")}`);
+    throw new Error(`Unknown gateway MCP mount: ${missing.join(", ")}`);
   }
   return selected;
 }
@@ -288,20 +288,20 @@ function summarizeReloadSource(source) {
   };
 }
 
-async function reloadLocalMcpConfigUnlocked({ scopes, probe = true, filePath } = {}) {
+async function reloadGatewayMcpConfigUnlocked({ scopes, probe = true, filePath } = {}) {
   let config;
   try {
-    config = loadLocalMcpConfigFile(filePath);
+    config = loadGatewayMcpConfigFile(filePath);
   } catch (error) {
     throw new Error(
-      `Kept existing local MCP mounts; failed to reload config: ${error instanceof Error ? error.message : String(error)}`,
+      `Kept existing gateway MCP mounts; failed to reload config: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
   registerMountScopes(config.sources.map((source) => source.scope));
-  setLocalMcpSources(config.sources);
+  setGatewayMcpSources(config.sources);
   const selected = config.missing ? [] : selectSourcesForReload(config.sources, scopes);
   await Promise.all(selected.map((source) => closeSession(source.scope)));
-  const health = probe === false ? [] : await Promise.all(selected.map((source) => probeLocalMcpSourceHealth(source)));
+  const health = probe === false ? [] : await Promise.all(selected.map((source) => probeGatewayMcpSourceHealth(source)));
   return {
     ok: health.every((row) => row.ok),
     missing: Boolean(config.missing),
@@ -318,10 +318,10 @@ let reloadChain = Promise.resolve();
  * Re-read gateway_mcp.json, replace the mount catalog, and respawn selected
  * upstreams (stdio children are killed and started again). Omit scopes to reload every source.
  */
-export function reloadLocalMcpConfig(opts = {}) {
+export function reloadGatewayMcpConfig(opts = {}) {
   const run = reloadChain.then(
-    () => reloadLocalMcpConfigUnlocked(opts),
-    () => reloadLocalMcpConfigUnlocked(opts),
+    () => reloadGatewayMcpConfigUnlocked(opts),
+    () => reloadGatewayMcpConfigUnlocked(opts),
   );
   reloadChain = run.then(
     () => {},
@@ -334,10 +334,10 @@ export function reloadLocalMcpConfig(opts = {}) {
  * Kill and respawn currently configured mounts without re-reading the file.
  * Used by tests and by reload after the catalog is already updated.
  */
-export async function restartLocalMcpSessions({ scopes, probe = true } = {}) {
+export async function restartGatewayMcpSessions({ scopes, probe = true } = {}) {
   const selected = selectSourcesForReload(configuredSources, scopes);
   await Promise.all(selected.map((source) => closeSession(source.scope)));
-  const health = probe === false ? [] : await Promise.all(selected.map((source) => probeLocalMcpSourceHealth(source)));
+  const health = probe === false ? [] : await Promise.all(selected.map((source) => probeGatewayMcpSourceHealth(source)));
   return {
     ok: health.every((row) => row.ok),
     reloaded: selected.map(summarizeReloadSource),
@@ -345,7 +345,8 @@ export async function restartLocalMcpSessions({ scopes, probe = true } = {}) {
   };
 }
 
-const DEFAULT_HEALTH_TIMEOUT_MS = Number(process.env.MCP_LOCAL_MCP_HEALTH_TIMEOUT_MS ?? 8000);
+// MCP_LOCAL_MCP_HEALTH_TIMEOUT_MS is the transitional former name.
+const DEFAULT_HEALTH_TIMEOUT_MS = Number(process.env.MCP_GATEWAY_MCP_HEALTH_TIMEOUT_MS ?? process.env.MCP_LOCAL_MCP_HEALTH_TIMEOUT_MS ?? 8000);
 
 function withTimeout(promise, ms, message) {
   let timer;
@@ -371,8 +372,8 @@ function classifySourceTools(source, upstreamTools) {
   return { plugin, pageBridge };
 }
 
-/** Probe one local MCP source: reachable or not, plus plugin vs page-bridge tool names. Never throws. */
-export async function probeLocalMcpSourceHealth(source, { timeoutMs } = {}) {
+/** Probe one gateway MCP source: reachable or not, plus plugin vs page-bridge tool names. Never throws. */
+export async function probeGatewayMcpSourceHealth(source, { timeoutMs } = {}) {
   const started = Date.now();
   const waitMs =
     timeoutMs ?? (source?.upstream?.type === "stdio" ? 30_000 : DEFAULT_HEALTH_TIMEOUT_MS);
@@ -412,14 +413,14 @@ export async function probeLocalMcpSourceHealth(source, { timeoutMs } = {}) {
   }
 }
 
-export async function probeAllLocalMcpHealth({ timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS } = {}) {
-  return Promise.all(configuredSources.map((source) => probeLocalMcpSourceHealth(source, { timeoutMs })));
+export async function probeAllGatewayMcpHealth({ timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS } = {}) {
+  return Promise.all(configuredSources.map((source) => probeGatewayMcpSourceHealth(source, { timeoutMs })));
 }
 
-export function formatLocalMcpHealthLog(result) {
+export function formatGatewayMcpHealthLog(result) {
   const status = result.ok ? "UP" : "DOWN";
   const lines = [
-    `local MCP health [${result.scope}] ${status}  ${result.url}  (${result.ms}ms)`,
+    `gateway MCP health [${result.scope}] ${status}  ${result.url}  (${result.ms}ms)`,
   ];
   if (!result.ok) {
     lines.push(`  error: ${result.error || "unknown"}`);
@@ -486,7 +487,7 @@ async function ensureSession(source) {
     await withTimeout(
       closingSessionsByScope.get(source.scope),
       10_000,
-      `Previous local MCP upstream for ${source.scope} did not exit after shutdown`,
+      `Previous gateway MCP upstream for ${source.scope} did not exit after shutdown`,
     );
   }
   const existing = sessionsByScope.get(source.scope);
@@ -533,7 +534,7 @@ async function ensureSession(source) {
       // ignore
     }
     throw new Error(
-      `Failed to connect local MCP source "${source.id}" (${source.scope}) at ${describeUpstream(source.upstream)}: ${describeError(error)}`,
+      `Failed to connect gateway MCP source "${source.id}" (${source.scope}) at ${describeUpstream(source.upstream)}: ${describeError(error)}`,
       { cause: error },
     );
   } finally {
@@ -696,7 +697,7 @@ export async function buildReadmeFirstText(scope, { forceRefresh = false } = {})
 
 export async function buildFunctionSchemaText(scope, names = [], { forceRefresh = false } = {}) {
   const source = getSourceByScope(scope);
-  if (!source) throw new Error(`Unknown local MCP mount scope: ${scope}`);
+  if (!source) throw new Error(`Unknown gateway MCP mount scope: ${scope}`);
 
   const requested = (Array.isArray(names) ? names : [])
     .map((name) => String(name || "").trim())
@@ -745,7 +746,7 @@ function readmeFirstToolDescriptor(source) {
       openWorldHint: false,
     },
     _meta: {
-      localMcp: { id: source.id, scope: source.scope, synthetic: true },
+      gatewayMcp: { id: source.id, scope: source.scope, synthetic: true },
     },
   };
 }
@@ -764,7 +765,7 @@ function getFunctionSchemaToolDescriptor(source) {
       openWorldHint: false,
     },
     _meta: {
-      localMcp: { id: source.id, scope: source.scope, synthetic: true },
+      gatewayMcp: { id: source.id, scope: source.scope, synthetic: true },
     },
   };
 }
@@ -881,7 +882,7 @@ export async function listPageBridgeWriteTools({ forceRefresh = false } = {}) {
 
 export async function callGatewayTool(scope, name, args = {}) {
   const source = getSourceByScope(scope);
-  if (!source) throw new Error(`Unknown local MCP mount scope: ${scope}`);
+  if (!source) throw new Error(`Unknown gateway MCP mount scope: ${scope}`);
 
   // 合成 README_FIRST/GET_FUNCTION_SCHEMA 仅在 source 声明了 README_FIRST 时拦截;
   // 否则该名字是普通上游工具 (如 bridge 的 README_FIRST), 走透传
@@ -902,7 +903,7 @@ export async function callGatewayTool(scope, name, args = {}) {
 
   const upstreamName = resolveUpstreamToolName(source, name);
   if (!toolAllowedByExport(source.export, upstreamName)) {
-    throw new Error(`Tool "${name}" is not exported by local MCP source "${source.id}".`);
+    throw new Error(`Tool "${name}" is not exported by gateway MCP source "${source.id}".`);
   }
 
   // ChatGPT MCP path must not invoke page-bridge-only writes.
@@ -929,7 +930,7 @@ export async function callPageBridgeWriteTool(name, args = {}) {
     throw new Error(`Unknown page-bridge write tool: ${toolName}`);
   }
   const source = getSourceByScope(scope);
-  if (!source) throw new Error(`Unknown local MCP mount scope: ${scope}`);
+  if (!source) throw new Error(`Unknown gateway MCP mount scope: ${scope}`);
   const upstreamName = resolveUpstreamToolName(source, toolName);
   if (!toolIsPageBridgeWrite(source.export, upstreamName)) {
     throw new Error(`Tool "${toolName}" is not a page-bridge write tool for scope ${scope}.`);
@@ -946,7 +947,7 @@ function instructionsForExposedScopes(exposedScopeList) {
   }
   if (mountScopes.length === 0) return "";
   const titles = mountScopes.map((scope) => getSourceByScope(scope)?.title || scope);
-  return `Mounted local MCP sources: ${titles.join(", ")}.`;
+  return `Mounted gateway MCP sources: ${titles.join(", ")}.`;
 }
 
 export function getInstructionsForExposedScopes(exposedScopes = []) {
@@ -980,14 +981,14 @@ export async function registerGatewayTools(server, {
     try {
       tools = await listGatewayToolsForScope(scope);
     } catch (error) {
-      console.error(`local MCP listTools failed for ${source.id} (${scope}):`, error);
+      console.error(`gateway MCP listTools failed for ${source.id} (${scope}):`, error);
       throw error;
     }
 
     for (const tool of tools) {
       if (registeredToolNames.has(tool.name)) {
         throw new Error(
-          `Tool name conflict: "${tool.name}" is already registered; cannot also mount from local MCP source "${source.id}" (scope ${scope}).`,
+          `Tool name conflict: "${tool.name}" is already registered; cannot also mount from gateway MCP source "${source.id}" (scope ${scope}).`,
         );
       }
       registeredToolNames.add(tool.name);
@@ -1009,7 +1010,7 @@ export async function registerGatewayTools(server, {
         _meta: {
           ...(tool._meta && typeof tool._meta === "object" ? tool._meta : {}),
           ...(enabledAuth ? toolMetaForScopes([scope]) : {}),
-          localMcp: {
+          gatewayMcp: {
             id: source.id,
             scope,
             ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
@@ -1024,7 +1025,7 @@ export async function registerGatewayTools(server, {
           const result = await callGatewayTool(scope, tool.name, args ?? {});
           return result;
         } catch (error) {
-          console.error(`local MCP tools/call failed for ${source.id}.${tool.name}:`, error);
+          console.error(`gateway MCP tools/call failed for ${source.id}.${tool.name}:`, error);
           return {
             isError: true,
             content: [{ type: "text", text: describeError(error) }],
