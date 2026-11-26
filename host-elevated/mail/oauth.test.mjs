@@ -97,7 +97,7 @@ test("selectConnection picks the single account, requires a name when several ex
 
   accounts.save("old", { provider: "outlook", user: "o@outlook.com", refreshToken: "r" });
   assert.throws(() => selectConnection({ cacheDir: dir, env: {}, account: "old" }), (error) =>
-    error.code === "MAIL_OAUTH_RELOGIN_REQUIRED" && /login\.mjs outlook old/.test(error.message));
+    error.code === "MAIL_OAUTH_RELOGIN_REQUIRED" && /npm run mail:login -- outlook old/.test(error.message));
   accounts.remove("old");
   accounts.save("work", { provider: "outlook", api: "graph", user: "b@outlook.com", refreshToken: "r" });
   const password = { MAIL_IMAP_HOST: "imap.qq.com", MAIL_IMAP_USER: "c@qq.com", MAIL_IMAP_PASS: "code" };
