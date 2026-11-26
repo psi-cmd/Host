@@ -46,6 +46,21 @@ export function elevatedLibraryDir() {
   return DEFAULT_HOST_ELEVATED_DIR;
 }
 
+// HOST_ELEVATED_PATH adds read-only capability directories (path.delimiter
+// separated) searched after the primary one, so a deployment can keep its own
+// capabilities beside a shared library. The first directory holding a name wins;
+// register() always writes to the primary directory.
+export function elevatedLibraryDirs() {
+  const dirs = [elevatedLibraryDir()];
+  for (const part of String(process.env.HOST_ELEVATED_PATH ?? "").split(path.delimiter)) {
+    const text = part.trim();
+    if (!text) continue;
+    const dir = path.resolve(text);
+    if (!dirs.includes(dir)) dirs.push(dir);
+  }
+  return dirs;
+}
+
 export function elevatedCacheDir() {
   const raw = process.env.HOST_ELEVATED_CACHE_DIR;
   if (raw != null && String(raw).trim() !== "") return path.resolve(String(raw).trim());
@@ -63,7 +78,12 @@ export function normalizeElevatedName(name) {
 }
 
 function itemDir(name) {
-  return path.join(elevatedLibraryDir(), normalizeElevatedName(name));
+  const key = normalizeElevatedName(name);
+  for (const dir of elevatedLibraryDirs()) {
+    const candidate = path.join(dir, key);
+    if (fs.existsSync(path.join(candidate, "meta.json")) || fs.existsSync(path.join(candidate, "create.mjs"))) return candidate;
+  }
+  return path.join(elevatedLibraryDir(), key);
 }
 
 export function elevatedCapabilityCacheDir(name) {
@@ -162,11 +182,13 @@ export async function importElevatedFactory(file, { instance = "" } = {}) {
 }
 
 export function listElevatedCapabilities() {
-  const root = elevatedLibraryDir();
-  if (!fs.existsSync(root)) return [];
-  const names = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  const names = new Set();
+  for (const root of elevatedLibraryDirs()) {
+    if (!fs.existsSync(root)) continue;
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) if (entry.isDirectory()) names.add(entry.name);
+  }
   const out = [];
-  for (const name of names.sort()) {
+  for (const name of [...names].sort()) {
     try {
       const meta = readMeta(name);
       out.push({
@@ -215,7 +237,7 @@ export async function registerElevatedCapability(input = {}) {
   const source = String(bag.source ?? "").trim();
   if (!source) throw new Error("elevated source must be a non-empty function expression.");
   const requires = normalizeRequires(bag.requires);
-  const dir = itemDir(name);
+  const dir = path.join(elevatedLibraryDir(), name);
   fs.mkdirSync(dir, { recursive: true });
   const body = source.startsWith("export default") ? source : `export default ${source}`;
   const text = body.endsWith("\n") ? body : `${body}\n`;
@@ -227,10 +249,10 @@ export async function registerElevatedCapability(input = {}) {
     fs.rmSync(tmp, { force: true });
     throw error;
   }
-  fs.writeFileSync(sourcePath(name), text);
+  fs.writeFileSync(path.join(dir, "create.mjs"), text);
   fs.rmSync(tmp, { force: true });
-  fs.writeFileSync(metaPath(name), `${JSON.stringify({ name, summary, usageLine, requires }, null, 2)}\n`);
-  fs.writeFileSync(docPath(name), doc.endsWith("\n") || doc === "" ? doc : `${doc}\n`);
+  fs.writeFileSync(path.join(dir, "meta.json"), `${JSON.stringify({ name, summary, usageLine, requires }, null, 2)}\n`);
+  fs.writeFileSync(path.join(dir, "doc.md"), doc.endsWith("\n") || doc === "" ? doc : `${doc}\n`);
   return { name, summary, usageLine };
 }
 

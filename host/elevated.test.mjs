@@ -172,6 +172,45 @@ return {
   assert.equal(result.value.found.hostId, result.id);
 });
 
+function writeCapability(root, name, factory, summary) {
+  fs.mkdirSync(path.join(root, name), { recursive: true });
+  fs.writeFileSync(path.join(root, name, "create.mjs"), `export default ${factory}
+`);
+  fs.writeFileSync(path.join(root, name, "meta.json"), JSON.stringify({ name, summary, usageLine: USAGE_LINE, requires: [] }));
+}
+
+test("HOST_ELEVATED_PATH adds read-only directories after the primary one", async (t) => {
+  const extraDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-elevated-extra-"));
+  const previous = process.env.HOST_ELEVATED_PATH;
+  process.env.HOST_ELEVATED_PATH = ["", extraDir, libraryDir].join(path.delimiter);
+  t.after(() => {
+    fs.rmSync(extraDir, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.HOST_ELEVATED_PATH;
+    else process.env.HOST_ELEVATED_PATH = previous;
+  });
+  writeCapability(extraDir, "shared", SEARCH_FACTORY, "from the extra directory");
+  writeCapability(extraDir, "lab", OTHER_FACTORY, "shadowed copy");
+  writeCapability(libraryDir, "lab", SEARCH_FACTORY, "primary copy");
+  const result = await runHostEdit(`
+const listed = host.elevated.list().map(({ name, summary }) => ({ name, summary }));
+const shared = await (await host.elevated.load("shared")).search("q");
+const lab = await (await host.elevated.load("lab")).search("q");
+await host.elevated.register({ name: "shared", summary: "registered", usageLine: ${JSON.stringify(USAGE_LINE)}, source: ${JSON.stringify(OTHER_FACTORY)} });
+const replaced = await (await host.elevated.load("shared")).search("q");
+return { listed, shared: shared.label, lab: lab.label, replaced: replaced.label };
+`);
+  assert.deepEqual(result.value.listed, [
+    { name: "lab", summary: "primary copy" },
+    { name: "shared", summary: "from the extra directory" },
+  ]);
+  assert.equal(result.value.shared, "alpha");
+  assert.equal(result.value.lab, "alpha");
+  // register writes to the primary directory, which then shadows the extra copy.
+  assert.equal(result.value.replaced, "beta");
+  assert.ok(fs.existsSync(path.join(libraryDir, "shared", "create.mjs")));
+  assert.match(fs.readFileSync(path.join(extraDir, "shared", "create.mjs"), "utf8"), /alpha/);
+});
+
 test("load injects repo-scoped cacheDir and remove preserves runtime data", async () => {
   const source = 'async ({ cacheDir }) => ({ cacheDir })';
   const first = await runHostEdit(`
