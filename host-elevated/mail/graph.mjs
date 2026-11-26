@@ -403,7 +403,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
 
   function requireSend() {
     if (connection.canSend === false)
-      throw mailError("MAIL_SEND_NOT_GRANTED", `Account ${connection.account} was signed in before sending was supported; run node host-elevated/mail/login.mjs ${connection.provider} ${connection.account} again to allow it.`);
+      throw mailError("MAIL_SEND_NOT_GRANTED", `Account ${connection.account} was signed in before sending was supported; run npm run mail:login -- ${connection.provider} ${connection.account} again to allow it.`);
   }
 
   async function draftsPath() {

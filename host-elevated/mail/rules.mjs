@@ -108,7 +108,7 @@ function gmailApi(connection, fetchImpl) {
       if (response.status < 400) return data;
       const reason = data?.error?.message || "";
       if (response.status === 403 && /scope|insufficient/i.test(reason))
-        throw new HostError("MAIL_RULES_NOT_GRANTED", `Gmail refused to manage filters (${reason}); run node host-elevated/mail/login.mjs gmail ${connection.account} again.`);
+        throw new HostError("MAIL_RULES_NOT_GRANTED", `Gmail refused to manage filters (${reason}); run npm run mail:login -- gmail ${connection.account} again.`);
       if (response.status === 403 && /has not been used|disabled/i.test(reason))
         throw new HostError("MAIL_RULES_API_DISABLED", `Enable the Gmail API for the OAuth client's Google Cloud project: ${reason}`);
       throw new HostError("MAIL_RULES_SYNC_FAILED", `Gmail ${method} ${url.split("?")[0]} failed: ${response.status} ${reason}`.trim(), { details: { status: response.status } });
@@ -326,7 +326,7 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
     async syncRules() {
       const state = need();
       if (connection.canManageRules === false)
-        throw new HostError("MAIL_RULES_NOT_GRANTED", `Account ${connection.account} was signed in before rules were supported; run node host-elevated/mail/login.mjs ${connection.provider} ${connection.account} again.`);
+        throw new HostError("MAIL_RULES_NOT_GRANTED", `Account ${connection.account} was signed in before rules were supported; run npm run mail:login -- ${connection.provider} ${connection.account} again.`);
       const result = graphApi ? await syncGraph({ connection, fetchImpl, cap }, state.rules) : await syncGmail({ connection, fetchImpl }, state.rules, state);
       state.syncedAt = new Date(now()).toISOString();
       store.save(state);

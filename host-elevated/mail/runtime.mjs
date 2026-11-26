@@ -95,7 +95,7 @@ export function createMailCapability({
 
   async function connectedClient() {
     if (!config)
-      throw mailError("MAIL_CONFIG_REQUIRED", "No mail account: sign one in with node host-elevated/mail/login.mjs <gmail|outlook> <name>, or set MAIL_IMAP_HOST, MAIL_IMAP_USER and MAIL_IMAP_PASS in secrets.env, then reload.");
+      throw mailError("MAIL_CONFIG_REQUIRED", "No mail account: sign one in with npm run mail:login -- <gmail|outlook> <name>, or set MAIL_IMAP_HOST, MAIL_IMAP_USER and MAIL_IMAP_PASS in secrets.env, then reload.");
     if (client?.usable !== false && client) return client;
     client = null;
     if (!pending) {

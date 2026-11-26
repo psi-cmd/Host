@@ -147,7 +147,7 @@ export function createTelegramCapability({ secrets = {}, cacheDir, makeClient, e
 
   async function connectedClient() {
     if (!configured) throw error("TELEGRAM_CONFIG_REQUIRED", "Set TELEGRAM_API_ID and TELEGRAM_API_HASH in secrets.env.");
-    if (!initialSession) throw error("TELEGRAM_LOGIN_REQUIRED", "Run node host-elevated/telegram/login.mjs to log in interactively, then reload the capability.");
+    if (!initialSession) throw error("TELEGRAM_LOGIN_REQUIRED", "Run `npm run telegram:login` to log in interactively, then reload the capability.");
     if (client) return client;
     if (!pending) {
       pending = (async () => {

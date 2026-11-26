@@ -39,7 +39,7 @@ Inspect both `status` and `error`. Normal process exits, including nonzero statu
 
 `windows-pwsh-admin` is console-only and requires raw bang commands. Read the profile document for its UAC binding procedure. If an apply ends with `waiting for UAC`, approve the existing prompt and repeat the `host.open(...)` binding on the same flow; pending startup is preserved. Do not request a second elevation.
 
-Authenticated remote Hosts are listed as `kind: "remote-host"` profiles with `readme` and `host_apply` capabilities. Add one via `node scripts/host-remote-login.mjs add host-b --url "https://example/mcp?scope=host"`, then use `await host.remote.host_apply("host-b", source)` or `!! host-b host_apply result` through `!! <EOF>`. A remote failure throws and its traceback is included in the outer Host error. Read `host.doc("profiles")` and `host.doc("bang")` for details.
+Authenticated remote Hosts are listed as `kind: "remote-host"` profiles with `readme` and `host_apply` capabilities. Add one via `npm run host:remote -- add host-b --url "https://example/mcp?scope=host"`, then use `await host.remote.host_apply("host-b", source)` or `!! host-b host_apply result` through `!! <EOF>`. A remote failure throws and its traceback is included in the outer Host error. Read `host.doc("profiles")` and `host.doc("bang")` for details.
 
 Raw cells are recognized at column 1 before JavaScript parsing, even inside comments or template strings. An unbound `run` or `console` cell emits a bounded result summary; bind its result when later JavaScript needs the full record. For a missing `! <EOF>` on an otherwise complete long cell, retry the complete cell once before splitting it into many writes. Read `host.doc("bang")` before composing raw file edits or console bindings.
 

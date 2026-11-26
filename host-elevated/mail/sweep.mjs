@@ -1,5 +1,5 @@
 // Daily rules sweep, run outside Host (Windows Task Scheduler):
-//   node host-elevated/mail/sweep.mjs [account ...]
+//   npm run mail:sweep -- [account ...]
 // For every account with saved rules (default: all of them) it sorts what the
 // server rules missed in the inbox, then moves messages older than a rule's
 // expireDays to Trash. Appends a line per account to .cache/host-elevated/mail/sweep.log.

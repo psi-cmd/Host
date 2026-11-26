@@ -8,7 +8,7 @@ function oauthConnection(name, saved, { accounts, secrets, env, fetchImpl, now }
   const provider = PROVIDERS[saved.provider];
   if (!provider) throw new HostError("MAIL_ACCOUNT_INVALID", `Saved account ${name} has unknown provider ${saved.provider}.`);
   if ((saved.api || "imap") !== provider.api)
-    throw new HostError("MAIL_OAUTH_RELOGIN_REQUIRED", `Account ${name} was signed in for ${saved.api || "imap"}; ${saved.provider} now uses ${provider.api}. Run node host-elevated/mail/login.mjs ${saved.provider} ${name} again.`);
+    throw new HostError("MAIL_OAUTH_RELOGIN_REQUIRED", `Account ${name} was signed in for ${saved.api || "imap"}; ${saved.provider} now uses ${provider.api}. Run npm run mail:login -- ${saved.provider} ${name} again.`);
   let source = null;
   return {
     account: name,

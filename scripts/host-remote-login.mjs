@@ -7,9 +7,9 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { readRemoteHosts, removeRemoteHost, saveRemoteHost } from "../host/profiles/remote.mjs";
 
 const usage = `Usage:
-  node scripts/host-remote-login.mjs add <host-profile> --url <remote-mcp-url> [--token <bearer-token>]
-  node scripts/host-remote-login.mjs list
-  node scripts/host-remote-login.mjs remove <host-profile>
+  npm run host:remote -- add <host-profile> --url <remote-mcp-url> [--token <bearer-token>]
+  npm run host:remote -- list
+  npm run host:remote -- remove <host-profile>
 
 Without --token, add performs interactive OAuth login via a temporary localhost callback.`;
 
