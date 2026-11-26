@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_GATEWAY_MCP_FILE,
   gatewayMcpConfigPath,
-  LEGACY_LOCAL_MCP_FILE,
   REPO_ROOT,
   describeUpstream,
   loadGatewayMcpConfigFile,
@@ -17,7 +16,7 @@ import {
   parseGatewayMcpConfig,
   toolAllowedByExport,
 } from "../../gateway/mcp/config.mjs";
-import { isBuiltinScopeName, normalizeScopeList, registerMountScopes } from "../../config.mjs";
+import { normalizeScopeList, registerMountScopes } from "../../config.mjs";
 import {
   callGatewayTool,
   closeAllGatewaySessions,
@@ -47,18 +46,9 @@ test("default gateway MCP paths remain anchored at the repository root", () => {
   assert.equal(memoryForum.README_FIRST, path.join(REPO_ROOT, "skills", "memory-forum-frontend-write.md"));
 });
 
-test("gateway config path prefers the env, then gateway_mcp.json, then legacy local_mcp.json", () => {
-  const warnings = [];
-  const warn = (line) => warnings.push(line);
-  const only = (...files) => (file) => files.includes(file);
-  assert.equal(gatewayMcpConfigPath({ env: { MCP_GATEWAY_MCP_FILE: "a.json", MCP_LOCAL_MCP_FILE: "b.json" }, warn }), "a.json");
-  assert.equal(gatewayMcpConfigPath({ env: { MCP_LOCAL_MCP_FILE: "b.json" }, warn }), "b.json");
-  assert.equal(gatewayMcpConfigPath({ env: {}, exists: only(DEFAULT_GATEWAY_MCP_FILE, LEGACY_LOCAL_MCP_FILE), warn }), DEFAULT_GATEWAY_MCP_FILE);
-  assert.equal(gatewayMcpConfigPath({ env: {}, exists: only(), warn }), DEFAULT_GATEWAY_MCP_FILE);
-  assert.deepEqual(warnings, []);
-  assert.equal(gatewayMcpConfigPath({ env: {}, exists: only(LEGACY_LOCAL_MCP_FILE), warn }), LEGACY_LOCAL_MCP_FILE);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /rename it to gateway_mcp\.json/);
+test("gateway config path is the env override, else gateway_mcp.json", () => {
+  assert.equal(gatewayMcpConfigPath({ env: { MCP_GATEWAY_MCP_FILE: "a.json" } }), "a.json");
+  assert.equal(gatewayMcpConfigPath({ env: {} }), DEFAULT_GATEWAY_MCP_FILE);
 });
 
 test("optional gateway MCP config warns and continues when a source env variable is missing", () => {
@@ -119,7 +109,6 @@ test("parseGatewayMcpConfig requires a mount scope", () => {
     ],
   });
   assert.equal(retiredScope.sources[0].scope, "youtube.subtitles");
-  assert.equal(isBuiltinScopeName("youtube.subtitles"), false);
   assert.deepEqual(normalizeScopeList(["subtitle", "youtube.subtitles", "google_scholar_lab"]), []);
 
   assert.throws(
@@ -168,7 +157,6 @@ test("parseGatewayMcpConfig requires a mount scope", () => {
   });
   assert.equal(ok.sources.length, 1);
   assert.equal(ok.sources[0].scope, "local.files");
-  assert.equal(isBuiltinScopeName("local.files"), false);
 });
 
 test("parseGatewayMcpConfig accepts stdio command/args/env like Cursor mcp.json", () => {

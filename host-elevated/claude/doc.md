@@ -10,5 +10,5 @@ When matching Host mail becomes observable while this flow has no active Host ap
 
 The local Channel is separate from the ordinary Host MCP connection. This matters when Claude reaches Host through an HTTP MCP endpoint: Claude Code Channels are local stdio MCP subprocesses. During the research preview, configure this repository's `host-elevated/claude/channel-server.mjs` as a local MCP server (for example named `host-mail-channel`) and start Claude Code with `--dangerously-load-development-channels server:host-mail-channel`.
 
-The binding, sender list and Host listener are process-local. Restarting Host clears them; restarting/resuming Claude creates a new local channel and its pairing event re-arms the current flow.
+Only the Host mail listener is process-local. The binding (provider and `channelId`) and the sender list are durable in Host, so a Host restart re-arms the flow on its saved channel as long as that Claude session's channel is still registered. Restarting or resuming Claude creates a new local channel; its pairing event re-arms the same flow with `self({channelId})`, keeping the sender list.
 

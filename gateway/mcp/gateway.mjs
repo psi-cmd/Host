@@ -345,8 +345,7 @@ export async function restartGatewayMcpSessions({ scopes, probe = true } = {}) {
   };
 }
 
-// MCP_LOCAL_MCP_HEALTH_TIMEOUT_MS is the transitional former name.
-const DEFAULT_HEALTH_TIMEOUT_MS = Number(process.env.MCP_GATEWAY_MCP_HEALTH_TIMEOUT_MS ?? process.env.MCP_LOCAL_MCP_HEALTH_TIMEOUT_MS ?? 8000);
+const DEFAULT_HEALTH_TIMEOUT_MS = Number(process.env.MCP_GATEWAY_MCP_HEALTH_TIMEOUT_MS ?? 8000);
 
 function withTimeout(promise, ms, message) {
   let timer;

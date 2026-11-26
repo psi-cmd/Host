@@ -1,9 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  isBuiltinScopeName,
-} from "../../config.mjs";
-import {
   assertNonEmptyString,
   interpolateEnvValue,
   parseStdioCommandSpec,
@@ -13,19 +10,9 @@ import { operatorPath } from "../../operator-root.mjs";
 
 export const DEFAULT_GATEWAY_MCP_FILE = operatorPath("gateway_mcp.json");
 export const REPO_ROOT = path.dirname(DEFAULT_GATEWAY_MCP_FILE);
-// Transitional: the file was called local_mcp.json and the variable
-// MCP_LOCAL_MCP_FILE. Both still work until deployments have moved.
-export const LEGACY_LOCAL_MCP_FILE = operatorPath("local_mcp.json");
-
-/** The gateway mount config to read: explicit env, then gateway_mcp.json, then the legacy name. */
-export function gatewayMcpConfigPath({ env = process.env, exists = fs.existsSync, warn = console.warn } = {}) {
-  const explicit = String(env.MCP_GATEWAY_MCP_FILE || env.MCP_LOCAL_MCP_FILE || "").trim();
-  if (explicit) return explicit;
-  if (!exists(DEFAULT_GATEWAY_MCP_FILE) && exists(LEGACY_LOCAL_MCP_FILE)) {
-    warn(`Reading legacy ${LEGACY_LOCAL_MCP_FILE}; rename it to ${path.basename(DEFAULT_GATEWAY_MCP_FILE)}.`);
-    return LEGACY_LOCAL_MCP_FILE;
-  }
-  return DEFAULT_GATEWAY_MCP_FILE;
+/** The gateway mount config to read: MCP_GATEWAY_MCP_FILE, else gateway_mcp.json. */
+export function gatewayMcpConfigPath({ env = process.env } = {}) {
+  return String(env.MCP_GATEWAY_MCP_FILE || "").trim() || DEFAULT_GATEWAY_MCP_FILE;
 }
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
@@ -335,11 +322,6 @@ function parseGatewayMcpSource(entry, index, { filePath, configDir, seenIds, see
   }
 
   const scope = assertNonEmptyString(entry.scope, `${sourceLabel}.scope`);
-  if (isBuiltinScopeName(scope)) {
-    throw new Error(
-      `${sourceLabel}: mount scope "${scope}" collides with a builtin OAuth scope or alias.`,
-    );
-  }
   if (seenScopes.has(scope)) {
     throw new Error(`${filePath}: duplicate mount scope "${scope}" across sources.`);
   }

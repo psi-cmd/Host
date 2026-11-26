@@ -11,13 +11,7 @@ export const port = Number(process.env.PORT ?? 8787);
 export const host = process.env.HOST ?? "::";
 export const authEnabled = process.env.MCP_REQUIRE_AUTH !== "false";
 
-/**
- * Builtin scopes only; gateway_mcp mount scopes are registered separately at runtime.
- * The gateway currently has no builtin tools, so every scope comes from a mount.
- */
-export const BUILTIN_OAUTH_SCOPES = [];
-export const ACCEPTED_SCOPE_ALIASES = {};
-
+// Every OAuth scope comes from a gateway_mcp mount, registered at runtime.
 const extraKnownScopes = new Set();
 
 export function registerMountScopes(scopes = []) {
@@ -28,24 +22,8 @@ export function registerMountScopes(scopes = []) {
   }
 }
 
-export function getMountScopes() {
-  return [...extraKnownScopes];
-}
-
 export function getKnownScopes() {
-  return [...BUILTIN_OAUTH_SCOPES, ...extraKnownScopes];
-}
-
-export function isBuiltinScopeName(scope) {
-  const raw = String(scope ?? "").trim();
-  if (!raw) return false;
-  if (BUILTIN_OAUTH_SCOPES.includes(raw)) return true;
-  const canonical = canonicalScopeName(raw);
-  if (BUILTIN_OAUTH_SCOPES.includes(canonical)) return true;
-  for (const aliases of Object.values(ACCEPTED_SCOPE_ALIASES)) {
-    if (aliases.includes(raw)) return true;
-  }
-  return false;
+  return [...extraKnownScopes];
 }
 
 export function splitScopeValues(values) {
@@ -56,15 +34,8 @@ export function splitScopeValues(values) {
     .filter(Boolean);
 }
 
-export function canonicalScopeName(scope) {
-  for (const [canonicalScope, acceptedScopes] of Object.entries(ACCEPTED_SCOPE_ALIASES)) {
-    if (canonicalScope === scope || acceptedScopes.includes(scope)) return canonicalScope;
-  }
-  return scope;
-}
-
 export function normalizeScopeList(scopes, { knownOnly = true } = {}) {
-  const normalizedScopes = splitScopeValues(scopes).map(canonicalScopeName);
+  const normalizedScopes = splitScopeValues(scopes);
   const known = new Set(getKnownScopes());
   const filteredScopes = knownOnly ? normalizedScopes.filter((scope) => known.has(scope)) : normalizedScopes;
   return [...new Set(filteredScopes)];

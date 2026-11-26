@@ -407,9 +407,6 @@ app.get(["/", "/healthz"], (_req, res) => {
 
 app.get("/v1/gateway-mcp/reload", requireLoopback, handleGatewayMcpReload);
 app.post("/v1/gateway-mcp/reload", requireLoopback, express.json({ limit: "32kb" }), handleGatewayMcpReload);
-// Transitional former path of the reload endpoint.
-app.get("/v1/local-mcp/reload", requireLoopback, handleGatewayMcpReload);
-app.post("/v1/local-mcp/reload", requireLoopback, express.json({ limit: "32kb" }), handleGatewayMcpReload);
 app.use((req, res, next) => httpForwarder.handle(req, res, next));
 
 if (authEnabled) {

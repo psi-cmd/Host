@@ -69,7 +69,7 @@ No `scope` query means no tools are exposed. Repeated and comma-separated values
 
 ## `gateway_mcp.json`
 
-Each source declares a unique non-builtin `scope` and either a loopback HTTP upstream or a stdio command. Top-level `httpForwards` optionally maps public path prefixes to loopback HTTP origins; request paths are preserved by default and standard WebSocket Upgrade traffic is proxied transparently. Set `stripPrefix: true` on a route to remove its public prefix for both HTTP and Upgrade requests (`/pi-web` and `/pi-web/` become `/`, `/pi-web/api/x?q=1` becomes `/api/x?q=1`). This does not rewrite response bodies, redirects, or cookies. The default file is `gateway_mcp.json` in the operator root; override it with `MCP_GATEWAY_MCP_FILE`. The former name `local_mcp.json` (and `MCP_LOCAL_MCP_FILE`) is still read, with a warning, when `gateway_mcp.json` is absent.
+Each source declares a unique `scope` and either a loopback HTTP upstream or a stdio command. Top-level `httpForwards` optionally maps public path prefixes to loopback HTTP origins; request paths are preserved by default and standard WebSocket Upgrade traffic is proxied transparently. Set `stripPrefix: true` on a route to remove its public prefix for both HTTP and Upgrade requests (`/pi-web` and `/pi-web/` become `/`, `/pi-web/api/x?q=1` becomes `/api/x?q=1`). This does not rewrite response bodies, redirects, or cookies. The default file is `gateway_mcp.json` in the operator root; override it with `MCP_GATEWAY_MCP_FILE`.
 
 ### Pi Web in WSL
 

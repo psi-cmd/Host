@@ -1,6 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
-  ACCEPTED_SCOPE_ALIASES,
   APP_NAME,
   APP_VERSION,
   authEnabled,
@@ -22,8 +21,7 @@ export function requireToolScope(extra, scope, { enabled = authEnabled } = {}) {
   if (!enabled) return;
 
   const grantedScopes = Array.isArray(extra?.authInfo?.scopes) ? extra.authInfo.scopes : [];
-  const acceptedScopes = ACCEPTED_SCOPE_ALIASES[scope] ?? [scope];
-  if (acceptedScopes.some((acceptedScope) => grantedScopes.includes(acceptedScope))) return;
+  if (grantedScopes.includes(scope)) return;
 
   throw new Error(
     `OAuth token is missing required scope "${scope}". Reconnect this ChatGPT app and enable that scope.`,
