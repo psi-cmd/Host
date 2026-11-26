@@ -61,9 +61,22 @@ if headers.get("sec-websocket-accept") != expected:
 
 pending = bytearray(pending_bytes)
 send_lock = threading.Lock()
+heartbeat_lock = threading.Lock()
+heartbeat_stop = threading.Event()
+heartbeat_failed = threading.Event()
+outstanding_pings = set()
+heartbeat_seconds = float(os.environ.get("HOSTLINK_HEARTBEAT_SECONDS", "30"))
 
 def recv_exact(count):
     while len(pending) < count:
+        if heartbeat_failed.is_set():
+            raise EOFError()
+        # A bounded wait makes reconnect reliable even on platforms where
+        # shutdown() in another thread does not interrupt a blocking recv().
+        if not (secure and sock.pending()):
+            readable, _, _ = select.select([sock], [], [], 1.0)
+            if not readable:
+                continue
         chunk = sock.recv(max(4096, count - len(pending)))
         if not chunk:
             raise EOFError()
@@ -109,6 +122,9 @@ def recv_payload():
             send_frame(payload[:125], 10)
             continue
         if opcode == 10:
+            with heartbeat_lock:
+                if payload in outstanding_pings:
+                    outstanding_pings.clear()
             continue
         if opcode in (0, 1, 2):
             return payload
@@ -357,7 +373,28 @@ def handle_message(message):
             pass
         close_stream(stream_id)
 
+def heartbeat_loop():
+    while not heartbeat_stop.wait(heartbeat_seconds):
+        with heartbeat_lock:
+            if len(outstanding_pings) >= 3:
+                print("HostLink heartbeat: three unanswered Pings, reconnecting", file=sys.stderr, flush=True)
+                break
+            token = os.urandom(8)
+            outstanding_pings.add(token)
+        try:
+            send_frame(token, 9)
+        except OSError:
+            break
+    if not heartbeat_stop.is_set():
+        heartbeat_failed.set()
+        # Unblock recv_exact() so the outer shell retry loop can reconnect.
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
 send_frame(("HOSTLINK/1 SHELL %s sh files-v1 single-owner-v1\n" % profile).encode("utf-8"))
+threading.Thread(target=heartbeat_loop, daemon=True).start()
 message_buffer = bytearray()
 try:
     while True:
@@ -377,6 +414,7 @@ try:
 except (OSError, EOFError):
     pass
 finally:
+    heartbeat_stop.set()
     with streams_lock:
         stream_ids = list(streams.keys())
     for stream_id in stream_ids:
