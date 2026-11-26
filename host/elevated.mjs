@@ -7,7 +7,7 @@ import { readLocalSecrets } from "../load-secrets.mjs";
 import { HOST_PROJECT_ROOT, hostCachePath } from "./cache-paths.mjs";
 import { attachHostCdp, listHostCdpTargets, openHostCdpPage } from "./cdp.mjs";
 import { createApplyBackground } from "./apply-effects.mjs";
-import { applyDeadlineGate } from "./turnstile.mjs";
+import { applyDeadlineGate } from "./apply-gate.mjs";
 
 export { HOST_PROJECT_ROOT };
 export const DEFAULT_HOST_ELEVATED_DIR = path.join(HOST_PROJECT_ROOT, "host-elevated");

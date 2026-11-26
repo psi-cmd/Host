@@ -1,4 +1,4 @@
-import { applyDeadlineGate } from './turnstile.mjs';
+import { applyDeadlineGate } from './apply-gate.mjs';
 
 // Capability-specific work stays in the capability. The execution boundary only
 // joins registered work and materializes deferred values before JSON projection.

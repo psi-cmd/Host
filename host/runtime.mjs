@@ -11,7 +11,7 @@ import {
   isHostBrowserSession,
   launchHostBrowser,
 } from "./browser.mjs";
-import { turnstileApplyGate } from "./turnstile.mjs";
+import { applyDeadlineGate } from "./apply-gate.mjs";
 import { recognizeOcr } from "./ocr.mjs";
 import {
   attachHostCdp,
@@ -1715,7 +1715,7 @@ async function runEphemeralJs(
     applyGate.resumeDeadline = gateStore.resumeDeadline;
   }
   try {
-    return await turnstileApplyGate.run(gateStore, () => {
+    return await applyDeadlineGate.run(gateStore, () => {
       const run = vm.runInContext(`(async (${dispatcherName}) => {\n${source}\n})`, sandbox);
       const pending = run(dispatcher).then(value => finishApplyEffects(value, applyGate), error => {
         abortApplyEffects(applyGate, error);
