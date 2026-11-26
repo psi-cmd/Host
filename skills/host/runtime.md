@@ -8,7 +8,7 @@ The sandbox is `{ host, console }`; there is no direct `fs` or `fetch`. `setTime
 - `host.ns.workspace` — alias of `host.workspace`.
 - `host.ns.mcp` — configured process-wide MCP clients.
 
-Console lifecycle and run records: `host.profiles.doc()`.
+Console lifecycle and run records: `host.doc("profiles")`.
 
 ## Failures
 

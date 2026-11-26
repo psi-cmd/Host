@@ -7,7 +7,7 @@ The Host console is an independent stdio MCP implemented in `host/`, commonly mo
 [Startup instructions](../skills/host-console.md) contain flow setup, behavior-critical rules, the core topic index, and the generated capability catalog. `README_FIRST()` exposes these rules and indexes directly; `host.doc()` also lists the core topics. `host.doc(topic)` synchronously reads one topic; unknown names fail with `HOST_DOC_TOPIC_UNKNOWN` and the available names. There is no filesystem-path input.
 
 - [Runtime](../skills/host/runtime.md): namespaces, timers, errors, output projection.
-- [Profiles](../skills/host-profiles.md): `host.profiles.doc()` and `host.doc("profiles")` share this single document, including execution, consoles, UAC, and HostLink.
+- [Profiles](../skills/host-profiles.md): `host.doc("profiles")` returns this document, including execution, consoles, UAC, and HostLink.
 - [Bang grammar](../skills/host/bang.md), [files](../skills/host/files.md), [messaging/Self](../skills/host/messaging.md), and [tasks](../skills/host/tasks.md).
 - [Observations](../skills/host/observe.md), [browser/desktop](../skills/host/automation.md), and [Frida](../skills/host/frida.md).
 - [Nested MCP](../skills/host/mcp.md), [capability authoring](../skills/host/elevated.md), and [operator REPL](../skills/host/attach.md).

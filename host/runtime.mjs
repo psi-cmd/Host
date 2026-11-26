@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { HOST_MAX_OUTPUT_CHARS } from "./defaults.mjs";
-import { requireProfileLine, wslEnvironmentOn } from "./environments.mjs";
+import { requireProfileLine } from "./environments.mjs";
 import {
   closeAllHostBrowserSessions,
   closeHostBrowserSession,
@@ -106,9 +106,6 @@ import {
   listConnectedProfiles,
 } from "./profiles/hostlink.mjs";
 
-export const HOST_DISTRO = process.platform === "win32" ? "Windows" : process.env.WSL_DISTRO_NAME || "WSL";
-export const HOST_PROFILE = process.platform === "win32" ? "windows-bash" : wslEnvironmentOn(HOST_DISTRO);
-export const HOST_USER = process.platform === "win32" ? process.env.USERNAME || process.env.USER || "Windows" : process.env.USER || "WSL";
 export const DEFAULT_EDIT_TIMEOUT_MS = 25_000;
 export const MAX_EDIT_TIMEOUT_MS = 30_000;
 export const MAX_EDIT_CHARS = 100_000;
@@ -1017,18 +1014,12 @@ export function createHostApi(
       return flowId;
     },
     self: createHostSelfApi(flowId),
-    profile: HOST_PROFILE,
-    distro: HOST_DISTRO,
-    user: HOST_USER,
     get environments() {
       return listFlowProfiles(flowId);
     },
     profiles: {
       protocols: PROFILE_PROTOCOLS,
       helpers: PROFILE_HELPERS,
-      doc() {
-        return readHostDoc("profiles");
-      },
       list() {
         return listFlowProfiles(flowId);
       },

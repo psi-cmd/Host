@@ -1,6 +1,6 @@
 # Host profiles
 
-Read this manual before using persistent/admin consoles or advanced execution features. `host.profiles.list()` discovers the execution worlds currently visible to the flow, `host.profiles.get(name)` inspects one entry, and `host.profiles.doc()` (also `host.doc("profiles")`) returns this document.
+Read this manual before using persistent/admin consoles or advanced execution features. `host.profiles.list()` discovers the execution worlds currently visible to the flow, `host.profiles.get(name)` inspects one entry, and `host.doc("profiles")` (also `host.doc("profiles")`) returns this document.
 
 ## Model
 

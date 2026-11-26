@@ -5,13 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
-import { listHostEnvironments } from "./environments.mjs";
+import { listHostEnvironments, wslEnvironmentOn } from "./environments.mjs";
+
+// The built-in shell profile of the machine running the tests.
+const LOCAL_ON = process.platform === "win32" ? "windows-bash" : wslEnvironmentOn(process.env.WSL_DISTRO_NAME || "WSL");
 import { setHostFridaForTest } from "./frida.mjs";
 import {
   attachConnectedProfile,
   closeAllHostSessions,
   detachConnectedProfile,
-  HOST_PROFILE,
   HostEditError,
   hostEditToMcpResult,
   normalizeSpawnProfile,
@@ -130,10 +132,10 @@ function runtimeFridaFake() {
 
 test("runHostEdit allocates a flow id and wraps the return value", async () => {
   try {
-    const result = await runHostEdit("return { ok: true, profile: host.profile, flow: host.id };");
+    const result = await runHostEdit("return { ok: true, flow: host.id, legacy: ['profile', 'distro', 'user'].filter((key) => key in host) };");
     assert.match(result.id, /^h[0-9a-f]{8}$/);
     assert.equal(result.value.ok, true);
-    assert.equal(result.value.profile, HOST_PROFILE);
+    assert.deepEqual(result.value.legacy, []);
     assert.equal(result.value.flow, result.id);
   } finally {
     await closeAllHostSessions("test done");
@@ -655,7 +657,7 @@ test("Host file and process result strings can call seek directly", async (t) =>
   try {
     const result = await runHostEdit(`
 const fileText = (await host.read(${JSON.stringify(file)})).text;
-const run = await host.run({ on: host.profile }, "printf 'before\\nprocess needle\\nafter\\n'");
+const run = await host.run({ on: ${JSON.stringify(LOCAL_ON)} }, "printf 'before\\nprocess needle\\nafter\\n'");
 return {
   file: fileText.seek("file needle", { maxChars: 300 }),
   process: run.stdout.seek(/process needle/, { maxChars: 256 }),
@@ -1003,14 +1005,14 @@ return { workspace: host.workspace.get(), here: here.stdout.trim() };
   }
 });
 
-test("host.profiles.doc exposes advanced profile guidance while README keeps common built-ins inline", async () => {
+test("host.doc(\"profiles\") exposes advanced profile guidance while README keeps common built-ins inline", async () => {
   const result = await runHostEdit(`return {
-    doc: host.profiles.doc(),
-    sameDoc: host.doc("profiles"),
+    doc: host.doc("profiles"),
+    alias: typeof host.profiles.doc,
     topics: host.doc(),
     profiles: host.profiles.list()
   };`);
-  assert.equal(result.value.doc, result.value.sameDoc);
+  assert.equal(result.value.alias, "undefined");
   assert.match(result.value.topics, /host\.doc\("tasks"\)/);
   assert.match(result.value.doc, /# Host profiles/);
   assert.match(result.value.doc, /HostLink-connected profiles/);
@@ -1023,7 +1025,7 @@ test("host.profiles.doc exposes advanced profile guidance while README keeps com
   assert.match(readme, /`windows-bash`/);
   assert.match(readme, /`windows-pwsh`/);
   assert.match(readme, /`wsl-<distro>`/);
-  assert.match(readme, /host\.profiles\.doc\(\)/);
+  assert.match(readme, /host\.doc\("profiles"\)/);
   assert.doesNotMatch(readme, /\/host-link\/exec\.wl\?profile=/);
 });
 
@@ -1835,7 +1837,6 @@ const sh = await host.open(host.ns.proj);
 host.ns.other = sh;
 const fromOpen = await sh.run("pwd");
 return {
-  hostProfile: host.profile,
   catalog: host.environments.map((item) => item.on),
   runOn: shot.on,
   runVia: shot.via,
@@ -1845,7 +1846,6 @@ return {
   openStatus: fromOpen.status,
 };
 `);
-    assert.equal(first.value.hostProfile, HOST_PROFILE);
     assert.ok(first.value.catalog.includes("windows-bash"));
     assert.ok(first.value.catalog.includes("windows-pwsh"));
     assert.ok(first.value.catalog.includes(wslOn));

@@ -29,7 +29,6 @@ const index = [
   "Call host.doc(topic) for one topic's full text. Calls are synchronous and read-only.",
   ...[...topics].map(([name, [summary]]) => `- host.doc("${name}") — ${summary}`),
   "",
-  "host.profiles.doc() returns the same document as host.doc(\"profiles\").",
   "For domain capabilities, use host.elevated.list() and host.elevated.doc(name).",
 ].join("\n");
 

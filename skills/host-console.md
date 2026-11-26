@@ -35,7 +35,7 @@ return r.stdout;
 
 With ordinary shell profiles, `host.run` starts a fresh process each time: a `cd` or shell variable does not survive to the next run. Put dependent commands in one payload, set the workspace, or use `await host.open({on})` and retain the console directly on `host.ns`. Interactive/direct-execution profiles may reuse an existing runtime; follow their profile contract for state. Batch independent runs with `Promise.all`; runs on the same persistent console are queued, so separate calls to it do not run in parallel.
 
-Inspect both `status` and `error`. Normal process exits, including nonzero statuses, have `error: null`. Output can be a tail: check `stdoutTruncated`, `stderrTruncated`, or `outputTruncated` before treating it as complete. Read `host.profiles.doc()` for run options and before using consoles, SSH, custom adapters, or HostLink.
+Inspect both `status` and `error`. Normal process exits, including nonzero statuses, have `error: null`. Output can be a tail: check `stdoutTruncated`, `stderrTruncated`, or `outputTruncated` before treating it as complete. Read `host.doc("profiles")` for run options and before using consoles, SSH, custom adapters, or HostLink.
 
 `windows-pwsh-admin` is console-only and requires raw bang commands. Read the profile document for its UAC binding procedure. If an apply ends with `waiting for UAC`, approve the existing prompt and repeat the `host.open(...)` binding on the same flow; pending startup is preserved. Do not request a second elevation.
 
@@ -88,7 +88,7 @@ These rules affect the next action even before you need a subsystem's full API r
 The topic index is listed here so you can choose directly. Read the relevant document before first use of that subsystem when it is not already in context; do not reread it on every apply or preload unrelated topics. The rules above guide selection and prevent common wrong assumptions; the documents supply full contracts. `host.doc()` also returns this index.
 
 - `host.doc("runtime")` — state, timers, failure traces, and output projection.
-- `host.doc("profiles")` / `host.profiles.doc()` — execution profiles, consoles, UAC, SSH, and HostLink.
+- `host.doc("profiles")` — execution profiles, consoles, UAC, SSH, and HostLink.
 - `host.doc("bang")` - raw run/console/write/patch/readme/host_apply grammar and nested delimiters.
 - `host.doc("files")` — workspace routing, text/bytes, patches, and source discovery.
 - `host.doc("messaging")` — peer mail, history, listeners, and Self provider binding.
