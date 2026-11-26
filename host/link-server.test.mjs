@@ -149,49 +149,19 @@ test("HostLink sidecar serves WebSocket bootstrap scripts through HTTP", async (
   assert.deepEqual(downloadedX64.body, fakeNativeX64);
 });
 
-test("HostLink WebSocket connection becomes a runtime-wide profile and routes host.run", async (t) => {
+test("HostLink rejects the retired CONNECT handshake", async (t) => {
   const server = await startHostLinkServer({ port: 0 });
   t.after(() => server.close());
 
   const remote = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
   remote.binaryType = "arraybuffer";
   await waitWebSocketOpen(remote);
+  const closed = new Promise((resolve) => remote.addEventListener("close", resolve, { once: true }));
   remote.send(new TextEncoder().encode("HOSTLINK/1 CONNECT lab-box sh\n"));
   t.after(() => remote.close());
 
-  let buffered = "";
-  remote.addEventListener("message", (event) => {
-    if (typeof event.data === "string") buffered += event.data;
-    else buffered += Buffer.from(event.data).toString("utf8");
-    const marker = /(__HOST_LINK_[0-9a-f]+__|__MCP_HOST_END_[0-9a-f]+__)/.exec(buffered)?.[1];
-    if (!marker) return;
-    buffered = "";
-    remote.send(new TextEncoder().encode(`hello-from-remote\n${marker}:0\n`));
-  });
-
-  await waitFor(() => listConnectedProfiles().find((row) => row.on === "lab-box"));
-  const host = createHostApi("host-link-test-flow");
-  t.after(async () => { await host.close(); });
-
-  const listed = host.profiles.list().find((row) => row.on === "lab-box");
-  assert.equal(listed?.connected, true);
-  assert.deepEqual(listed?.capabilities, ["run", "console", "write", "replace", "patch"]);
-
-  const consoleHandle = await host.open({ on: "lab-box" });
-  const consoleResult = await consoleHandle.run("printf console");
-  assert.equal(consoleResult.status, 0);
-  assert.match(consoleResult.stdout, /hello-from-remote/);
-  await consoleHandle.close();
-
-  const result = await host.run({ on: "lab-box", timeoutMs: 3000 }, "printf hello");
-  assert.equal(result.status, 0);
-  assert.match(result.stdout, /hello-from-remote/);
-  const result2 = await host.run({ on: "lab-box", timeoutMs: 3000 }, "printf again");
-  assert.equal(result2.status, 0);
-  assert.match(result2.stdout, /hello-from-remote/);
-
-  remote.close();
-  await waitFor(() => !listConnectedProfiles().some((row) => row.on === "lab-box"));
+  await closed;
+  assert.equal(listConnectedProfiles().some((row) => row.on === "lab-box"), false);
 });
 
 test("HostLink SHELL multiplexes independent logical streams on one connection", async (t) => {

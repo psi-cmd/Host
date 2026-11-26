@@ -92,7 +92,6 @@ function parseRemoteHandshake(line) {
   if (parts[0] !== "HOSTLINK/1") throw new Error("expected HOSTLINK/1 handshake");
   const name = String(parts[2] || "").toLowerCase();
   if (!PROFILE_RE.test(name)) throw new Error("HostLink profile name must be lowercase letters, digits, and hyphens");
-  if (parts[1] === "CONNECT") return { kind: "legacy-shell", name, shell: normalizeHostLinkShell(parts[3]) };
   if (parts[1] === "SHELL") {
     const features = parts.slice(4).map((value) => String(value).trim().toLowerCase()).filter(Boolean);
     return { kind: "shell", name, shell: normalizeHostLinkShell(parts[3]), features };
@@ -102,7 +101,7 @@ function parseRemoteHandshake(line) {
     if (!LANGUAGE_RE.test(language)) throw new Error("HostLink execution language is invalid");
     return { kind: "execution", name, language };
   }
-  throw new Error("expected HOSTLINK/1 SHELL|CONNECT <profile> <shell> or HOSTLINK/1 EXEC <profile> <language>");
+  throw new Error("expected HOSTLINK/1 SHELL <profile> <shell> [features...] or HOSTLINK/1 EXEC <profile> <language>");
 }
 
 function publicRequestUrl(req, pathname, fallbackPort) {
@@ -181,7 +180,6 @@ export async function startHostLinkServer({
     endpoint.rejectPending?.(new Error(`HostLink profile ${endpoint.name} disconnected`));
     for (const stream of endpoint.streams?.values?.() || []) stream.proxy?.destroy();
     endpoint.streams?.clear?.();
-    if (endpoint.proxy && !endpoint.proxy.destroyed) endpoint.proxy.destroy();
     endpoint.closeTransport?.();
     if (endpoint.socket && !endpoint.socket.destroyed) endpoint.socket.destroy();
   };
@@ -244,7 +242,6 @@ export async function startHostLinkServer({
     previous.rejectPending?.(new Error(`HostLink profile ${name} was replaced by a newer connection`));
     for (const stream of previous.streams?.values?.() || []) stream.proxy?.destroy();
     previous.streams?.clear?.();
-    previous.proxy?.destroy();
     previous.closeTransport?.();
     if (previous.transport === "message" && previous.socket && !previous.socket.destroyed) {
       try {
@@ -256,54 +253,6 @@ export async function startHostLinkServer({
       previous.socket?.destroy?.();
     }
     return true;
-  };
-
-  const releaseProxy = (endpoint, proxy) => {
-    if (endpoint.proxy !== proxy) return;
-    endpoint.proxy = null;
-    endpoint.busy = false;
-    endpoint.socket.off("data", endpoint.onIdleData);
-    endpoint.socket.on("data", endpoint.onIdleData);
-    endpoint.socket.resume();
-  };
-
-  const acceptLegacyRemote = ({ name, shell }, socket, rest) => {
-    if (!replaceEndpoint(name, { shellFeatures: [] })) {
-      socket.destroy();
-      return;
-    }
-
-    const endpoint = {
-      kind: "legacy-shell",
-      transport: "legacy-stream",
-      name,
-      shell,
-      connectionId: newConnectionId(),
-      socket,
-      pending: rest,
-      proxy: null,
-      busy: false,
-      connectedAt: Date.now(),
-      onIdleData: null,
-    };
-    endpoint.onIdleData = (chunk) => {
-      endpoint.pending = endpoint.pending.length ? Buffer.concat([endpoint.pending, chunk]) : Buffer.from(chunk);
-    };
-    const adapter = createHostLinkProfileAdapter({ name, shell, host, port: boundPort });
-    attachConnectedProfile(name, adapter, {
-      connectionId: endpoint.connectionId,
-      shell,
-      files: true,
-      kind: "shell",
-      language: shell === "pwsh" ? "powershell" : "shell",
-      description: `connected HostLink ${shell} profile`,
-    });
-    endpoints.set(name, endpoint);
-    socket.on("data", endpoint.onIdleData);
-    socket.resume();
-    socket.once("end", () => removeEndpoint(endpoint));
-    socket.once("close", () => removeEndpoint(endpoint));
-    socket.once("error", () => removeEndpoint(endpoint));
   };
 
   const acceptMessageShellRemote = ({ name, shell, features = [] }, socket, rest) => {
@@ -550,42 +499,6 @@ export async function startHostLinkServer({
     remove: removeEndpoint,
   });
 
-  const acceptLegacyProxy = (endpoint, proxy, rest = Buffer.alloc(0)) => {
-    endpoint.busy = true;
-    endpoint.proxy = proxy;
-    endpoint.socket.off("data", endpoint.onIdleData);
-    proxy.write(`HOSTLINK/1 READY ${endpoint.shell}\n`);
-
-    const onRemoteData = (chunk) => {
-      if (!proxy.destroyed) proxy.write(chunk);
-    };
-    const onProxyData = (chunk) => {
-      if (!endpoint.socket.destroyed) endpoint.socket.write(chunk);
-    };
-    const cleanup = () => {
-      endpoint.socket.off("data", onRemoteData);
-      proxy.off("data", onProxyData);
-      releaseProxy(endpoint, proxy);
-    };
-
-    endpoint.socket.on("data", onRemoteData);
-    proxy.on("data", onProxyData);
-    proxy.once("end", () => {
-      cleanup();
-      if (!proxy.destroyed) proxy.destroy();
-    });
-    proxy.once("close", cleanup);
-    proxy.once("error", cleanup);
-
-    if (endpoint.pending?.length) {
-      proxy.write(endpoint.pending);
-      endpoint.pending = Buffer.alloc(0);
-    }
-    if (rest.length) endpoint.socket.write(rest);
-    endpoint.socket.resume();
-    proxy.resume();
-  };
-
   const acceptMessageProxy = (endpoint, proxy, rest = Buffer.alloc(0)) => {
     const id = `s${endpoint.nextStreamId++}`;
     const stream = { id, proxy, remoteClosed: false };
@@ -611,11 +524,6 @@ export async function startHostLinkServer({
     proxy.once("error", cleanup);
     if (rest.length) sendData(rest);
     proxy.resume();
-  };
-
-  const acceptProxy = (endpoint, proxy, rest = Buffer.alloc(0)) => {
-    if (endpoint.transport === "message") acceptMessageProxy(endpoint, proxy, rest);
-    else acceptLegacyProxy(endpoint, proxy, rest);
   };
 
   const serverSockets = new Set();
@@ -756,8 +664,7 @@ export async function startHostLinkServer({
         const { line, rest } = await readHandshakeLine(stream);
         const handshake = parseRemoteHandshake(line);
         if (handshake.kind === "execution") acceptExecutionRemote(handshake, stream, rest);
-        else if (handshake.kind === "shell") acceptMessageShellRemote(handshake, stream, rest);
-        else acceptLegacyRemote(handshake, stream, rest);
+        else acceptMessageShellRemote(handshake, stream, rest);
       } catch {
         if (stream) stream.destroy();
         else socket.destroy();
@@ -786,12 +693,8 @@ export async function startHostLinkServer({
         writeHttpError(socket, "409 Conflict", "HostLink interactive profile does not expose a shell stream");
         return;
       }
-      if (endpoint.transport !== "message" && endpoint.busy) {
-        writeHttpError(socket, "409 Conflict", "HostLink profile busy");
-        return;
-      }
       writeUpgradeAccepted(socket);
-      acceptProxy(endpoint, socket, head);
+      acceptMessageProxy(endpoint, socket, head);
       return;
     }
 
@@ -833,7 +736,6 @@ export async function startHostLinkServer({
       closed = true;
       for (const endpoint of endpoints.values()) {
         detachConnectedProfile(endpoint.name, endpoint.connectionId);
-        endpoint.proxy?.destroy();
         endpoint.closeTransport?.();
         endpoint.socket?.destroy?.();
       }
