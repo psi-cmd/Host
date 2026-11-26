@@ -16,8 +16,6 @@ export const authEnabled = process.env.MCP_REQUIRE_AUTH !== "false";
  * The gateway currently has no builtin tools, so every scope comes from a mount.
  */
 export const BUILTIN_OAUTH_SCOPES = [];
-/** @deprecated Prefer BUILTIN_OAUTH_SCOPES or getKnownScopes(); kept as builtin list for compatibility. */
-export const OAUTH_SCOPES = BUILTIN_OAUTH_SCOPES;
 export const ACCEPTED_SCOPE_ALIASES = {};
 
 const extraKnownScopes = new Set();

@@ -4,30 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { selfBindingStore } from "./self-binding-store.mjs";
-import { migrateLegacyChatGPTSelfBindings, restoreSelfBindingsAtStartup } from "./self-startup.mjs";
-
-test("legacy ChatGPT Self migrates into Host ownership once; a later provider transfer wins", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-self-migrate-"));
-  try {
-    const store = selfBindingStore(path.join(dir, "host-self.json"));
-    const cacheDir = path.join(dir, "chatgpt");
-    const selfDir = path.join(cacheDir, "conversations", "h-self-migration");
-    fs.mkdirSync(selfDir, { recursive: true });
-    fs.writeFileSync(path.join(selfDir, "self.json"), JSON.stringify({ version: 1, conversationId: "chat-id", groupId: "group-id" }));
-    fs.writeFileSync(path.join(cacheDir, "active-receive.json"), JSON.stringify({ version: 1, receivers: {
-      "h-self-migration": { conversationId: "chat-id", groupId: "group-id", senders: ["h-peer1", "h-peer2"] },
-    } }));
-    assert.equal(migrateLegacyChatGPTSelfBindings({ store, cacheDir }), 1);
-    assert.deepEqual(store.get("h-self-migration"), {
-      provider: "chatgpt", target: { conversationId: "chat-id", groupId: "group-id" }, senders: ["h-peer1", "h-peer2"],
-    });
-    store.set("h-self-migration", { provider: "claude", target: { channelId: "cc_current" } });
-    assert.equal(migrateLegacyChatGPTSelfBindings({ store, cacheDir }), 0);
-    assert.deepEqual(store.get("h-self-migration"), {
-      provider: "claude", target: { channelId: "cc_current" }, senders: ["h-peer1", "h-peer2"],
-    });
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
+import { restoreSelfBindingsAtStartup } from "./self-startup.mjs";
 
 test("startup restores only current provider for each Host Self, preserving flow id", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-self-startup-"));
