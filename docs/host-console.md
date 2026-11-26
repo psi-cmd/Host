@@ -4,10 +4,10 @@ The Host console is an independent stdio MCP implemented in `host/`, commonly mo
 
 ## Documentation ownership
 
-[Startup instructions](../skills/host-console.md) contain flow setup, behavior-critical rules, the core topic index, and the generated capability catalog. `README_FIRST()` exposes these rules and indexes directly; `host.doc()` also lists the core topics. `host.doc(topic)` synchronously reads one topic; unknown names fail with `HOST_DOC_TOPIC_UNKNOWN` and the available names. There is no filesystem-path input.
+[Startup instructions](../skills/host-console.md) contain flow setup, the complete basics (running commands, consoles, files, results), behavior-critical rules, the topic index generated from `host/docs.mjs`, and the generated capability catalog. `README_FIRST()` exposes these rules and indexes directly; `host.doc()` also lists the core topics. `host.doc(topic)` synchronously reads one topic; unknown names fail with `HOST_DOC_TOPIC_UNKNOWN` and the available names. There is no filesystem-path input.
 
-- [Runtime](../skills/host/runtime.md): namespaces, timers, errors, output projection.
-- [Profiles](../skills/host-profiles.md): `host.doc("profiles")` returns this document, including execution, consoles, UAC, and HostLink.
+- [Runtime](../skills/host/runtime.md): reserved namespace keys, failure details, seek options.
+- [Profiles](../skills/host-profiles.md): `host.doc("profiles")` returns this document: admin/UAC consoles, adapters and SSH, remote Hosts, HostLink, and profile helpers.
 - [Bang grammar](../skills/host/bang.md), [files](../skills/host/files.md), [messaging/Self](../skills/host/messaging.md), and [tasks](../skills/host/tasks.md).
 - [Observations](../skills/host/observe.md), [browser/desktop](../skills/host/automation.md), and [Frida](../skills/host/frida.md).
 - [Nested MCP](../skills/host/mcp.md), [capability authoring](../skills/host/elevated.md), and [operator REPL](../skills/host/attach.md).
@@ -16,6 +16,8 @@ The Host console is an independent stdio MCP implemented in `host/`, commonly mo
 Keep rules in README when omitting them could change tool selection, success/failure interpretation, retry behavior, ownership, or lifecycle before an agent decides to open a topic. Examples include nonzero command status with no transport error, commands surviving an apply deadline, task timeout not releasing a claim, and Frida endpoint selection avoiding duplicate injection. Summarize these decision rules directly; a document link alone is insufficient. Do not optimize startup length by hiding them.
 
 Keep full parameter tables, grammar, implementation mechanisms, and extended examples in the owning topic. README directs agents to read that topic before first subsystem use when it is not already in context, without repeated reads on every apply. Keep core topic names/purposes and the generated capability catalog visible so agents can choose without an extra discovery call. Do not copy contracts into this operator overview. Capability `usageLine` remains a discovery hint; domain-specific recovery and authoring details belong in the capability's full document.
+
+State each rule once. A topic document adds detail to what the README manual says and does not restate it; the topic index lives only in `host/docs.mjs` and is rendered into the manual through `{{host_doc_index}}`.
 
 ## Flow bootstrap and realms
 

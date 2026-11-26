@@ -1,6 +1,6 @@
 # Host profiles
 
-Read this manual before using persistent/admin consoles or advanced execution features. `host.profiles.list()` discovers the execution worlds currently visible to the flow, `host.profiles.get(name)` inspects one entry, and `host.doc("profiles")` (also `host.doc("profiles")`) returns this document.
+The README manual covers the built-in profiles, `host.run`, and consoles. Read this document before using the admin console or any non-built-in execution world. `host.profiles.list()` discovers the execution worlds currently visible to the flow and `host.profiles.get(name)` inspects one entry.
 
 ## Model
 
@@ -14,25 +14,6 @@ Profiles come from three lifetimes:
 - Authenticated remote Hosts are persistent `kind: "remote-host"` profiles with `readme` and `host_apply` capabilities; they are discovered from the Node CLI login store.
 
 Profile rows expose `capabilities`. Connected interactive profiles also expose `kind` and `language`; shell HostLink profiles expose their shell. A current message-shell client advertises `files-v1` in its handshake and then exposes `read`, `readBytes`, `write`, `writeBytes`, and `patch`; older SHELL clients remain usable for execution but only expose the legacy `write`/`patch` file lowering. `host.environments` remains a compatibility alias for the profile listing.
-
-## Built-ins
-
-- `windows-bash` — native Git Bash. Prefer it for ordinary Windows repository and CLI work when Bash syntax is convenient.
-- `windows-pwsh` — native PowerShell 7. Prefer it for Windows-native administration and PowerShell syntax.
-- `windows-pwsh-admin` — elevated PowerShell 7, console-only. Read Administrative consoles below before use.
-- `wsl-<distro>` — Bash inside the named WSL distribution, for example `wsl-ubuntu`. Use this when the command or filesystem semantics should belong to that Linux guest rather than Windows.
-
-Built-ins lock shell syntax, quoting, cwd conversion, and launcher. Do not pass transport overrides such as `kind`, `distro`, `shell`, or `via` to `host.run`/`host.open`; select the intended profile with `on` instead.
-
-## Running and retaining execution
-
-With ordinary shell profiles, `host.run({ on, cwd?, timeoutMs?, maxOutputChars? }, line)` starts a fresh process each time; its `cd` does not affect later calls. Interactive/direct-execution profiles may instead evaluate in an existing runtime without spawning a process; their state follows that profile's contract. Chain dependent commands in one payload, use a workspace, or keep a console. Independent runs may use `Promise.all`. Run records contain `status` plus a serialized JavaScript `error`: normal process exits, including nonzero statuses, have `error: null`; timeouts have `error.name === "TimeoutError"` and `error.code === "HOST_COMMAND_TIMEOUT"`; spawn, stream, and capture failures retain their JavaScript error name and available system fields. One-shot output may be a tail; inspect `stdoutTruncated`, `stderrTruncated`, or `outputTruncated` and raise `maxOutputChars` when needed.
-
-`host.open({ on, cwd? })` creates a persistent console/session; retain it directly on a top-level `host.ns.*` key. Interactive direct-execution profiles may additionally return a JSON-safe `value` in their run record.
-
-A console exposes readonly profile metadata, accumulated `output`, `lastResult`, and `read() -> { text, truncated }`, which drains unread output. `lastResult` preserves the most recent terminal run record even when its originating apply already timed out. Runs on one console are queued. `close()` drops that console; `await host.close()` drops this flow's user namespace, workspace, retained handles, and local profiles.
-
-`timeout` on `host_apply` is only the apply execution deadline and does not cancel an in-flight console command. Pending admin startup is also preserved; see Administrative consoles below for UAC recovery. If a child itself must stop by a deadline, use an OS-level timeout or leave work on a retained console and poll later. A lone `exit` closes a persistent console; use a child such as `bash -c "exit 7"` when only its status matters.
 
 ## Administrative consoles
 
@@ -49,7 +30,7 @@ Get-ChildItem -LiteralPath $path | Select-Object -First 3
 return { status: adminResult.status, stdout: adminResult.stdout, stderr: adminResult.stderr };
 ~~~
 
-Reuse this console with `! host.ns.admin result` (bound record), `! host.ns.admin` (unbound summary), or the full profile form. If the apply deadline arrives before approval, Host reports `waiting for UAC` and keeps the pending startup alive. Approve the existing prompt, then repeat the `host.open(...)` binding above on the same flow; Host reuses that session. Do not issue a second UAC request.
+Reuse this console with `! host.ns.admin result` (bound record), `! host.ns.admin` (unbound summary), or the full profile form. A startup still waiting for UAC approval survives the apply deadline (recovery steps are in the README manual); repeating the `host.open(...)` binding above on the same flow reuses that pending session.
 
 ## Flow-local adapters
 
@@ -96,7 +77,7 @@ A remote HostLink endpoint chooses its profile name. While connected it appears 
 
 HostLink transport is multiplexed rather than scheduler-owning. Independent logical operations may remain in flight concurrently on one connection; the link correlates messages by request/stream id and does not impose a global execution queue. Ordering is preserved where the logical operation itself requires it, such as bytes within one shell stream. A target runtime may still serialize work because of its own event loop, UI-thread rule, kernel scheduler, or explicit dispatcher.
 
-Shell HostLink profiles carry independent `stream.open` / `stream.data` / `stream.end` / `stream.exit` messages on one WebSocket. Each shell stream owns its complete process tree: POSIX/Python and Darwin-native clients create an isolated process group/session, while Windows PowerShell assigns the child shell to a kill-on-close Job Object. `stream.end`, timeout/cancellation, connection teardown, and normal stream completion therefore terminate descendants as well as the top-level shell; do not assume a background child can intentionally escape a logical HostLink stream. Current bootstraps register with `HOSTLINK/1 SHELL <profile> <shell> files-v1 single-owner-v1`. `files-v1` adds `read`, `readBytes`, `write`, `writeBytes`, and `patch` through a dedicated chunked file channel, with text APIs treated as UTF-8 views over exact bytes. `single-owner-v1` gives same-name shell connections replacement ownership: the newer replacement-aware connection causes Host to send `control.replaced` to the older owner, which performs stream/file cleanup and exits instead of reconnecting; normal network/server loss still reconnects. Once such an owner is connected, an older SHELL client without `single-owner-v1` is rejected rather than allowed to steal the name back. A one-shot run and a retained console therefore occupy different logical streams instead of borrowing the entire connection, and file payloads do not become shell source. The server still accepts legacy `CONNECT` and older SHELL clients during migration; clients without `files-v1` retain legacy `write`/`patch` lowering. Relative paths belong to the remote shell's launch cwd unless a future remote workspace layer says otherwise. Prefer absolute paths when that distinction matters.
+Shell HostLink profiles carry independent `stream.open` / `stream.data` / `stream.end` / `stream.exit` messages on one WebSocket. Each shell stream owns its complete process tree: POSIX/Python and Darwin-native clients create an isolated process group/session, while Windows PowerShell assigns the child shell to a kill-on-close Job Object. `stream.end`, timeout/cancellation, connection teardown, and normal stream completion therefore terminate descendants as well as the top-level shell; do not assume a background child can intentionally escape a logical HostLink stream. Current bootstraps register with `HOSTLINK/1 SHELL <profile> <shell> files-v1 single-owner-v1`. `files-v1` adds `read`, `readBytes`, `write`, `writeBytes`, and `patch` through a dedicated chunked file channel, with text APIs treated as UTF-8 views over exact bytes. `single-owner-v1` gives same-name shell connections replacement ownership: the newer replacement-aware connection causes Host to send `control.replaced` to the older owner, which performs stream/file cleanup and exits instead of reconnecting; normal network/server loss still reconnects. Once such an owner is connected, an older SHELL client without `single-owner-v1` is rejected rather than allowed to steal the name back. A one-shot run and a retained console therefore occupy different logical streams instead of borrowing the entire connection, and file payloads do not become shell source. Older SHELL clients without `files-v1` retain legacy `write`/`patch` lowering. Relative paths belong to the remote shell's launch cwd unless a future remote workspace layer says otherwise. Prefer absolute paths when that distinction matters.
 
 Shell file transfers are not cancelled by the Host apply deadline: a large `read`/`writeBytes` keeps running (bounded only by a 60 s no-progress timeout) after the apply that started it fails. While transfers are in flight, the profile row from `host.profiles.list()`/`get()` carries `transfers` (`direction`, `path`, `bytes`, optional `totalBytes`, `startedAt`), and the deadline error names them. Transfers are independent: each uses its own remote temp file and commits by atomic replace, so concurrent calls never interleave, but two writes to one path are last-commit-wins. Check `transfers` before retrying the same path.
 

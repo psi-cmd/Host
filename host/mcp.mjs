@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { HOST_DOC_INDEX_TOKEN, renderHostDocIndex } from "./docs.mjs";
 import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated.mjs";
 import { startHostAttachServer } from "./attach-server.mjs";
 import { startHostLinkServer } from "./link-server.mjs";
@@ -133,7 +134,7 @@ function readmeTelemetry(flowId) {
 }
 
 export function buildHostReadmeFirstManual(realm = null) {
-  const manual = fs.readFileSync(realm?.readme || HOST_SKILL_PATH, "utf8");
+  const manual = fs.readFileSync(realm?.readme || HOST_SKILL_PATH, "utf8").replaceAll(HOST_DOC_INDEX_TOKEN, renderHostDocIndex());
   return manual.includes("{{elevated_catalog")
     ? applyElevatedCatalogToSkill(manual, listElevatedCapabilities())
     : manual;

@@ -2,32 +2,41 @@ import fs from "node:fs";
 import { HostError } from "./errors.mjs";
 
 // Named topics keep discovery cheap and prevent user input becoming a file path.
-// Profiles retain their existing document and public entry point.
+// This table is the only topic index: host.doc() and the README manual's
+// {{host_doc_index}} token are both rendered from it.
 const topics = new Map([
-  ["runtime", ["Flow state, handle retention, timers, errors, and bounded output", "host/runtime.md"]],
-  ["profiles", ["Execution, consoles, UAC, SSH, remote Hosts, adapters, and HostLink", "host-profiles.md"]],
-  ["bang", ["Raw run/console/write/patch/readme/host_apply grammar and result binding", "host/bang.md"]],
-  ["files", ["Workspace routing, text/bytes, patches, and source discovery", "host/files.md"]],
-  ["messaging", ["Peer mail, history, listeners, and Self provider binding", "host/messaging.md"]],
-  ["tasks", ["Persistent work, claims, reports, threads, and timeout observation", "host/tasks.md"]],
-  ["observe", ["Images/audio and inline versus media-handle transport", "host/observe.md"]],
-  ["ocr", ["Local OCR for screenshots and image bytes", "host/ocr.md"]],
-  ["automation", ["Browser, CDP, desktop, and GUI handle semantics", "host/automation.md"]],
-  ["frida", ["Sessions, control endpoints, byte results, and native probes", "host/frida.md"]],
-  ["mcp", ["Configured nested MCP clients and their README latch", "host/mcp.md"]],
-  ["elevated", ["Capability loading, authoring, factories, and routines", "host/elevated.md"]],
-  ["attach", ["Operator Node REPL attachment and detach lifecycle", "host/attach.md"]],
+  ["runtime", ["failure details, reserved namespace keys, and seek() options", "host/runtime.md"]],
+  ["profiles", ["admin/UAC consoles, flow-local adapters and SSH, remote Hosts, HostLink, and profile helpers", "host-profiles.md"]],
+  ["bang", ["raw run/console/write/patch/readme/host_apply grammar, result binding, and nested delimiters", "host/bang.md"]],
+  ["files", ["profile routing, text/byte APIs, read projection, and patch hunk diagnostics", "host/files.md"]],
+  ["messaging", ["peer mail, inbox history, listeners, and Self provider binding", "host/messaging.md"]],
+  ["tasks", ["persistent work, claims, reports, threads, and timeout observation", "host/tasks.md"]],
+  ["observe", ["image/audio inputs and inline versus media-handle transport", "host/observe.md"]],
+  ["ocr", ["local Windows OCR: image inputs, recognized text, and pixel word boxes", "host/ocr.md"]],
+  ["automation", ["browser, CDP, desktop, and GUI handle semantics", "host/automation.md"]],
+  ["frida", ["native sessions, control endpoints, byte results, and probes", "host/frida.md"]],
+  ["mcp", ["configured nested MCP clients", "host/mcp.md"]],
+  ["elevated", ["capability authoring, factories, background access, and routines", "host/elevated.md"]],
+  ["attach", ["operator Node REPL attachment and detach lifecycle", "host/attach.md"]],
 ]);
+
+export const HOST_DOC_INDEX_TOKEN = "{{host_doc_index}}";
 
 export function listHostDocTopics() {
   return [...topics].map(([name, [summary]]) => ({ name, summary }));
+}
+
+/** One line per topic, as listed in host.doc() and the README manual. */
+export function renderHostDocIndex() {
+  return [...topics].map(([name, [summary]]) => `- \`host.doc("${name}")\` — ${summary}.`).join("\n");
 }
 
 const index = [
   "# Host documentation",
   "",
   "Call host.doc(topic) for one topic's full text. Calls are synchronous and read-only.",
-  ...[...topics].map(([name, [summary]]) => `- host.doc("${name}") — ${summary}`),
+  "",
+  renderHostDocIndex(),
   "",
   "For domain capabilities, use host.elevated.list() and host.elevated.doc(name).",
 ].join("\n");

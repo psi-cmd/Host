@@ -196,7 +196,7 @@ test("catalog changes update default startup and opted-in realm manuals and rece
 
 test("startup exposes every core topic directly without inlining detailed contracts", () => {
   const manual = buildHostReadmeFirstManual();
-  const topics = [...readHostDoc().matchAll(/^- host\.doc\("([^"]+)"\)/gm)].map((match) => match[1]);
+  const topics = [...readHostDoc().matchAll(/^- `host\.doc\("([^"]+)"\)`/gm)].map((match) => match[1]);
   assert.ok(topics.length > 0);
   for (const topic of topics) assert.ok(manual.includes(`host.doc("${topic}")`), topic);
   assert.doesNotMatch(manual, /Memory\.patchCode|HOST_TASK_STALE_MS|onMailAfterApplyOnce/);

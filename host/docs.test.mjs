@@ -3,7 +3,7 @@ import test from "node:test";
 import { readHostDoc } from "./docs.mjs";
 
 test("every advertised Host topic resolves to its own document", () => {
-  const names = [...readHostDoc().matchAll(/^- host\.doc\("([^"]+)"\)/gm)].map((match) => match[1]);
+  const names = [...readHostDoc().matchAll(/^- `host\.doc\("([^"]+)"\)`/gm)].map((match) => match[1]);
   assert.ok(names.length > 0);
   assert.equal(new Set(names).size, names.length);
   for (const name of names) {
@@ -11,7 +11,7 @@ test("every advertised Host topic resolves to its own document", () => {
     assert.match(doc, /^# /, name);
     assert.notEqual(doc, readHostDoc(), name);
   }
-  assert.match(readHostDoc("profiles"), /waiting for UAC/);
+  assert.match(readHostDoc("profiles"), /windows-pwsh-admin/);
   assert.match(readHostDoc("messaging"), /onMailAfterApplyOnce/);
   assert.match(readHostDoc("frida"), /Memory\.patchCode/);
 });
