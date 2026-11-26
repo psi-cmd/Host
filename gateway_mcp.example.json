@@ -1,0 +1,94 @@
+{
+  "httpForwards": [
+    {
+      "path": "/host-link",
+      "upstream": "http://127.0.0.1:8792"
+    }
+  ],
+  "sources": [
+    {
+      "id": "js-shell",
+      "requestTimeoutMs": 900000,
+      "title": "Host Console",
+      "scope": "host",
+      "ensure": {
+        "restart": true,
+        "disconnectHint": "The Host backend disconnected and is restarting; its in-process host.ns state is gone."
+      },
+      "upstream": {
+        "command": "node",
+        "args": ["host/mcp.mjs"],
+        "cwd": ".",
+        "env": {
+          "HOST_LINK_HTTP_PORT": "8792"
+        }
+      },
+      "export": {
+        "allowTools": ["README_FIRST", "host_eval"],
+        "serverInstructions": "Start a normal Host flow with README_FIRST() once before its first normal use, then reuse the flow id it returns directly for later Host calls. Call it again only when Host or an explicit handoff/subtask contract requires re-orientation.",
+        "toolOverrides": {
+          "host_eval": {
+            "name": "host_apply",
+            "title": "Host apply",
+            "description": "Apply one host-console edit.",
+            "argMap": {
+              "edit": "code"
+            },
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "edit": { "type": "string", "description": "Host-console edit to apply." },
+                "id": { "type": "string", "description": "Flow id returned by README_FIRST." },
+                "timeout": {
+                  "type": "number",
+                  "default": 25000,
+                  "description": "Apply deadline in milliseconds (default 25000, maximum 30000)."
+                }
+              },
+              "required": ["edit"],
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "js-shell-project",
+      "title": "Project Host",
+      "scope": "host.project",
+      "shareUpstreamWith": "host",
+      "upstreamMeta": {
+        "host/realm": {
+          "name": "project",
+          "README_FIRST": "skills/host-console.md",
+          "workspace": {
+            "on": "windows-bash",
+            "cwd": "C:/src/project"
+          }
+        }
+      },
+      "upstream": {
+        "command": "node",
+        "args": ["host/mcp.mjs"],
+        "cwd": ".",
+        "env": {
+          "HOST_LINK_HTTP_PORT": "8792"
+        }
+      },
+      "export": {
+        "allowTools": ["README_FIRST", "host_eval"],
+        "serverInstructions": "Host pinned to one project workspace. Start a flow with README_FIRST() once, then reuse its flow id.",
+        "toolOverrides": {
+          "host_eval": {
+            "name": "host_apply",
+            "title": "Host apply",
+            "description": "Apply one host-console edit in the project workspace.",
+            "argMap": {
+              "edit": "code"
+            }
+          }
+        }
+      }
+    }
+  ]
+}
