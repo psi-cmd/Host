@@ -31,7 +31,7 @@ function readUntil(socket, delimiter) {
   });
 }
 
-test("local_mcp config accepts generic loopback HTTP forwards", () => {
+test("gateway_mcp config accepts generic loopback HTTP forwards", () => {
   const parsed = parseLocalMcpConfig({
     httpForwards: [{ path: "/host-link", upstream: "http://127.0.0.1:8792" }],
     sources: [],

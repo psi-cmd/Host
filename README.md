@@ -20,7 +20,7 @@ The repository root is intentionally limited to entrypoints, operator configurat
 - `server.mjs` — HTTP server startup, shutdown, OAuth routes, and MCP transport.
 - `config.mjs` — environment-backed gateway constants and scope helpers.
 - `load-secrets.mjs` — shared `secrets.env` loader.
-- `local_mcp.json` — loopback HTTP/stdio MCP mounts exposed by scope.
+- `gateway_mcp.json` — loopback HTTP/stdio MCP mounts exposed by scope.
 - `host_mcp.json` — optional MCP servers mounted inside `host.ns.mcp`.
 - `gateway/` — gateway assembly, OAuth, logging, and the page write bridge.
 - `host/` — Host MCP runtime, files, consoles, browser/CDP, observations, and tests.
@@ -66,7 +66,7 @@ npm test
 
 ## MCP surfaces
 
-The gateway has no builtin tools: every scope comes from a `local_mcp.json` mount, and shell and file work goes through the `host` scope. A client chooses exposed tools with the endpoint query, for example:
+The gateway has no builtin tools: every scope comes from a `gateway_mcp.json` mount, and shell and file work goes through the `host` scope. A client chooses exposed tools with the endpoint query, for example:
 
 ```text
 /mcp?scope=host
@@ -77,7 +77,7 @@ The gateway has no builtin tools: every scope comes from a `local_mcp.json` moun
 
 For local coding agents, the app also exposes a loopback northbound MCP listener at `http://127.0.0.1:8790/mcp?scope=<scope>` by default. The `scope` query is mandatory: `/mcp` without it is rejected rather than exposing an aggregate catalog. Multiple scopes remain possible only when explicitly requested, for example `?scope=host,figma`. This listener uses the same in-process gateway and `sessionsByScope` registry as the public ChatGPT-facing MCP, so `?scope=host` reaches the same Host upstream instead of starting another Host instance. Configure it with `MCP_LOOPBACK_ENABLED`, `MCP_LOOPBACK_HOST`, and `MCP_LOOPBACK_PORT`.
 
-The Host console is a stdio MCP mounted by the sample `local_mcp.json`. Call `README_FIRST`, then use `host_apply`; the served manual is [skills/host-console.md](skills/host-console.md).
+The Host console is a stdio MCP mounted by the sample `gateway_mcp.json`. Call `README_FIRST`, then use `host_apply`; the served manual is [skills/host-console.md](skills/host-console.md).
 
 ## Documentation
 

@@ -12,7 +12,7 @@ export const host = process.env.HOST ?? "::";
 export const authEnabled = process.env.MCP_REQUIRE_AUTH !== "false";
 
 /**
- * Builtin scopes only; local_mcp mount scopes are registered separately at runtime.
+ * Builtin scopes only; gateway_mcp mount scopes are registered separately at runtime.
  * The gateway currently has no builtin tools, so every scope comes from a mount.
  */
 export const BUILTIN_OAUTH_SCOPES = [];

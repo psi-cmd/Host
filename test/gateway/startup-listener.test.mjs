@@ -47,7 +47,7 @@ for (const launcher of launchers) {
       const port = await reservePort();
       const env = {
         ...process.env, PORT: String(port), HOST_SECRETS_FILE: path.join(temp, "no-secrets.env"),
-        MCP_LOCAL_MCP_FILE: path.join(temp, "local-mcp.json"), MCP_REQUIRE_AUTH: "false",
+        MCP_GATEWAY_MCP_FILE: path.join(temp, "local-mcp.json"), MCP_REQUIRE_AUTH: "false",
         MCP_PAGE_BRIDGE_ENABLED: "false", MCP_LOOPBACK_ENABLED: "false",
         MCP_HTTP_LOG_ENABLED: "false", MCP_HTTP_LOG_CONSOLE: "false",
         MCP_OAUTH_STORE_FILE: path.join(temp, "oauth.json"), MCP_PUBLIC_ORIGIN: "http://localhost",

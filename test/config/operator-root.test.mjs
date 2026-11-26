@@ -28,7 +28,7 @@ test("HOST_HOME moves deployment files out of the package", () => {
         secrets: secrets.DEFAULT_SECRETS_FILE,
         cache: cache.DEFAULT_HOST_CACHE_DIR,
         oauth: config.OAUTH_STORE_FILE,
-        localMcp: localMcp.DEFAULT_LOCAL_MCP_FILE,
+        localMcp: localMcp.DEFAULT_GATEWAY_MCP_FILE,
         hostMcp: hostMcp.DEFAULT_HOST_MCP_FILE,
         elevated: elevated.DEFAULT_HOST_ELEVATED_DIR,
       }));`;
@@ -41,7 +41,7 @@ test("HOST_HOME moves deployment files out of the package", () => {
       secrets: path.join(home, "secrets.env"),
       cache: path.join(home, ".cache"),
       oauth: path.join(home, "data", "oauth-store.json"),
-      localMcp: path.join(home, "local_mcp.json"),
+      localMcp: path.join(home, "gateway_mcp.json"),
       hostMcp: path.join(home, "host_mcp.json"),
       elevated: path.join(home, "host-elevated"),
     });

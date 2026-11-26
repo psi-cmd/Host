@@ -7,7 +7,9 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  DEFAULT_LOCAL_MCP_FILE,
+  DEFAULT_GATEWAY_MCP_FILE,
+  gatewayMcpConfigPath,
+  LEGACY_LOCAL_MCP_FILE,
   REPO_ROOT,
   describeUpstream,
   loadLocalMcpConfigFile,
@@ -36,18 +38,32 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 test("default local MCP paths remain anchored at the repository root", () => {
-  const expectedConfig = fileURLToPath(new URL("../../local_mcp.json", import.meta.url));
-  assert.equal(DEFAULT_LOCAL_MCP_FILE, expectedConfig);
+  const expectedConfig = fileURLToPath(new URL("../../gateway_mcp.json", import.meta.url));
+  assert.equal(DEFAULT_GATEWAY_MCP_FILE, expectedConfig);
   assert.equal(REPO_ROOT, path.dirname(expectedConfig));
 
-  const config = loadOptionalLocalMcpConfigFile(DEFAULT_LOCAL_MCP_FILE, { warn() {} });
+  const config = loadOptionalLocalMcpConfigFile(DEFAULT_GATEWAY_MCP_FILE, { warn() {} });
   const memoryForum = config.sources.find((source) => source.id === "memory_forum");
   assert.equal(memoryForum.README_FIRST, path.join(REPO_ROOT, "skills", "memory-forum-frontend-write.md"));
 });
 
+test("gateway config path prefers the env, then gateway_mcp.json, then legacy local_mcp.json", () => {
+  const warnings = [];
+  const warn = (line) => warnings.push(line);
+  const only = (...files) => (file) => files.includes(file);
+  assert.equal(gatewayMcpConfigPath({ env: { MCP_GATEWAY_MCP_FILE: "a.json", MCP_LOCAL_MCP_FILE: "b.json" }, warn }), "a.json");
+  assert.equal(gatewayMcpConfigPath({ env: { MCP_LOCAL_MCP_FILE: "b.json" }, warn }), "b.json");
+  assert.equal(gatewayMcpConfigPath({ env: {}, exists: only(DEFAULT_GATEWAY_MCP_FILE, LEGACY_LOCAL_MCP_FILE), warn }), DEFAULT_GATEWAY_MCP_FILE);
+  assert.equal(gatewayMcpConfigPath({ env: {}, exists: only(), warn }), DEFAULT_GATEWAY_MCP_FILE);
+  assert.deepEqual(warnings, []);
+  assert.equal(gatewayMcpConfigPath({ env: {}, exists: only(LEGACY_LOCAL_MCP_FILE), warn }), LEGACY_LOCAL_MCP_FILE);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /rename it to gateway_mcp\.json/);
+});
+
 test("optional local MCP config warns and continues when a source env variable is missing", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "optional-local-mcp-"));
-  const filePath = path.join(dir, "local_mcp.json");
+  const filePath = path.join(dir, "gateway_mcp.json");
   const priorToken = process.env.FIGMA_ACCESS_TOKEN;
   delete process.env.FIGMA_ACCESS_TOKEN;
   const warnings = [];
@@ -1105,7 +1121,7 @@ test("restartLocalMcpSessions respawns a stdio upstream without dropping the cat
 test("reloadLocalMcpConfig rereads a file and keeps mounts on invalid JSON", async () => {
   const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "local-mcp-reload-"));
-  const filePath = path.join(dir, "local_mcp.json");
+  const filePath = path.join(dir, "gateway_mcp.json");
   fs.writeFileSync(
     filePath,
     JSON.stringify({

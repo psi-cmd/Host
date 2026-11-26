@@ -3,7 +3,7 @@
 `server.mjs` owns Express, OAuth routes, CORS, MCP HTTP transport, startup, and shutdown. Implementation details live under `gateway/`:
 
 - `tools-server.mjs` assembles the MCP server and enforces tool scopes.
-- `local-mcp/config.mjs` validates `local_mcp.json` and resolves repository-relative paths.
+- `local-mcp/config.mjs` validates `gateway_mcp.json` and resolves repository-relative paths.
 - `local-mcp/gateway.mjs` manages southbound clients, catalog rewrites, and tool proxying.
 - `oauth/` contains provider storage and discovery helpers.
 - `logging/` contains HTTP access and page-bridge JSONL logging.
@@ -15,7 +15,7 @@ The Host stdio child starts its own loopback HTTP sidecar. That sidecar serves b
 
 HostLink transport does not own the target scheduler. Independent logical operations may remain in flight concurrently and are correlated by request or stream id; results may complete out of order. Serialization, main/UI-thread affinity, or other ordering constraints belong to the target runtime or to one logical stream, not to the connection.
 
-The ChatGPT Tools APP does not know the HostLink protocol. `local_mcp.json` contains a generic HTTP-forward mapping from the public `/host-link` prefix to the Host sidecar's loopback HTTP origin. The same config gives the stdio Host child the selected local port:
+The ChatGPT Tools APP does not know the HostLink protocol. `gateway_mcp.json` contains a generic HTTP-forward mapping from the public `/host-link` prefix to the Host sidecar's loopback HTTP origin. The same config gives the stdio Host child the selected local port:
 
 ```json
 {
@@ -63,13 +63,13 @@ The bootstrap scripts derive their HostLink URLs inside Host from the incoming r
 
 ## Scopes
 
-The gateway has no builtin tools or builtin OAuth scopes; every scope is a `local_mcp.json` mount scope.
+The gateway has no builtin tools or builtin OAuth scopes; every scope is a `gateway_mcp.json` mount scope.
 
 No `scope` query means no tools are exposed. Repeated and comma-separated values are accepted. Tool descriptors retain action-specific security metadata, and calls are checked independently of catalog exposure.
 
-## `local_mcp.json`
+## `gateway_mcp.json`
 
-Each source declares a unique non-builtin `scope` and either a loopback HTTP upstream or a stdio command. Top-level `httpForwards` optionally maps public path prefixes to loopback HTTP origins; request paths are preserved by default and standard WebSocket Upgrade traffic is proxied transparently. Set `stripPrefix: true` on a route to remove its public prefix for both HTTP and Upgrade requests (`/pi-web` and `/pi-web/` become `/`, `/pi-web/api/x?q=1` becomes `/api/x?q=1`). This does not rewrite response bodies, redirects, or cookies. The default file remains at the repository root; override it with `MCP_LOCAL_MCP_FILE`.
+Each source declares a unique non-builtin `scope` and either a loopback HTTP upstream or a stdio command. Top-level `httpForwards` optionally maps public path prefixes to loopback HTTP origins; request paths are preserved by default and standard WebSocket Upgrade traffic is proxied transparently. Set `stripPrefix: true` on a route to remove its public prefix for both HTTP and Upgrade requests (`/pi-web` and `/pi-web/` become `/`, `/pi-web/api/x?q=1` becomes `/api/x?q=1`). This does not rewrite response bodies, redirects, or cookies. The default file is `gateway_mcp.json` in the operator root; override it with `MCP_GATEWAY_MCP_FILE`. The former name `local_mcp.json` (and `MCP_LOCAL_MCP_FILE`) is still read, with a warning, when `gateway_mcp.json` is absent.
 
 ### Pi Web in WSL
 
@@ -83,7 +83,7 @@ Include any other public proxy hostnames in `PI_WEB_ALLOWED_HOSTS` (comma-separa
 
 Pi Web 0.16.0 is built for the origin root: its scripts, API calls and public assets use absolute paths. The config therefore also forwards `/_next`, `/api`, `/login`, `/icons`, `/favicon.ico`, `/provider-icons.svg`, `/manifest.webmanifest`, `/sw.js`, and `/offline.html` to the same port. Reserve those paths for Pi Web. The gateway root remains its health page; upstream links that navigate to `/` (including PWA launch and default post-login destinations) reach that page. Use `/login?next=/pi-web` for password login. A fully isolated subpath, including PWA links, requires upstream base-path support.
 
-`local_mcp.json` is optional. A source that fails validation is skipped with a warning while valid sources remain mounted. If the file itself or its top-level configuration is invalid, the gateway warns and starts without local MCP mounts or HTTP forwards.
+`gateway_mcp.json` is optional. A source that fails validation is skipped with a warning while valid sources remain mounted. If the file itself or its top-level configuration is invalid, the gateway warns and starts without local MCP mounts or HTTP forwards.
 
 ```json
 {
@@ -183,7 +183,7 @@ curl -sS -X POST "http://127.0.0.1:10820/v1/local-mcp/reload?scope=host"
 - `mcpDirectTools` keeps selected read tools on MCP when writes are bridge-routed.
 - `writeViaPageBridge` hides selected writes from ChatGPT MCP and exposes them to the page bridge.
 - `passWriteTools` keeps selected writes as native ChatGPT MCP tools.
-- `README_FIRST` is a path relative to `local_mcp.json`; it creates a synthetic manual tool and requires `writeViaPageBridge`.
+- `README_FIRST` is a path relative to `gateway_mcp.json`; it creates a synthetic manual tool and requires `writeViaPageBridge`.
 - `exposedInReadme` embeds real upstream schemas for frequently used tools.
 - `toolOverrides` can change the northbound name, title, description, annotations, argument names, or displayed schema while calls are mapped back to the upstream contract.
 

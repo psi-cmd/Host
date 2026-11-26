@@ -31,7 +31,7 @@ export function requireToolScope(extra, scope, { enabled = authEnabled } = {}) {
 }
 
 /**
- * 挂载工具 (local_mcp source 暴露为 ChatGPT MCP 的) 按挂载 scope 校验。
+ * 挂载工具 (gateway_mcp source 暴露为 ChatGPT MCP 的) 按挂载 scope 校验。
  * 限定在当前 connector 上下文 (exposedScopes) 内, 避免不同挂载源的同名工具互相干扰。
  * @returns {{mounted: boolean, missing: string}} mounted=是否挂载工具; missing=缺失的挂载 scope ("" 表示满足)
  */

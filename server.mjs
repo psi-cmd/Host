@@ -518,7 +518,7 @@ process.once("SIGTERM", () => {
 });
 process.on("SIGHUP", () => {
   void (async () => {
-    console.log("Received SIGHUP; reloading local_mcp.json mounts.");
+    console.log("Received SIGHUP; reloading gateway_mcp.json mounts.");
     try {
       const result = await reloadLocalMcpConfig();
       httpForwarder.setRoutes(result.httpForwards);

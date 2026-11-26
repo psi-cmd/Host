@@ -31,7 +31,7 @@ same aliases in its own `package.json`.
 
 The package root is this checkout: `host/`, `gateway/`, `skills/` and the
 rest of the source. The operator root holds one deployment's own files:
-`secrets.env`, `local_mcp.json`, `host_mcp.json`, `data/`, `.cache/` and the
+`secrets.env`, `gateway_mcp.json`, `host_mcp.json`, `data/`, `.cache/` and the
 default capability directory `host-elevated/`. It is the package root unless
 `HOST_HOME` names another directory (`operator-root.mjs`). Code that reads or
 writes deployment files resolves them through `operatorPath()` or
@@ -105,7 +105,7 @@ match the target above, so new code need not imitate it. It is not a work
 list: do not change code because it appears here, and re-examine each item
 rather than trust it — a later reviewer may well conclude it is fine.
 
-1. Two MCP aggregation layers: the gateway mounts `local_mcp.json`, and Host
+1. Two MCP aggregation layers: the gateway mounts `gateway_mcp.json`, and Host
    mounts `host_mcp.json`, which includes the gateway itself.
 2. Tests that read module source text (ChatGPT, YouTube and Bilibili
    definitions).

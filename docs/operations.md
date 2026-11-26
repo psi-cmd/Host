@@ -4,7 +4,7 @@
 
 Copy `secrets.env.example` to ignored `secrets.env`. The launch wrappers, HTTP server, and Host MCP load the same file; an already-set environment variable wins.
 
-Deployment files (`secrets.env`, `local_mcp.json`, `host_mcp.json`, `data/`, `.cache/`, the default `host-elevated/` capability directory) live in the operator root, which is this checkout unless `HOST_HOME` points elsewhere. `HOST_ELEVATED_PATH` adds further read-only capability directories (separated by `;` on Windows, `:` elsewhere). See "Package root and operator root" in [architecture.md](architecture.md).
+Deployment files (`secrets.env`, `gateway_mcp.json`, `host_mcp.json`, `data/`, `.cache/`, the default `host-elevated/` capability directory) live in the operator root, which is this checkout unless `HOST_HOME` points elsewhere. `HOST_ELEVATED_PATH` adds further read-only capability directories (separated by `;` on Windows, `:` elsewhere). See "Package root and operator root" in [architecture.md](architecture.md).
 
 ```powershell
 npm install

@@ -11,8 +11,22 @@ import {
 } from "../../mcp-config-common.mjs";
 import { operatorPath } from "../../operator-root.mjs";
 
-export const DEFAULT_LOCAL_MCP_FILE = operatorPath("local_mcp.json");
-export const REPO_ROOT = path.dirname(DEFAULT_LOCAL_MCP_FILE);
+export const DEFAULT_GATEWAY_MCP_FILE = operatorPath("gateway_mcp.json");
+export const REPO_ROOT = path.dirname(DEFAULT_GATEWAY_MCP_FILE);
+// Transitional: the file was called local_mcp.json and the variable
+// MCP_LOCAL_MCP_FILE. Both still work until deployments have moved.
+export const LEGACY_LOCAL_MCP_FILE = operatorPath("local_mcp.json");
+
+/** The gateway mount config to read: explicit env, then gateway_mcp.json, then the legacy name. */
+export function gatewayMcpConfigPath({ env = process.env, exists = fs.existsSync, warn = console.warn } = {}) {
+  const explicit = String(env.MCP_GATEWAY_MCP_FILE || env.MCP_LOCAL_MCP_FILE || "").trim();
+  if (explicit) return explicit;
+  if (!exists(DEFAULT_GATEWAY_MCP_FILE) && exists(LEGACY_LOCAL_MCP_FILE)) {
+    warn(`Reading legacy ${LEGACY_LOCAL_MCP_FILE}; rename it to ${path.basename(DEFAULT_GATEWAY_MCP_FILE)}.`);
+    return LEGACY_LOCAL_MCP_FILE;
+  }
+  return DEFAULT_GATEWAY_MCP_FILE;
+}
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
@@ -412,11 +426,11 @@ function validateUpstreamMeta(raw, sourceLabel) {
 }
 
 /**
- * Parse and validate local_mcp.json contents.
+ * Parse and validate gateway_mcp.json contents.
  * Each source must declare an explicit mount `scope` that does not collide with
  * builtin scopes/aliases or with another source's mount scope.
  */
-export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json", onSourceError } = {}) {
+export function parseLocalMcpConfig(raw, { filePath = "gateway_mcp.json", onSourceError } = {}) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`${filePath}: root must be an object.`);
   }
@@ -466,7 +480,7 @@ export function parseLocalMcpConfig(raw, { filePath = "local_mcp.json", onSource
 }
 
 export function loadLocalMcpConfigFile(
-  filePath = process.env.MCP_LOCAL_MCP_FILE || DEFAULT_LOCAL_MCP_FILE,
+  filePath = gatewayMcpConfigPath(),
   { onSourceError } = {},
 ) {
   const resolved = path.resolve(filePath);
@@ -489,7 +503,7 @@ export function loadLocalMcpConfigFile(
 }
 
 export function loadOptionalLocalMcpConfigFile(
-  filePath = process.env.MCP_LOCAL_MCP_FILE || DEFAULT_LOCAL_MCP_FILE,
+  filePath = gatewayMcpConfigPath(),
   { warn = console.warn } = {},
 ) {
   const resolved = path.resolve(filePath);

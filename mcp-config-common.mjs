@@ -1,6 +1,6 @@
 import path from "node:path";
 
-// Validation shared by the gateway's local_mcp.json mounts and Host's
+// Validation shared by the gateway's gateway_mcp.json mounts and Host's
 // host_mcp.json servers, so both config files accept and reject the same
 // command, environment and interpolation forms.
 

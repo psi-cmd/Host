@@ -315,7 +315,7 @@ async function reloadLocalMcpConfigUnlocked({ scopes, probe = true, filePath } =
 let reloadChain = Promise.resolve();
 
 /**
- * Re-read local_mcp.json, replace the mount catalog, and respawn selected
+ * Re-read gateway_mcp.json, replace the mount catalog, and respawn selected
  * upstreams (stdio children are killed and started again). Omit scopes to reload every source.
  */
 export function reloadLocalMcpConfig(opts = {}) {
@@ -954,7 +954,7 @@ export function getInstructionsForExposedScopes(exposedScopes = []) {
 }
 
 /**
- * Register proxied tools for every exposed local_mcp mount scope onto an McpServer.
+ * Register proxied tools for every exposed gateway_mcp mount scope onto an McpServer.
  * Throws if a tool name would collide with an already-registered tool.
  *
  * Upstream tools carry JSON Schema; McpServer.registerTool only accepts Zod, so we
