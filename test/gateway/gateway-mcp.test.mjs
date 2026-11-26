@@ -41,9 +41,28 @@ test("default gateway MCP paths remain anchored at the repository root", () => {
   assert.equal(DEFAULT_GATEWAY_MCP_FILE, expectedConfig);
   assert.equal(REPO_ROOT, path.dirname(expectedConfig));
 
-  const config = loadOptionalGatewayMcpConfigFile(DEFAULT_GATEWAY_MCP_FILE, { warn() {} });
-  const memoryForum = config.sources.find((source) => source.id === "memory_forum");
-  assert.equal(memoryForum.README_FIRST, path.join(REPO_ROOT, "skills", "memory-forum-frontend-write.md"));
+});
+
+test("a source README_FIRST path resolves against its config file's folder", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-readme-"));
+  try {
+    fs.mkdirSync(path.join(dir, "skills"));
+    fs.writeFileSync(path.join(dir, "skills", "manual.md"), "# Manual\n");
+    const file = path.join(dir, "gateway_mcp.json");
+    fs.writeFileSync(file, JSON.stringify({
+      sources: [{
+        id: "docs",
+        scope: "docs",
+        README_FIRST: "skills/manual.md",
+        upstream: { command: "node", args: ["server.mjs"], cwd: "." },
+        export: { writeViaPageBridge: ["*"] },
+      }],
+    }));
+    const config = loadOptionalGatewayMcpConfigFile(file, { warn() {} });
+    assert.equal(config.sources[0].README_FIRST, path.join(dir, "skills", "manual.md"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("gateway config path is the env override, else gateway_mcp.json", () => {

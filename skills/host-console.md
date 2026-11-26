@@ -105,8 +105,6 @@ Prefer an existing capability from the generated catalog below for domain work. 
 
 Calling `load(name, opts)` again reloads/refreshes the capability: use the newly returned object. Retain live capability handles directly on `host.ns` when they must survive an apply. Inspect `source(name)` or use `register(...)` only when the user explicitly asks to revise/create a capability; ordinary use or troubleshooting does not grant capability-authoring scope. Read `host.doc("elevated")` before authoring or changing lifecycle behavior.
 
-DO NOT use `codex exec` to create subagent, use `host.elevated.load("chatgpt")` instead !!
-
 ### Available
 
 {{elevated_catalog}}
