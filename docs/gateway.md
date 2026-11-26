@@ -135,14 +135,14 @@ under its own scope:
 
 ```json
 {
-  "id": "js-shell-example",
-  "scope": "host.example",
+  "id": "js-shell-project",
+  "scope": "host.project",
   "shareUpstreamWith": "host",
   "upstreamMeta": {
     "host/realm": {
-      "name": "example",
-      "README_FIRST": "skills/host-realms/example.md",
-      "workspace": { "on": "windows-bash", "cwd": "C:/src/example-project" }
+      "name": "project",
+      "README_FIRST": "skills/host-realms/project.md",
+      "workspace": { "on": "windows-bash", "cwd": "C:/src/project" }
     }
   },
   "upstream": { "...": "same as host" },
@@ -151,7 +151,7 @@ under its own scope:
 ```
 
 - `README_FIRST` (relative to the Host repository root) replaces the Host manual. It may use
-  `{{elevated_catalog}}` for the whole catalog or `{{elevated_catalog:gitnexus,chatgpt}}` for
+  `{{elevated_catalog}}` for the whole catalog or `{{elevated_catalog:gitnexus,mail}}` for
   only the named capabilities. This trims the manual only; `host.elevated` still loads any
   capability. Without a `## Pinned invariants` section, a repeated `README_FIRST` returns the
   whole manual instead of the pinned section.

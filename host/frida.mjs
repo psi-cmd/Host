@@ -127,7 +127,7 @@ function modulePrelude(name) {
 }
 
 // An explicit control endpoint selects the Frida device another owner already
-// exposes (for example ExampleProject's target.status().fridaControl.endpoint.address),
+// exposes (for example a capability backend that reports its control address),
 // so scripts run in that owner's agent. Naming one never falls back to local
 // injection: a second agent in the same process is what the endpoint avoids.
 function controlEndpoint(options) {
