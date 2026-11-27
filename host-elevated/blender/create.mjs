@@ -1,0 +1,91 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
+import { processServices } from "#host/services.mjs";
+
+const exec = promisify(execFile);
+const PROFILE = "host-blender-py";
+const ADDON = "host_blender";
+const marker = "HOST_BLENDER_STATE:";
+const sourceFile = new URL("./host_blender.py", import.meta.url);
+
+async function findExe(exe) {
+  if (exe) { await fs.access(exe); return exe; }
+  const root = path.join(process.env.ProgramFiles || "C:/Program Files", "Blender Foundation");
+  const versions = (await fs.readdir(root)).filter(x => /^Blender \d/.test(x))
+    .sort((a,b) => b.localeCompare(a, undefined, {numeric:true}));
+  for (const version of versions) {
+    const candidate = path.join(root, version, "blender.exe");
+    try { await fs.access(candidate); return candidate; } catch {}
+  }
+  throw new Error("Blender not found; load blender with {exe: absolutePath}");
+}
+
+async function query(exe, script) {
+  const {stdout} = await exec(exe, ["--background", "--python-exit-code", "1", "--python-expr", script],
+    {timeout: 30000, windowsHide: true, maxBuffer: 1024 * 1024});
+  const result = stdout.split(/\r?\n/).find(line => line.startsWith(marker));
+  if (!result) throw new Error("Blender did not return add-on state: " + stdout.slice(-1000));
+  return JSON.parse(result.slice(marker.length));
+}
+
+const stateScript = 'import bpy, addon_utils, json\nprint("' + marker + '" + json.dumps({"enabled": addon_utils.check("' + ADDON + '")[0], "directory": bpy.utils.user_resource("SCRIPTS", path="addons", create=True)}))';
+
+export default ({host, background, cacheDir}, {exe} = {}) => {
+  const currentHost = () => background?.host?.current?.() ?? host;
+  const ready = () => currentHost().profiles.list().some(p => p.on === PROFILE && p.language === "python");
+  const service = processServices.get("blender-local-launch", () => ({pending: null}));
+  const port = Number(process.env.HOST_LINK_HTTP_PORT || 8792);
+  async function script() {
+    return (await fs.readFile(sourceFile, "utf8")).replace("HOST_PORT = 8792", "HOST_PORT = " + port);
+  }
+  async function waitReady(timeoutMs) {
+    const until = Date.now() + timeoutMs;
+    while (Date.now() < until) {
+      if (ready()) return PROFILE;
+      await delay(200);
+    }
+    throw new Error("Blender launched but host-blender-py did not connect");
+  }
+  async function launch() {
+    if (ready()) return PROFILE;
+    const binary = await findExe(exe);
+    const state = await query(binary, stateScript);
+    if (ready()) return PROFILE;
+    const args = [];
+    if (!state.enabled) {
+      await fs.mkdir(cacheDir, {recursive:true});
+      const file = path.join(cacheDir, ADDON + ".py");
+      await fs.writeFile(file, await script(), "utf8");
+      args.push("--python", file);
+    }
+    const child = spawn(binary, args, {detached:true, stdio:"ignore"});
+    await new Promise((resolve, reject) => {
+      child.once("spawn", resolve);
+      child.once("error", reject);
+    });
+    child.unref();
+    return waitReady(30000);
+  }
+  return {
+    async open() {
+      if (ready()) return PROFILE;
+      if (!service.pending) {
+        service.pending = launch().finally(() => { service.pending = null; });
+      }
+      return service.pending;
+    },
+    async install() {
+      const binary = await findExe(exe);
+      const state = await query(binary, stateScript);
+      if (!state.directory) throw new Error("Blender user add-on directory unavailable");
+      await fs.mkdir(state.directory, {recursive:true});
+      const file = path.join(state.directory, ADDON + ".py");
+      await fs.writeFile(file, await script(), "utf8");
+      const result = await query(binary, 'import bpy, addon_utils, json\naddon_utils.modules_refresh()\naddon_utils.enable("' + ADDON + '", default_set=True)\nassert addon_utils.check("' + ADDON + '")[0], "Host Blender add-on not enabled"\nbpy.ops.wm.save_userpref()\nprint("' + marker + '" + json.dumps({"enabled": True}))');
+      return {profile:PROFILE, file, ...result};
+    }
+  };
+};
