@@ -1,3 +1,5 @@
+import { HOST_LINK_MAX_MESSAGE_BYTES } from "./link-message.mjs";
+
 function pythonString(value) {
   return JSON.stringify(String(value));
 }
@@ -33,6 +35,45 @@ _host_retry = ${Math.floor(retry)} / 1000.0
 _host_globals = globals()
 _host_locals = locals()
 _host_dispatch = _host_locals.get("__hostlink_dispatch__", _host_globals.get("__hostlink_dispatch__"))
+_host_serializers = {}
+
+
+def _host_register_serializer(object_type, serializer):
+    if not isinstance(object_type, type) or not callable(serializer):
+        raise TypeError("register_serializer requires a type and a callable")
+    _host_serializers[object_type] = serializer
+
+
+def _host_image_wire(raw):
+    if raw.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+        mime = "image/png"
+    elif raw.startswith(b"\\xff\\xd8\\xff"):
+        mime = "image/jpeg"
+    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        mime = "image/webp"
+    else:
+        return None
+    return {"type": "image", "mimeType": mime, "bytes": len(raw),
+            "data": _host_base64.b64encode(raw).decode("ascii")}
+
+
+def _host_pillow_bytes(value):
+    stream = _host_io.BytesIO()
+    if value.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"):
+        value = value.convert("RGBA")
+    value.save(stream, format="PNG")
+    return stream.getvalue()
+
+
+def _host_display_wire(value):
+    if isinstance(value, dict):
+        if (value.get("type") == "image" and isinstance(value.get("data"), str)
+                and "mimeType" in value and "bytes" in value):
+            return {"type": "image", "mimeType": value["mimeType"], "bytes": value["bytes"]}
+        return {key: _host_display_wire(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_host_display_wire(item) for item in value]
+    return value
 
 
 def _host_safe_repr(value, limit=4000):
@@ -43,7 +84,7 @@ def _host_safe_repr(value, limit=4000):
     return text if len(text) <= limit else text[:limit] + "..."
 
 
-def _host_wire(value, depth=0, seen=None):
+def _host_wire(value, depth=0, seen=None, converted=False):
     if seen is None:
         seen = set()
     if value is None or isinstance(value, (str, bool, int)):
@@ -52,9 +93,20 @@ def _host_wire(value, depth=0, seen=None):
         if _host_math.isfinite(value):
             return value
         return {"type": "float", "value": repr(value)}
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        raw = bytes(value)
+    if isinstance(value, (bytes, bytearray, memoryview, _host_io.BytesIO)):
+        raw = value.getvalue() if isinstance(value, _host_io.BytesIO) else bytes(value)
+        image = _host_image_wire(raw)
+        if image is not None:
+            return image
         return {"type": type(value).__name__, "length": len(raw), "preview": _host_base64.b64encode(raw[:96]).decode("ascii")}
+    if not converted:
+        for object_type in type(value).__mro__:
+            serializer = _host_serializers.get(object_type)
+            if serializer is not None:
+                return _host_wire(serializer(value), depth, seen, converted=True)
+        pillow = _host_sys.modules.get("PIL.Image")
+        if pillow is not None and isinstance(value, getattr(pillow, "Image", ())):
+            return _host_image_wire(_host_pillow_bytes(value))
     if depth >= 4:
         return {"type": type(value).__module__ + "." + type(value).__qualname__, "preview": _host_safe_repr(value, 1000)}
     identity = id(value)
@@ -283,6 +335,9 @@ class _HostLinkPythonHandle:
     def execution_thread(self):
         return self._thread
 
+    def register_serializer(self, object_type, serializer):
+        _host_register_serializer(object_type, serializer)
+
     def close(self):
         self._stopped.set()
         socket = self._socket
@@ -290,7 +345,10 @@ class _HostLinkPythonHandle:
             socket.close()
 
     def _send_result(self, socket, message):
-        socket.send_text(_host_json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\\n")
+        text = _host_json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+        if len(text.encode("utf-8")) > ${HOST_LINK_MAX_MESSAGE_BYTES}:
+            raise ValueError("HostLink result exceeds the message size limit; reduce the image size or return a file path")
+        socket.send_text(text + "\\n")
 
     def _execute(self, socket, message):
         source = str(message.get("source") or "")
@@ -299,16 +357,18 @@ class _HostLinkPythonHandle:
         try:
             with _host_stdout_router.capture(stdout), _host_stderr_router.capture(stderr):
                 value = _host_eval_source(source)
+                wire = _host_wire(value)
             text = stdout.getvalue()
             if value is not None and not text:
-                text = _host_safe_repr(value) + "\\n"
+                display = _host_display_wire(wire)
+                text = _host_safe_repr(display if display != wire else value) + "\\n"
             self._send_result(socket, {
                 "type": "result",
                 "id": message.get("id"),
                 "status": 0,
                 "stdout": text,
                 "stderr": stderr.getvalue(),
-                "value": _host_wire(value),
+                "value": wire,
             })
         except BaseException as error:
             trace = _host_traceback.format_exc()

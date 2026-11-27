@@ -1,6 +1,6 @@
 {
   "name": "blender",
   "summary": "Connect local Blender to the singleton host-blender-py profile.",
-  "usageLine": "For local Blender, use host-blender-py if ready; otherwise load blender and open(). Use install() to connect Blender opened by the user.",
+  "usageLine": "For local Blender, use host-blender-py if ready; otherwise load blender and open(). Only if the user wants persistent automatic Host connection on normal Blender launches, use install() to install and enable the add-on.",
   "requires": []
 }

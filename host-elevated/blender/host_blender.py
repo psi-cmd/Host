@@ -12,6 +12,8 @@ import ctypes
 from ctypes import wintypes
 import queue
 import sys
+import tempfile
+from pathlib import Path
 import urllib.request
 
 HOST_PORT = 8792
@@ -22,6 +24,26 @@ _kernel.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWST
 _kernel.CreateMutexW.restype = wintypes.HANDLE
 _kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
 _kernel.CloseHandle.restype = wintypes.BOOL
+
+
+def encode_blender_image(image):
+    scene = bpy.context.scene
+    suffixes = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}
+    temporary_scene = None
+    with tempfile.TemporaryDirectory(prefix="host-blender-image-") as directory:
+        try:
+            if scene.render.image_settings.file_format not in suffixes:
+                temporary_scene = scene.copy()
+                scene = temporary_scene
+                scene.render.image_settings.file_format = "PNG"
+                scene.render.image_settings.color_depth = "8"
+            settings = scene.render.image_settings
+            output = Path(directory) / ("image" + suffixes[settings.file_format])
+            image.save_render(str(output), scene=scene)
+            return output.read_bytes()
+        finally:
+            if temporary_scene is not None:
+                bpy.data.scenes.remove(temporary_scene)
 
 
 class Connection:
@@ -56,6 +78,9 @@ class Connection:
                 ns = {"__name__": "__host_blender__", "bpy": bpy,
                       "__hostlink_dispatch__": self.dispatch}
                 exec(source, ns, ns)
+                link = ns["__hostlink__"]
+                if hasattr(link, "register_serializer"):
+                    link.register_serializer(bpy.types.Image, encode_blender_image)
                 self.namespace = ns
             except Exception:
                 self.release()

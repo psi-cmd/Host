@@ -728,6 +728,45 @@ test("interactive Python bootstrap exposes its current namespace as a Host profi
   assert.equal(first.value, 40);
   assert.match(first.stdout, /40/);
 
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64");
+  const imageResult = await host.run({ on: "python-js-test", timeoutMs: 3000 }, [
+    "import base64, io",
+    "png = base64.b64decode(" + JSON.stringify(png.toString("base64")) + ")",
+    "class ImageWrapper:",
+    "    pass",
+    "__hostlink__.register_serializer(ImageWrapper, lambda value: png)",
+    "{'text': 'image result', 'images': [png, bytearray(png), memoryview(png), io.BytesIO(png), ImageWrapper()], 'ordinary': b'hello'}",
+  ].join("\n"));
+  assert.equal(imageResult.status, 0, imageResult.stderr);
+  assert.equal(imageResult.value.text, "image result");
+  for (const image of imageResult.value.images) {
+    assert.equal(image.type, "image");
+    assert.equal(image.mimeType, "image/png");
+    assert.equal(image.bytes, png.length);
+    assert.deepEqual(Buffer.from(image.data, "base64"), png);
+  }
+  assert.equal(imageResult.value.ordinary.preview, "aGVsbG8=");
+  assert.doesNotMatch(imageResult.stdout, /iVBORw0KGgo/);
+  assert.match(imageResult.stdout, /image\/png/);
+  const pillow = await host.run({ on: "python-js-test", timeoutMs: 3000 }, [
+    "try:",
+    "    from PIL import Image",
+    "except ImportError:",
+    "    Image = None",
+    "Image.new('RGB', (2, 2), 'red') if Image else None",
+  ].join("\n"));
+  assert.equal(pillow.status, 0, pillow.stderr);
+  if (pillow.value !== null) {
+    assert.equal(pillow.value.mimeType, "image/png");
+    assert.deepEqual(Buffer.from(pillow.value.data, "base64").subarray(0, 8), png.subarray(0, 8));
+    assert.doesNotMatch(pillow.stdout, /iVBORw0KGgo/);
+  }
+  const oversized = await host.run({ on: "python-js-test", timeoutMs: 10000 }, "png + bytes(7 * 1024 * 1024)");
+  assert.equal(oversized.status, 1);
+  assert.match(oversized.error.message, /message size limit/);
+  const afterOversized = await host.run({ on: "python-js-test", timeoutMs: 3000 }, "hidden_value");
+  assert.equal(afterOversized.value, 40);
+
   const repl = await host.open({ on: "python-js-test" });
   const changed = await repl.run("hidden_value += 2\nhidden_value");
   assert.equal(changed.status, 0, childStderr);
