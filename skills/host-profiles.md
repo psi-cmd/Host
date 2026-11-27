@@ -109,7 +109,29 @@ The Python bootstrap captures the current `globals()`/`locals()` and exposes `__
 
 This is the intended pattern for runtimes such as IDAPython, PyMOL, Blender, or Houdini: HostLink gets into the existing Python world first, then that world discovers and installs the host application's legal scheduler edge.
 
-Python final expressions return a structured JS value in the run record's `value`. PNG/JPEG/WebP bytes (including bytearray, memoryview, and io.BytesIO) and Pillow images are automatically encoded as `{type:"image", mimeType, bytes, data}`; other bytes retain their bounded preview. Applications can register a type-specific conversion with `__hostlink__.register_serializer(type, callable)`; the callable returns encoded image bytes or an ordinary serializable value and runs in the same execution context as the expression. Nested image values work too. Pass the returned image object directly to `host.observe.image(r.value)` (or select a field); do not return the image object as tool text. Automatic stdout displays image metadata, not its encoded data. The existing 8 MiB HostLink JSON message limit applies to the complete result, including base64 overhead.
+#### Python-to-JS value passthrough
+
+The final Python expression is serialized into the run record's `value`, independently of `stdout`/`stderr`. No `print()` or manual JSON encoding is necessary.
+
+- `None`, booleans, strings and finite numbers map to JS primitives (large integers are subject to JS Number precision).
+- Dictionaries map to objects with string keys; lists, tuples, sets and frozensets map to arrays. Ordinary container projection is bounded to 100 entries per container and a depth of four; repeated container references may be represented as circular previews.
+- PNG/JPEG/WebP bytes, including `bytearray`, `memoryview` and `io.BytesIO`, are recognized by their signatures and passed through in full. Pillow `Image.Image` objects are automatically encoded as PNG without requiring Pillow to be installed in other runtimes. Image values have the shape `{type:"image", mimeType, bytes, data}`, where `bytes` is the original byte count and `data` contains base64.
+- Other binary values retain their length and a base64 preview of up to 96 bytes. Unsupported Python objects retain type/repr previews, not live object references. Non-finite floats and exceptions have tagged descriptions.
+
+For example, with a connected Python profile (replace the profile name as appropriate):
+
+~~~
+! python-profile run r
+from pathlib import Path
+{"label": "Preview", "image": Path("preview.png").read_bytes()}
+! <EOF>
+await host.observe.image(r.value.image);
+return r.value.label;
+~~~
+
+Applications can register type-specific conversions via `__hostlink__.register_serializer(type, callable)`. The callable receives the object and returns encoded image bytes or an ordinary serializable value, in the same execution context as the Python expression. The Blender bootstrap uses this to adapt native `bpy.types.Image` objects.
+
+Serialization does not automatically observe an image: the caller chooses whether to pass it to `host.observe.image()`. Automatic stdout uses image metadata rather than the encoded payload. Do not return the full image object as tool text. The existing 8 MiB HostLink JSON message limit applies to the complete result including base64 overhead (roughly 6 MiB of encoded image bytes at most); oversize results fail explicitly.
 
 ### Wolfram Language
 
