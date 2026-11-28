@@ -13,7 +13,7 @@ Profiles come from three lifetimes:
 - HostLink-connected profiles are process-wide while their remote execution world remains connected; every flow can discover them with `host.profiles.list()`.
 - Authenticated remote Hosts are persistent `kind: "remote-host"` profiles with `readme` and `host_apply` capabilities; they are discovered from the Node CLI login store.
 
-Profile rows expose `capabilities`. Connected interactive profiles also expose `kind` and `language`; shell HostLink profiles expose their shell. A current message-shell client advertises `files-v1` in its handshake and then exposes `read`, `readBytes`, `write`, `writeBytes`, and `patch`; older SHELL clients remain usable for execution but only expose the legacy `write`/`patch` file lowering. `host.environments` remains a compatibility alias for the profile listing.
+Profile rows expose `capabilities` (such as `run`, `console`, `read`, `readBytes`, `write`, `writeBytes`, `patch`); use what a row advertises rather than assuming file support. Connected interactive profiles also expose `kind` and `language`; shell HostLink profiles expose their shell. `host.environments` remains a compatibility alias for the profile listing.
 
 ## Administrative consoles
 
@@ -40,7 +40,7 @@ Reuse this console with `! host.ns.admin result` (bound record), `! host.ns.admi
 - `console` supplies `spawn()`, `frame(command, marker)`, optional `init(cwd)`, and optional `end(marker)` for a persistent process-backed REPL.
 - `execute(source, context)` directly evaluates source in an already-running execution world and returns `{ status?, stdout?, stderr?, value?, error? }`. Host exposes both `run` and `console` for this form without spawning a process.
 
-`host.profiles.protocols` provides reusable `bash`, `pwsh`, `node`, and `python` framing for process-backed REPLs. `host.profiles.helpers.ssh.bash(...)` and `.pwsh(...)` build SSH-backed adapters from an SSH-config alias or an option object with fields such as `port`, `identityFile`, `proxyJump`, `configFile`, `sshArgs`, `scpExe`, `scpArgs`, and executable overrides. SSH helpers also expose exact-byte file operations, so registered SSH profiles gain `read`, `readBytes`, `write`, `writeBytes`, and `patch`. Exact file payloads use SCP; write operations upload to a same-directory temporary name and finish with a short remote rename command, while remove/rename control commands may use a forced PTY when needed. Binary file bytes are never encoded into shell text.
+`host.profiles.protocols` provides reusable `bash`, `pwsh`, `node`, and `python` framing for process-backed REPLs. `host.profiles.helpers.ssh.bash(...)` and `.pwsh(...)` build SSH-backed adapters from an SSH-config alias or an option object with fields such as `port`, `identityFile`, `proxyJump`, `configFile`, `sshArgs`, `scpExe`, `scpArgs`, and executable overrides. SSH helpers also expose exact-byte file operations, so registered SSH profiles gain `read`, `readBytes`, `write`, `writeBytes`, and `patch`. Writes replace the target atomically, and binary bytes never pass through shell text.
 
 `host.profiles.helpers.cdp.page(page)` converts a `host.cdp.attach(...)` or `host.cdp.newPage(...)` handle into a flow-local JavaScript execution adapter. It returns an adapter, not a registered profile: register it explicitly with `host.profiles.register(name, adapter)`. Retain the CDP handle directly on a top-level `host.ns.*` key, since capturing it inside an adapter alone does not prevent apply cleanup from closing the connection:
 
@@ -59,7 +59,7 @@ Later applies may execute unquoted, multiline page JavaScript with a raw console
 return result.value;
 ~~~
 
-The helper uses CDP `Runtime.evaluate` with `replMode`, `awaitPromise`, and `returnByValue`, allowing top-level `await` and `let` re-declaration as in Chrome DevTools Console. The page execution context persists across calls to the same page, while navigation resets page-side bindings. The run's `value` is JSON-serializable when Chrome can provide one; otherwise the CDP result descriptor is returned. The evaluated value is also printed to stdout for unbound bang cells. Browser `console.log` events remain available on the CDP handle (`on`/`readEvents`) but are not translated into per-command stdout. Closing the Host console does not close the CDP page; closing the CDP handle invalidates the adapter.
+Source evaluates as in the Chrome DevTools Console: top-level `await` and `let` re-declaration work. Page bindings persist across calls to the same page until navigation resets them. The run's `value` is the JSON value when Chrome can provide one; otherwise it is the CDP result descriptor. The evaluated value is also printed to stdout for unbound bang cells. Browser `console.log` events remain available on the CDP handle (`on`/`readEvents`) but are not translated into per-command stdout. Closing the Host console does not close the CDP page; closing the CDP handle invalidates the adapter.
 
 Flow-local adapters may provide a `fileOps` object implementing `read`, `readBytes`, `write`, `writeBytes`, and `patch`. Host then routes `{ on: profile }` file APIs through that adapter and advertises the matching capabilities. Adapters without `fileOps` remain execution-only.
 
@@ -73,25 +73,30 @@ Bang shorthand supports remote operations with matched exclamation marks. `!! ho
 
 ## HostLink-connected profiles
 
-A remote HostLink endpoint chooses its profile name. While connected it appears process-wide and cannot be shadowed by a flow-local registration of the same name.
+A remote HostLink endpoint chooses its profile name. While connected it appears process-wide and cannot be shadowed by a flow-local registration of the same name. Independent requests to one profile may run concurrently and their results may return out of order; the target runtime may still serialize them through its own event loop, UI thread, kernel scheduler, or dispatcher.
 
-HostLink transport is multiplexed rather than scheduler-owning. Independent logical operations may remain in flight concurrently on one connection; the link correlates messages by request/stream id and does not impose a global execution queue. Ordering is preserved where the logical operation itself requires it, such as bytes within one shell stream. A target runtime may still serialize work because of its own event loop, UI-thread rule, kernel scheduler, or explicit dispatcher.
+### Shell profiles
 
-Shell HostLink profiles carry independent `stream.open` / `stream.data` / `stream.end` / `stream.exit` messages on one WebSocket. Each shell stream owns its complete process tree: POSIX/Python and Darwin-native clients create an isolated process group/session, while Windows PowerShell assigns the child shell to a kill-on-close Job Object. `stream.end`, timeout/cancellation, connection teardown, and normal stream completion therefore terminate descendants as well as the top-level shell; do not assume a background child can intentionally escape a logical HostLink stream. Current bootstraps register with `HOSTLINK/1 SHELL <profile> <shell> files-v1 single-owner-v1`. `files-v1` adds `read`, `readBytes`, `write`, `writeBytes`, and `patch` through a dedicated chunked file channel, with text APIs treated as UTF-8 views over exact bytes. `single-owner-v1` gives same-name shell connections replacement ownership: the newer replacement-aware connection causes Host to send `control.replaced` to the older owner, which performs stream/file cleanup and exits instead of reconnecting; normal network/server loss still reconnects. Once such an owner is connected, an older SHELL client without `single-owner-v1` is rejected rather than allowed to steal the name back. A one-shot run and a retained console therefore occupy different logical streams instead of borrowing the entire connection, and file payloads do not become shell source. Older SHELL clients without `files-v1` retain legacy `write`/`patch` lowering. Relative paths belong to the remote shell's launch cwd unless a future remote workspace layer says otherwise. Prefer absolute paths when that distinction matters.
+A machine joins by running a downloaded connect script with the profile name: `sh connect.sh lab-pc`, `./connect.ps1 lab-pc`, or `connect.cmd win-re` (the cmd script needs no PowerShell, Node.js or Python, so it works in WinPE/WinRE).
 
-Shell file transfers are not cancelled by the Host apply deadline: a large `read`/`writeBytes` keeps running (bounded only by a 60 s no-progress timeout) after the apply that started it fails. While transfers are in flight, the profile row from `host.profiles.list()`/`get()` carries `transfers` (`direction`, `path`, `bytes`, optional `totalBytes`, `startedAt`), and the deadline error names them. Transfers are independent: each uses its own remote temp file and commits by atomic replace, so concurrent calls never interleave, but two writes to one path are last-commit-wins. Check `transfers` before retrying the same path.
+- Each one-shot run and each console is its own stream and owns its whole process tree. Ending, cancelling or timing out a stream also kills its descendants; do not rely on a background child outliving it.
+- Profiles that advertise file capabilities support `read`, `readBytes`, `write`, `writeBytes`, and `patch` on exact bytes; text APIs are UTF-8 views of those bytes. Older clients only offer `write`/`patch`.
+- Relative paths belong to the remote shell's launch cwd. Prefer absolute paths when that distinction matters.
+- A newer connection under the same profile name replaces the older one.
 
-Interactive HostLink profiles expose `run` and `console` against an existing language/application execution world. WebSocket execution uses independent `execute` / `result` messages correlated by id, so several requests can be outstanding and results may return out of order. Typical metadata is `kind: "interactive"` plus `language`. They intentionally do not imply shell/file capabilities.
+Shell file transfers are not cancelled by the Host apply deadline: a large `read`/`writeBytes` keeps running (bounded only by a 60 s no-progress timeout) after the apply that started it fails. While transfers are in flight, the profile row from `host.profiles.list()`/`get()` carries `transfers` (`direction`, `path`, `bytes`, optional `totalBytes`, `startedAt`), and the deadline error names them. Transfers are independent and commit atomically, so concurrent calls never interleave, but two writes to one path are last-commit-wins. Check `transfers` before retrying the same path.
 
-Interactive bootstrap endpoints are:
+### Interactive profiles
 
-- `/host-link/exec.js?profile=<name>` — JavaScript realm bootstrap over WebSocket.
-- `/host-link/exec.py?profile=<name>` — Python namespace bootstrap over WebSocket using only the standard library.
-- `/host-link/exec.wl?profile=<name>` — Wolfram Language kernel bootstrap over the generic HTTPS execution transport.
+Interactive HostLink profiles expose `run` and `console` against an existing language or application execution world, with `kind: "interactive"` plus `language`. They do not imply shell or file capabilities. Their bootstraps are pasted into the target:
+
+- `/host-link/exec.js?profile=<name>`: a JavaScript realm, such as a browser console.
+- `/host-link/exec.py?profile=<name>`: a Python namespace (standard library only).
+- `/host-link/exec.wl?profile=<name>`: a Wolfram Language kernel.
 
 ### JavaScript
 
-The JavaScript bootstrap creates its evaluator in the realm where it is pasted, so remote execution sees the objects and bindings visible there rather than a fresh Node process. Incoming execute messages are dispatched independently instead of being chained behind a link-level Promise queue; asynchronous evaluations may therefore overlap while awaiting timers, network, or host APIs. The JavaScript event loop still determines actual execution interleaving. Network reconnect retains that evaluator while the realm remains alive; destroying the realm, such as a page reload, removes the profile.
+Code runs in the realm where the bootstrap was pasted and sees the objects and bindings visible there, not a fresh Node process. Asynchronous evaluations may overlap while awaiting. A network reconnect keeps the realm; destroying it, for example by reloading the page, removes the profile.
 
 ## Cached profile helpers
 
@@ -105,9 +110,9 @@ Treat the state as a fast-path cache rather than the helper's source of truth. R
 
 ### Python and embedded applications
 
-The Python bootstrap captures the current `globals()`/`locals()` and exposes `__hostlink__` for diagnostics. The network receiver runs on one daemon thread, but each execute message is dispatched to its own worker thread by default (`execution_mode: "concurrent-worker-threads"`), so HostLink itself does not serialize independent requests. stdout/stderr capture is thread-local so concurrent runs do not steal each other's output. Embedded applications whose APIs require their UI/main thread may define `__hostlink_dispatch__(callback)` before bootstrap or install an equivalent dispatcher after entry. That dispatcher becomes the execution world's scheduler boundary and may deliberately serialize callbacks if the host requires it.
+Code runs in the namespace where the bootstrap was pasted, so assignments persist across runs. By default each request runs on its own worker thread with its own stdout/stderr. `__hostlink__` exposes `connected`, `last_error`, `execution_mode`, and `close()` for diagnostics.
 
-This is the intended pattern for runtimes such as IDAPython, PyMOL, Blender, or Houdini: HostLink gets into the existing Python world first, then that world discovers and installs the host application's legal scheduler edge.
+Applications whose APIs must run on their UI/main thread (IDAPython, PyMOL, Blender, Houdini) define `__hostlink_dispatch__(callback)` before pasting the bootstrap, or install an equivalent dispatcher afterwards. That dispatcher decides where and in what order calls run: HostLink gets into the existing Python world first, then that world installs the application's legal scheduler edge.
 
 #### Python-to-JS value passthrough
 
@@ -131,13 +136,13 @@ return r.value.label;
 
 Applications can register type-specific conversions via `__hostlink__.register_serializer(type, callable)`. The callable receives the object and returns encoded image bytes or an ordinary serializable value, in the same execution context as the Python expression. The Blender bootstrap uses this to adapt native `bpy.types.Image` objects.
 
-Serialization does not automatically observe an image: the caller chooses whether to pass it to `host.observe.image()`. Automatic stdout uses image metadata rather than the encoded payload. Do not return the full image object as tool text. The existing 8 MiB HostLink JSON message limit applies to the complete result including base64 overhead (roughly 6 MiB of encoded image bytes at most); oversize results fail explicitly.
+Serialization does not automatically observe an image: the caller chooses whether to pass it to `host.observe.image()`. Automatic stdout uses image metadata rather than the encoded payload. Do not return the full image object as tool text. A result can carry roughly 6 MiB of encoded image bytes at most; larger results fail explicitly.
 
 ### Wolfram Language
 
-The Wolfram bootstrap captures `$Context` and `$ContextPath`, keeps assignments in the same kernel, and returns non-JSON exact/held results as tagged `InputForm` expressions rather than numerically lowering them for transport. Its generic HTTP HostLink transport maintains four long-poll lanes by default, so more than one execute request can be delivered without a link-level queue. Wolfram's own callback/kernel scheduler still decides whether those evaluations actually overlap or execute serially. Its diagnostic handle is `$HostLink`; `$HostLink["state"][]` reports the current `pollLanes` count.
+Assignments persist in the same kernel, evaluated under the context captured at bootstrap. Exact or held results come back as tagged `InputForm` expressions rather than numeric approximations. Several requests may be delivered at once; the kernel decides whether they overlap. `$HostLink["state"][]` reports the link state and `$HostLink["close"][]` disconnects.
 
-For a long-lived profile, prefer a persistent Wolfram kernel/package execution context. In Mathematica, running the bootstrap as a package has proven more reliable than evaluating it as an ordinary Notebook cell because Notebook/FrontEnd asynchronous-task scheduling can stop advancing the transport lifecycle after cell evaluation. Treat direct Notebook-cell attachment as non-canonical unless the task specifically requires FrontEnd/Notebook state.
+For a long-lived profile, run the bootstrap in a persistent kernel's package execution context. In Mathematica, an ordinary Notebook cell can stop the link from advancing after the cell finishes; attach from a Notebook cell only when the task needs FrontEnd/Notebook state.
 
 ## Discovery before invention
 

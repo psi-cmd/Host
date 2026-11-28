@@ -11,6 +11,8 @@
 
 ## HostLink reverse profiles
 
+This section covers how the gateway and the Host sidecar serve HostLink. The protocol and runtime internals of each profile kind are in [hostlink.md](hostlink.md).
+
 The Host stdio child starts its own loopback HTTP sidecar. That sidecar serves bootstrap files and owns a standard WebSocket endpoint at `/host-link/connect`. A reverse client can register either a multiplexed shell execution world (`HOSTLINK/1 SHELL <profile> <shell>`) or an already-running interactive execution realm (`HOSTLINK/1 EXEC <profile> <language>`). The server still accepts the old raw-stream `CONNECT` handshake for legacy clients, but generated shell bootstraps use `SHELL`. While the connection is alive, the chosen profile name appears automatically in every Host flow's `host.profiles.list()`. Shell `run`/`console` are independent logical streams on the same connection and raw-bang `write`/`patch` are lowered through those streams. Interactive profiles execute source inside the registered realm itself and do not create a child interpreter on the Host side.
 
 HostLink transport does not own the target scheduler. Independent logical operations may remain in flight concurrently and are correlated by request or stream id; results may complete out of order. Serialization, main/UI-thread affinity, or other ordering constraints belong to the target runtime or to one logical stream, not to the connection.

@@ -11,6 +11,7 @@ const read = (name) => fs.readFileSync(path.join(here, name), "utf8");
 test("youtube observer tracked definition exposes transcript, sparse frames, and audio clips", () => {
   const meta = JSON.parse(read("meta.json"));
   const doc = read("doc.md");
+  const dev = read("DEVELOPMENT.md");
   const source = read("create.mjs");
   assert.equal(meta.name, "youtube-observer");
   assert.match(meta.usageLine, /frames\(url/);
@@ -20,13 +21,14 @@ test("youtube observer tracked definition exposes transcript, sparse frames, and
   assert.match(doc, /transcript\(urlOrVideoId/);
   assert.match(doc, /frames\(urlOrVideoId/);
   assert.match(doc, /audio\(urlOrVideoId/);
-  assert.match(doc, /does not attach Chrome DevTools/);
-  assert.match(doc, /SabrStreamingAdapter/);
-  assert.match(doc, /SabrUmpProcessor/);
+  assert.match(doc, /does not open a browser tab or use Chrome DevTools/);
   assert.match(doc, /hd720/);
-  assert.match(doc, /playerTimeMs/);
-  assert.match(doc, /server backoff/);
-  assert.match(doc, /no custom buffered-range hole rewrite/i);
+  assert.match(dev, /SabrStreamingAdapter/);
+  assert.match(dev, /SabrUmpProcessor/);
+  assert.match(dev, /playerTimeMs/);
+  assert.match(dev, /server backoff/);
+  assert.match(dev, /no custom buffered-range hole rewrite/i);
+  assert.equal(/Sabr|Innertube|playerTimeMs/.test(doc), false);
   assert.match(doc, /YOUTUBE_COOKIE/);
   assert.equal(doc.includes("host.close()"), true);
   assert.equal(doc.includes("wait for the Node SABR client"), false);
