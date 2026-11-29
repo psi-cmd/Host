@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as mediabunny from "mediabunny";
-import { ALL_FORMATS, BufferSource, Input, LogLevel, Logging, UrlSource, VideoSampleSink } from "mediabunny";
+import { ALL_FORMATS, BufferSource, CustomSource, Input, LogLevel, Logging, VideoSampleSink } from "mediabunny";
 import { registerMediabunnyServer } from "@mediabunny/server";
 import sharp from "sharp";
 import { audioOutputMetadata, normalizeAudioClipRange } from "../shared/audio-profile.mjs";
 import { transcodeAudioClip } from "../shared/audio-transcode.mjs";
 import { clipSegmentsToRange, clipTimestampedText, normalizeTranscriptRange } from "../shared/transcript-range.mjs";
+import { createDashRangeReader } from "./dash-range.mjs";
 
 registerMediabunnyServer();
 Logging.level = LogLevel.Errors;
@@ -267,14 +268,6 @@ function parseSidx(buf, absStart) {
   return entries;
 }
 
-async function range(url, a, b, referer, counter) {
-  const r = await fetch(url, { headers: { "user-agent": UA, referer, range: "bytes=" + a + "-" + b } });
-  if (r.status !== 206 && r.status !== 200) throw new Error("media range HTTP " + r.status);
-  const x = new Uint8Array(await r.arrayBuffer());
-  if (counter) counter.bytes += x.length;
-  return x;
-}
-
 async function metadata(raw, opts) {
   const { p, d, pg, referer } = await baseMeta(raw, opts);
   let tags = [];
@@ -387,13 +380,17 @@ async function grabFrames(raw, times, opts) {
   if (!v) throw new Error("No DASH video representation");
   const sb = v.segment_base || v.SegmentBase;
   if (!sb || !sb.initialization || !sb.index_range) throw new Error("DASH SegmentBase index unavailable");
-  const mediaUrl = v.baseUrl || v.base_url;
-  if (!mediaUrl) throw new Error("DASH media URL missing");
+  const reader = createDashRangeReader(v, { headers: { "user-agent": UA, referer } });
   const pa = String(sb.initialization).split("-").map(Number);
   const pi = String(sb.index_range).split("-").map(Number);
   const counter = { bytes: 0 };
-  const init = await range(mediaUrl, pa[0], pa[1], referer, counter);
-  const idx = await range(mediaUrl, pi[0], pi[1], referer, counter);
+  const read = async (a, b) => {
+    const bytes = await reader.read(a, b);
+    counter.bytes += bytes.length;
+    return bytes;
+  };
+  const init = await read(pa[0], pa[1]);
+  const idx = await read(pi[0], pi[1]);
   const entries = parseSidx(idx, pi[0]);
   if (!entries.length) throw new Error("DASH sidx contained no media references");
   const initInput = new Input({ formats: ALL_FORMATS, source: new BufferSource(init) });
@@ -405,7 +402,7 @@ async function grabFrames(raw, times, opts) {
       const last = entries[entries.length - 1];
       const seg = entries.find((e) => t >= e.t0 && t < e.t1) || (t >= last.t1 && t <= Number(pg.duration) + 0.5 ? last : null);
       if (!seg) throw new Error("No DASH fragment covers timestamp " + t);
-      const media = await range(mediaUrl, seg.start, seg.end, referer, counter);
+      const media = await read(seg.start, seg.end);
       const mi = new Input({ formats: ALL_FORMATS, source: new BufferSource(media), initInput });
       const track = await mi.getPrimaryVideoTrack();
       if (!track) {
@@ -469,11 +466,12 @@ async function grabAudio(raw, opts = {}) {
   const tracks = (play.data && play.data.dash && play.data.dash.audio) || [];
   const track = [...tracks].sort((a, b) => Number(b.bandwidth || 0) - Number(a.bandwidth || 0))[0];
   if (!track) throw new Error("No DASH audio representation");
-  const mediaUrl = track.baseUrl || track.base_url;
-  if (!mediaUrl) throw new Error("DASH audio URL missing");
-
-  const source = new UrlSource(mediaUrl, {
-    requestInit: { headers: { "user-agent": UA, referer } },
+  const reader = createDashRangeReader(track, { headers: { "user-agent": UA, referer } });
+  const source = new CustomSource({
+    getSize: () => reader.getSize(),
+    read: (start, end) => reader.read(start, end - 1),
+    dispose: () => reader.dispose(),
+    prefetchProfile: "network",
     maxCacheSize: 16 * 1024 * 1024,
   });
   const audioBuffer = await transcodeAudioClip(mediabunny, {
