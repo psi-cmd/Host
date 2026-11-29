@@ -21,6 +21,15 @@ This manual is complete for running commands, consoles, files, and results. Ever
 - An apply deadline does not stop an in-flight console command: inspect its state before retrying side effects. `setTimeout`/`clearTimeout` are apply-scoped; pending timers are cancelled when the apply ends, so they cannot schedule later work.
 - Before first use of a subsystem, read its topic unless that document is already in context. Familiarity with the underlying library does not replace Host's contract.
 
+## Compose operations in one apply
+
+When several related operations can run through Host, compose them in one `host_apply`. Use JavaScript to pass results between steps, branch on outcomes, and filter or aggregate data without sending intermediate results back to the caller.
+
+- **Dependent steps:** `await` each step before using its result. Check that it succeeded before starting work that depends on it.
+- **Independent operations:** use `Promise.allSettled()` when you need every outcome. Return a labeled result for each operation so successes remain visible alongside failures.
+- **Check operation results:** a fulfilled promise means the operation returned a value, not that it succeeded. For `host.run`, check both `status` and `error`. The apply itself can succeed while individual operations fail.
+- **Return only what the caller needs next:** summarize results in the script and use `.seek(...)` to include relevant excerpts from large outputs. Return full output only when it is needed.
+
 ## Run a command
 
 Built-in profiles:
@@ -47,7 +56,7 @@ Get-ChildItem -LiteralPath $path | Select-Object -First 3
 return r.stdout;
 ~~~
 
-`host.run({ on, cwd?, timeoutMs?, maxOutputChars? }, line)` starts a fresh process each time on ordinary shell profiles: a `cd` or shell variable does not survive to the next run. Put dependent commands in one payload, set the workspace, or use a console. Batch independent runs with `Promise.all`. Interactive/direct-execution profiles may instead evaluate in an existing runtime and return a JSON-safe `value`; follow their profile contract for state.
+`host.run({ on, cwd?, timeoutMs?, maxOutputChars? }, line)` starts a fresh process each time on ordinary shell profiles: a `cd` or shell variable does not survive to the next run. Put dependent commands in one payload, set the workspace, or use a console. To batch independent runs and report partial failures, see [Compose operations in one apply](#compose-operations-in-one-apply). Interactive/direct-execution profiles may instead evaluate in an existing runtime and return a JSON-safe `value`; follow their profile contract for state.
 
 A run record has `status` plus a serialized `error`. Normal exits, including nonzero statuses, have `error: null`; a timeout has `error.code === "HOST_COMMAND_TIMEOUT"`; spawn, stream, and capture failures keep their JavaScript error name and system fields. Output can be a tail: check `stdoutTruncated`, `stderrTruncated`, or `outputTruncated` before treating it as complete, and raise `maxOutputChars` when needed.
 
