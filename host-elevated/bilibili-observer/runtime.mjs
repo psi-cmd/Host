@@ -699,7 +699,7 @@ async function commentThread(video, rpid, opts) {
   return { bvid: d.bvid, aid: d.aid, rpid: id, page, pageSize, root: x.root ? normalizeReply(x.root) : undefined, total: num(x.page && x.page.count), items: (x.replies || []).map(normalizeReply) };
 }
 
-export async function createBilibiliCapability({ host, secrets, cacheDir, workerUrl }) {
+export async function createBilibiliCapability({ host, secrets, cacheDir, workerUrl, background }) {
   loadedSecrets = Object.freeze({ ...(secrets || {}) });
   const rawCacheDir = String(cacheDir || "").trim();
   if (!rawCacheDir) throw new Error("bilibili-observer cacheDir missing");
@@ -720,10 +720,17 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
   const ASR_PY = homeWords("miniconda3/envs/whisper_server/bin/python");
   const ASR_PYTHONPATH = homeWords(".cache/asr-bench/faster-whisper-py");
   const ASR_LD = homeWords("miniconda3/envs/whisper_server/lib", "miniconda3/envs/whisper_server/lib/python3.12/site-packages/torch/lib");
-  const estimateAsrSeconds = (duration) => Math.max(3, Math.ceil(2 + (Number(duration) || 0) / 70 + (Number(duration) || 0) / 300));
+  const estimateAsrSeconds = (duration) => Math.max(3, Math.ceil(2 + (Number(duration) || 0) / 70));
   const publicTranscriptState = (state, opts = {}) => {
     if (!state || typeof state !== "object") return state;
     const { jobId, pid, startedAt, finishedAt, text, ...publicState } = state;
+    if (publicState.status === "processing") {
+      const forced = opts.from === "whisper";
+      publicState.reason = forced ? "whisper_requested" : "no_original_subtitle";
+      publicState.pollAfterSeconds = 5;
+      delete publicState.estimatedSeconds;
+      delete publicState.message;
+    }
     if (typeof text === "string") {
       const clipped = clipTimestampedText(text, opts);
       publicState.transcript = clipped.transcript;
@@ -742,7 +749,14 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
     const jobPath = path.join(runtimeCacheDir, "asr-jobs", jobId + ".json");
     try {
       const r = await host.read(jobPath);
-      return JSON.parse(r.text);
+      const state = JSON.parse(r.text);
+      if (state.status === "processing" && state.pid) {
+        const status = await host.run(ASR_PROFILE, "HOST_ELEVATED_CACHE_DIR=" + shq(ASR_CACHE_DIR) +
+          " " + ASR_PY + " " + shq(ASR_WORKER) + " --status " + shq(jobId));
+        if (status.status !== 0 || status.error) throw new Error("Unable to check Whisper worker status");
+        return JSON.parse(status.stdout);
+      }
+      return state;
     } catch (e) {
       const msg = String((e && e.message) || e);
       if (/ENOENT|not found|does not exist/i.test(msg)) return { status: "not_found", jobId };
@@ -756,7 +770,6 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
     const existing = await transcriptStatusInternal(jobId);
     if (existing.status === "ok" || existing.status === "processing") return existing;
     const estimate = estimateAsrSeconds(base.duration);
-    const maxSyncSeconds = Math.max(1, Number(opts.maxSyncSeconds == null ? 15 : opts.maxSyncSeconds));
     const env =
       "/usr/bin/env BILI_COOKIE=" +
       shq(sessionCookie) +
@@ -784,32 +797,23 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
       shq(estimate) +
       " --title " +
       shq(base.title || "");
-    if (estimate > maxSyncSeconds) {
-      const r = await host.run(ASR_PROFILE, "/usr/bin/setsid -f " + env + " " + args + " >/dev/null 2>&1");
-      if (r.status !== 0) throw new Error((r.stderr || r.stdout || "failed to start Whisper fallback").trim());
-      return {
-        status: "processing",
-        reason: "no_original_subtitle",
-        originalSubtitle: false,
-        fallback: "faster-whisper-large-v3-turbo",
-        jobId,
-        estimatedSeconds: estimate,
-        pollAfterSeconds: Math.max(2, Math.min(5, Math.round(estimate / 10))),
-        bvid: base.bvid,
-        title: base.title,
-        part: base.part,
-        cid: base.cid,
-        duration: base.duration,
-        message: "no original subtitle; Whisper transcription in progress; estimated " + estimate + "s",
-      };
-    }
-    const r = await host.run(ASR_PROFILE, env + " " + args);
-    if (r.status !== 0) {
-      const state = await transcriptStatusInternal(jobId);
-      if (state.status === "error") return state;
-      throw new Error((r.stderr || r.stdout || "Whisper fallback failed").trim());
-    }
-    return await transcriptStatusInternal(jobId);
+    const r = await host.run(ASR_PROFILE, "/usr/bin/setsid -f " + env + " " + args + " </dev/null >/dev/null 2>&1");
+    if (r.status !== 0 || r.error) throw new Error((r.stderr || r.stdout || "failed to start Whisper worker").trim());
+    background.apply.console()?.log("Whisper worker launched; rough local ASR estimate " + estimate +
+      "s, excluding network download and resource contention. Repeat the same request for status.");
+    return {
+      status: "processing",
+      stage: "starting",
+      reason: opts.from === "whisper" ? "whisper_requested" : "no_original_subtitle",
+      originalSubtitle: false,
+      fallback: "faster-whisper-large-v3-turbo",
+      jobId,
+      bvid: base.bvid,
+      title: base.title,
+      part: base.part,
+      cid: base.cid,
+      duration: base.duration,
+    };
   };
 
   return {
@@ -817,11 +821,18 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
     transcript: (video, opts = {}) =>
       serial(async () => {
         normalizeTranscriptRange(opts);
+        if ("fallback" in opts) throw new Error("transcript option fallback was replaced by from (auto, whisper, original)");
+        if ("maxSyncSeconds" in opts) throw new Error("maxSyncSeconds was removed; Whisper always runs in the background");
+        const from = opts.from ?? "auto";
+        if (!["auto", "whisper", "original"].includes(from)) throw new Error("from must be auto, whisper, or original");
+        if (from === "whisper") {
+          const { p, d, pg } = await baseMeta(video, opts);
+          const base = { bvid: d.bvid, title: d.title, part: p.part, cid: pg.cid, duration: pg.duration };
+          return publicTranscriptState(await startWhisperFallback(base, opts), opts);
+        }
         const value = await originalTranscript(video, opts);
         if (value.status !== "unavailable") return value;
-        const fallback = opts.fallback == null ? "auto" : String(opts.fallback);
-        if (fallback === "none" || fallback === "original") return value;
-        if (fallback !== "auto" && fallback !== "whisper") throw new Error("fallback must be auto, whisper, or none");
+        if (from === "original") return value;
         return publicTranscriptState(await startWhisperFallback(value, opts), opts);
       }),
     frames: (video, times, opts = {}) => serial(() => grabFrames(video, times, opts)),
