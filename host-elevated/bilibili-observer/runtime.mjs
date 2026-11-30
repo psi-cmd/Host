@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import fs from "node:fs/promises";
+import { createAsrJobs } from "./asr-jobs.mjs";
 import * as mediabunny from "mediabunny";
 import { ALL_FORMATS, BufferSource, CustomSource, Input, LogLevel, Logging, VideoSampleSink } from "mediabunny";
 import { registerMediabunnyServer } from "@mediabunny/server";
@@ -45,16 +46,6 @@ function requireCookie() {
     throw new Error("Bilibili login cookie missing; run npm run secrets:chrome, then reload bilibili-observer.");
   }
   return cookie;
-}
-
-function windowsPathToWslPath(value) {
-  const text = String(value || "").replace(/\//g, "\\");
-  const drive = text.match(/^([A-Za-z]):\\(.*)$/);
-  if (drive) return "/mnt/" + drive[1].toLowerCase() + "/" + drive[2].replace(/\\/g, "/");
-  const unc = text.match(/^\\\\wsl(?:\.localhost)?\\[^\\]+\\(.*)$/i);
-  if (unc) return "/" + unc[1].replace(/\\/g, "/");
-  if (text.startsWith("/")) return text;
-  throw new Error("cannot map Host path into WSL: " + value);
 }
 
 function apiHeaders(referer, auth = true) {
@@ -298,6 +289,8 @@ async function originalTranscript(raw, opts) {
   if (pj.code !== 0) throw new Error("player API " + pj.code + ": " + pj.message);
   const sd = pj.data && pj.data.subtitle;
   const tracks = (sd && sd.subtitles) || [];
+  const language = opts.language ?? "auto";
+  const availableTracks = tracks.map((x) => ({ language: x.lan, languageDoc: x.lan_doc || "", ai: isAi(x) }));
   const loggedIn = !!(pj.data && Number(pj.data.login_mid) > 0);
   if (!tracks.length) {
     return {
@@ -310,15 +303,31 @@ async function originalTranscript(raw, opts) {
       cid: pg.cid,
       duration: pg.duration,
       trackCount: 0,
+      availableTracks,
+      requestedLanguage: language,
     };
   }
   const declared = sd && sd.lan;
-  const tr =
+  const tr = language === "auto" ? (
     tracks.find((x) => x.lan === declared) ||
     tracks.find((x) => !isAi(x) && /^zh/i.test(x.lan || "")) ||
     tracks.find((x) => !isAi(x)) ||
     tracks.find((x) => /^ai-zh/i.test(x.lan || "")) ||
-    tracks[0];
+    tracks[0]
+  ) : (
+    tracks.find((x) => x.lan === language) ||
+    (/^[a-z]{2,3}$/.test(language) && (
+      tracks.find((x) => !isAi(x) && String(x.lan || "").toLowerCase().startsWith(language + "-")) ||
+      tracks.find((x) => x.lan === "ai-" + language) ||
+      tracks.find((x) => String(x.lan || "").toLowerCase().startsWith("ai-" + language + "-"))
+    ))
+  );
+  if (!tr) return {
+    status: "unavailable",
+    reason: "subtitle_track_not_found",
+    loggedIn, bvid: d.bvid, title: d.title, part: p.part, cid: pg.cid, duration: pg.duration,
+    requestedLanguage: language, trackCount: tracks.length, availableTracks,
+  };
   let su = String(tr.subtitle_url || "");
   if (!su) throw new Error("Signed player API returned a subtitle track without subtitle_url");
   if (su.startsWith("//")) su = "https:" + su;
@@ -339,10 +348,11 @@ async function originalTranscript(raw, opts) {
     cid: pg.cid,
     duration: pg.duration,
     language: tr.lan,
+    requestedLanguage: language,
     languageDoc: tr.lan_doc || "",
     ai: isAi(tr),
     trackCount: tracks.length,
-    availableTracks: tracks.map((x) => ({ language: x.lan, languageDoc: x.lan_doc || "", ai: isAi(x) })),
+    availableTracks,
     transcript: selected.map((x) => formatTime(x.from) + " " + x.content).join("\n"),
     ...(clipped.range.ranged
       ? { range: { startSeconds: clipped.range.startSeconds, ...(Number.isFinite(clipped.range.endSeconds) ? { endSeconds: clipped.range.endSeconds } : {}) } }
@@ -450,14 +460,12 @@ async function grabFrames(raw, times, opts) {
   };
 }
 
-async function grabAudio(raw, opts = {}) {
-  const { p, referer, d, pg } = await baseMeta(raw, opts);
-  const clip = normalizeAudioClipRange(opts, pg.duration);
+async function resolveAudioTrack(bvid, cid, referer) {
   const play = await getJson(
     "https://api.bilibili.com/x/player/playurl?bvid=" +
-      encodeURIComponent(p.bvid) +
+      encodeURIComponent(bvid) +
       "&cid=" +
-      encodeURIComponent(pg.cid) +
+      encodeURIComponent(cid) +
       "&qn=80&fnval=4048&fourk=1",
     referer,
     true,
@@ -466,6 +474,35 @@ async function grabAudio(raw, opts = {}) {
   const tracks = (play.data && play.data.dash && play.data.dash.audio) || [];
   const track = [...tracks].sort((a, b) => Number(b.bandwidth || 0) - Number(a.bandwidth || 0))[0];
   if (!track) throw new Error("No DASH audio representation");
+  return track;
+}
+
+async function downloadFullAudio(base, destination, onProgress) {
+  const referer = "https://www.bilibili.com/video/" + base.bvid + "/?p=" + base.part;
+  const track = await resolveAudioTrack(base.bvid, base.cid, referer);
+  const reader = createDashRangeReader(track, { headers: { "user-agent": UA, referer } });
+  let file;
+  try {
+    onProgress({ downloadedBytes: 0 });
+    const size = await reader.getSize();
+    file = await fs.open(destination, "w");
+    const chunkSize = 2 * 1024 * 1024;
+    for (let offset = 0; offset < size; offset += chunkSize) {
+      const end = Math.min(size, offset + chunkSize);
+      const bytes = await reader.read(offset, end - 1);
+      await file.writeFile(bytes);
+      onProgress({ downloadedBytes: end, totalBytes: size });
+    }
+  } finally {
+    reader.dispose();
+    await file?.close();
+  }
+}
+
+async function grabAudio(raw, opts = {}) {
+  const { p, referer, d, pg } = await baseMeta(raw, opts);
+  const clip = normalizeAudioClipRange(opts, pg.duration);
+  const track = await resolveAudioTrack(p.bvid, pg.cid, referer);
   const reader = createDashRangeReader(track, { headers: { "user-agent": UA, referer } });
   const source = new CustomSource({
     getSize: () => reader.getSize(),
@@ -699,11 +736,10 @@ async function commentThread(video, rpid, opts) {
   return { bvid: d.bvid, aid: d.aid, rpid: id, page, pageSize, root: x.root ? normalizeReply(x.root) : undefined, total: num(x.page && x.page.count), items: (x.replies || []).map(normalizeReply) };
 }
 
-export async function createBilibiliCapability({ host, secrets, cacheDir, workerUrl, background }) {
+export async function createBilibiliCapability({ secrets, cacheDir, background }) {
   loadedSecrets = Object.freeze({ ...(secrets || {}) });
   const rawCacheDir = String(cacheDir || "").trim();
   if (!rawCacheDir) throw new Error("bilibili-observer cacheDir missing");
-  if (!workerUrl) throw new Error("bilibili-observer workerUrl missing");
   const runtimeCacheDir = path.resolve(rawCacheDir);
   let queue = Promise.resolve();
   const serial = (fn) => {
@@ -711,109 +747,29 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
     queue = p.catch(() => {});
     return p;
   };
-  const shq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
-  const ASR_PROFILE = { on: "wsl-ubuntu" };
-  const ASR_WORKER = windowsPathToWslPath(fileURLToPath(workerUrl));
-  const ASR_CACHE_DIR = windowsPathToWslPath(runtimeCacheDir);
-  // Paths under the WSL user's $HOME, emitted as shell words that expand there.
-  const homeWords = (...parts) => parts.map((part) => '"$HOME"/' + shq(part)).join(":");
-  const ASR_PY = homeWords("miniconda3/envs/whisper_server/bin/python");
-  const ASR_PYTHONPATH = homeWords(".cache/asr-bench/faster-whisper-py");
-  const ASR_LD = homeWords("miniconda3/envs/whisper_server/lib", "miniconda3/envs/whisper_server/lib/python3.12/site-packages/torch/lib");
-  const estimateAsrSeconds = (duration) => Math.max(3, Math.ceil(2 + (Number(duration) || 0) / 70));
+  const startWhisper = createAsrJobs({
+    cacheDir: runtimeCacheDir,
+    download: downloadFullAudio,
+    log: (message) => background.apply.console()?.log(message),
+  });
   const publicTranscriptState = (state, opts = {}) => {
-    if (!state || typeof state !== "object") return state;
-    const { jobId, pid, startedAt, finishedAt, text, ...publicState } = state;
-    if (publicState.status === "processing") {
-      const forced = opts.from === "whisper";
-      publicState.reason = forced ? "whisper_requested" : "no_original_subtitle";
-      publicState.pollAfterSeconds = 5;
-      delete publicState.estimatedSeconds;
-      delete publicState.message;
+    const { jobId, pid, startedAt, finishedAt, text, ...result } = state;
+    if (result.status === "processing") {
+      result.pollAfterSeconds = 5;
+      delete result.estimatedSeconds;
+      delete result.message;
     }
     if (typeof text === "string") {
       const clipped = clipTimestampedText(text, opts);
-      publicState.transcript = clipped.transcript;
+      result.transcript = clipped.transcript;
       if (clipped.range.ranged) {
-        publicState.range = {
+        result.range = {
           startSeconds: clipped.range.startSeconds,
           ...(Number.isFinite(clipped.range.endSeconds) ? { endSeconds: clipped.range.endSeconds } : {}),
         };
       }
     }
-    return publicState;
-  };
-
-  const transcriptStatusInternal = async (jobId) => {
-    if (!/^[A-Za-z0-9._-]+$/.test(String(jobId || ""))) throw new Error("invalid transcript job id");
-    const jobPath = path.join(runtimeCacheDir, "asr-jobs", jobId + ".json");
-    try {
-      const r = await host.read(jobPath);
-      const state = JSON.parse(r.text);
-      if (state.status === "processing" && state.pid) {
-        const status = await host.run(ASR_PROFILE, "HOST_ELEVATED_CACHE_DIR=" + shq(ASR_CACHE_DIR) +
-          " " + ASR_PY + " " + shq(ASR_WORKER) + " --status " + shq(jobId));
-        if (status.status !== 0 || status.error) throw new Error("Unable to check Whisper worker status");
-        return JSON.parse(status.stdout);
-      }
-      return state;
-    } catch (e) {
-      const msg = String((e && e.message) || e);
-      if (/ENOENT|not found|does not exist/i.test(msg)) return { status: "not_found", jobId };
-      throw e;
-    }
-  };
-
-  const startWhisperFallback = async (base, opts = {}) => {
-    const sessionCookie = requireCookie();
-    const jobId = ("asr-v1-" + base.bvid + "-" + base.cid).replace(/[^A-Za-z0-9._-]/g, "-");
-    const existing = await transcriptStatusInternal(jobId);
-    if (existing.status === "ok" || existing.status === "processing") return existing;
-    const estimate = estimateAsrSeconds(base.duration);
-    const env =
-      "/usr/bin/env BILI_COOKIE=" +
-      shq(sessionCookie) +
-      " HOST_ELEVATED_CACHE_DIR=" +
-      shq(ASR_CACHE_DIR) +
-      " PYTHONPATH=" +
-      ASR_PYTHONPATH +
-      " LD_LIBRARY_PATH=" +
-      ASR_LD;
-    const args =
-      ASR_PY +
-      " " +
-      shq(ASR_WORKER) +
-      " --job " +
-      shq(jobId) +
-      " --bvid " +
-      shq(base.bvid) +
-      " --cid " +
-      shq(base.cid) +
-      " --part " +
-      shq(base.part || 1) +
-      " --duration " +
-      shq(base.duration || 0) +
-      " --estimate " +
-      shq(estimate) +
-      " --title " +
-      shq(base.title || "");
-    const r = await host.run(ASR_PROFILE, "/usr/bin/setsid -f " + env + " " + args + " </dev/null >/dev/null 2>&1");
-    if (r.status !== 0 || r.error) throw new Error((r.stderr || r.stdout || "failed to start Whisper worker").trim());
-    background.apply.console()?.log("Whisper worker launched; rough local ASR estimate " + estimate +
-      "s, excluding network download and resource contention. Repeat the same request for status.");
-    return {
-      status: "processing",
-      stage: "starting",
-      reason: opts.from === "whisper" ? "whisper_requested" : "no_original_subtitle",
-      originalSubtitle: false,
-      fallback: "faster-whisper-large-v3-turbo",
-      jobId,
-      bvid: base.bvid,
-      title: base.title,
-      part: base.part,
-      cid: base.cid,
-      duration: base.duration,
-    };
+    return result;
   };
 
   return {
@@ -821,19 +777,19 @@ export async function createBilibiliCapability({ host, secrets, cacheDir, worker
     transcript: (video, opts = {}) =>
       serial(async () => {
         normalizeTranscriptRange(opts);
-        if ("fallback" in opts) throw new Error("transcript option fallback was replaced by from (auto, whisper, original)");
+        if ("fallback" in opts) throw new Error("transcript option fallback was replaced by from (whisper, original)");
         if ("maxSyncSeconds" in opts) throw new Error("maxSyncSeconds was removed; Whisper always runs in the background");
-        const from = opts.from ?? "auto";
-        if (!["auto", "whisper", "original"].includes(from)) throw new Error("from must be auto, whisper, or original");
+        const from = opts.from ?? "original";
+        if (!["whisper", "original"].includes(from)) throw new Error("from must be whisper or original");
+        const language = opts.language ?? "auto";
+        if (typeof language !== "string" || !language.trim()) throw new Error("language must be a non-empty string");
         if (from === "whisper") {
+          if (!("auto af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi yi yo zh yue".split(" ").includes(language))) throw new Error("language must be auto or a supported Whisper language code");
           const { p, d, pg } = await baseMeta(video, opts);
           const base = { bvid: d.bvid, title: d.title, part: p.part, cid: pg.cid, duration: pg.duration };
-          return publicTranscriptState(await startWhisperFallback(base, opts), opts);
+          return publicTranscriptState(await startWhisper(base, opts), opts);
         }
-        const value = await originalTranscript(video, opts);
-        if (value.status !== "unavailable") return value;
-        if (from === "original") return value;
-        return publicTranscriptState(await startWhisperFallback(value, opts), opts);
+        return originalTranscript(video, opts);
       }),
     frames: (video, times, opts = {}) => serial(() => grabFrames(video, times, opts)),
     audio: (video, opts = {}) => serial(() => grabAudio(video, opts)),
