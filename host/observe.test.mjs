@@ -120,3 +120,38 @@ test("mcpContentFromHostEdit emits audio content", () => {
   assert.equal(mcp.content[1].mimeType, "audio/wav");
   assert.equal(mcp.content[1].data, WAV_EMPTY.toString("base64"));
 });
+
+test("audio observations convert FLAC once into ordered, gain-matched PCM16 channels", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { prepareObservedAudio } = await import("./observe-audio.mjs");
+  const input = Buffer.alloc(12);
+  [1000, -1000, 1200, 400, -32768, 32767].forEach((v, i) => input.writeInt16LE(v, i * 2));
+  const flac = execFileSync("ffmpeg", [
+    "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0", "-f", "flac", "pipe:1",
+  ], { input, windowsHide: true });
+  const decoded = decodeObservedAudio(flac);
+  const [mono] = await prepareObservedAudio(decoded);
+  assert.equal(mono.mimeType, "audio/wav");
+  assert.equal(mono.bytes.readUInt16LE(22), 1);
+  assert.equal(mono.bytes.readInt16LE(44), 0);
+  assert.equal(mono.bytes.readInt16LE(46), 800);
+  const channels = ["right", "side", "mid", "left"];
+  const results = await prepareObservedAudio(decoded, { channels });
+  assert.deepEqual(results.map(x => x.stub.channel), channels);
+  assert.deepEqual(results.map(({ bytes, stub }) => {
+    assert.equal(stub.bytes, 50);
+    assert.equal(bytes.readUInt32LE(4), 42);
+    assert.equal(bytes.readUInt32LE(24), 48000);
+    assert.equal(bytes.readUInt32LE(40), 6);
+    return [44, 46, 48].map(i => bytes.readInt16LE(i));
+  }), [[-1000, 400, 32767], [1000, 400, -32767], [0, 800, 0], [1000, 1200, -32768]]);
+  assert.equal((await prepareObservedAudio(mono))[0], mono);
+  const longer = Buffer.concat([mono.bytes, Buffer.alloc(1024)]);
+  longer.writeUInt32LE(longer.length - 8, 4);
+  longer.writeUInt32LE(longer.length - 44, 40);
+  const high = await prepareObservedAudio(decodeObservedAudio(longer), { sampleRate: 96000 });
+  assert.equal(high[0].bytes.readUInt32LE(24), 96000);
+  await assert.rejects(prepareObservedAudio(mono, { channels: ["side"] }), /stereo/);
+  await assert.rejects(prepareObservedAudio(decoded, { channels: ["left", "left"] }), /distinct/);
+  await assert.rejects(prepareObservedAudio(decoded, { sampleRate: -1 }), /sampleRate/);
+});

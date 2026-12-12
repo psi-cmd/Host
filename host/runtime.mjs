@@ -32,6 +32,7 @@ import { closeHostGuiWorker, createHostGuiApi } from "./gui.mjs";
 import { createHostDesktopApi } from "./desktop.mjs";
 import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
+import { prepareObservedAudio } from "./observe-audio.mjs";
 import { readFlowRealm } from "./realm.mjs";
 import {
   decodeObservedAudio,
@@ -1000,21 +1001,23 @@ export function createHostApi(
     if (!applyGate.active) {
       throw new HostEditError(`host.observe.${kind} is only valid during this apply`, flowId);
     }
-    let decoded;
+    let items;
     try {
       if (kind === "image" && typeof input === "string" && /^https?:\/\//i.test(input)) {
         const response = await fetch(input);
         if (!response.ok) throw new Error("HTTP " + response.status);
         input = Buffer.from(await response.arrayBuffer());
       }
-      decoded = decode(input);
+      let decoded = decode(input);
       if (decoded.path) decoded = decode(await fsFor().readBytes(decoded.path, opts));
+      items = kind === "audio" ? await prepareObservedAudio(decoded, opts) : [decoded];
     } catch (error) {
       throw HostEditError.wrap(error, flowId);
     }
-    const observation = { observe: kind, mimeType: decoded.mimeType, bytes: decoded.bytes };
-    applyGate.observations.push(observation);
-    return decoded.stub;
+    for (const { mimeType, bytes, stub } of items) {
+      applyGate.observations.push({ observe: kind, mimeType, bytes, channel: stub.channel });
+    }
+    return kind === "audio" && opts?.channels ? items.map(item => item.stub) : items[0].stub;
   };
   const hostApi = {
     doc: readHostDoc,
@@ -1746,6 +1749,7 @@ function wrapEditResult(sessionId, value, logs, observations = [], mail = [], in
       observe: item.observe,
       mimeType: item.mimeType,
       bytes: item.bytes.length,
+      ...(item.channel ? { channel: item.channel } : {}),
       ...(item.id ? { id: item.id } : {}),
     }));
     const inline = observations.filter((item) => !item.id);
