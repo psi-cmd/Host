@@ -1,0 +1,6 @@
+{
+  "name": "audio-analysis",
+  "summary": "Create, edit, audition and export MIDI tracks using notes timed in seconds.",
+  "usageLine": "host.ns.score = (await host.elevated.load('audio-analysis')).midi(bytesOrOptions)",
+  "requires": []
+}
