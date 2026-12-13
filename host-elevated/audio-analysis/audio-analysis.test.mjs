@@ -3,7 +3,27 @@ import assert from "node:assert/strict";
 import smf from "midi-file";
 import create from "./create.mjs";
 
-const { midi } = await create();
+const { audio, wav, midi } = await create();
+
+test("AudioJS edits use independent clips and return ordered PCM16 previews", async () => {
+  const score = midi();
+  score.addTrack("A4", [{ time: 0, duration: 1, midi: 69 }]);
+  const source = await audio(score.preview({ duration: 1 }));
+  const clip = source.clone().crop({ at: 0.25, duration: 0.5 });
+  const variants = await wav([clip, clip.clone().highpass(3000), clip.clone().stretch(1.5)]);
+  assert.equal(source.duration, 1);
+  assert.equal(clip.duration, 0.5);
+  assert.deepEqual(variants[0], await wav(clip));
+  const [dry, filtered, slow] = await Promise.all(variants.map(bytes => audio(bytes)));
+  assert.equal(dry.sampleRate, 32000);
+  assert.equal(dry.duration, 0.5);
+  assert.equal(slow.duration, 0.75);
+  assert.ok(await filtered.stat("rms") < 0.1 * await dry.stat("rms"));
+  const [samples] = await slow.read();
+  const crossings = samples.reduce((n, x, i) => n + (x > 0 && samples[i - 1] <= 0), 0);
+  assert.ok(Math.abs(crossings / slow.duration - 440) < 12);
+  assert.equal(Buffer.from(variants[0]).readUInt16LE(34), 16);
+});
 
 test("create, audition, edit through a range, remove and export notes", () => {
   const s = midi({ bpm: 97, ppq: 960 });

@@ -1008,16 +1008,22 @@ export function createHostApi(
         if (!response.ok) throw new Error("HTTP " + response.status);
         input = Buffer.from(await response.arrayBuffer());
       }
-      let decoded = decode(input);
-      if (decoded.path) decoded = decode(await fsFor().readBytes(decoded.path, opts));
-      items = kind === "audio" ? await prepareObservedAudio(decoded, opts) : [decoded];
+      const batch = kind === "audio" && Array.isArray(input);
+      items = [];
+      // Stage the whole batch before publishing. Keep ffmpeg conversions bounded and ordered.
+      for (const source of batch ? input : [input]) {
+        let decoded = decode(source);
+        if (decoded.path) decoded = decode(await fsFor().readBytes(decoded.path, opts));
+        if (kind === "audio") items.push(...await prepareObservedAudio(decoded, opts));
+        else items.push(decoded);
+      }
     } catch (error) {
       throw HostEditError.wrap(error, flowId);
     }
     for (const { mimeType, bytes, stub } of items) {
       applyGate.observations.push({ observe: kind, mimeType, bytes, channel: stub.channel });
     }
-    return kind === "audio" && opts?.channels ? items.map(item => item.stub) : items[0].stub;
+    return kind === "audio" && (Array.isArray(input) || opts?.channels) ? items.map(item => item.stub) : items[0].stub;
   };
   const hostApi = {
     doc: readHostDoc,

@@ -1971,6 +1971,25 @@ return { audio, also: wav };
   }
 });
 
+test("host.observe.audio stages ordered batches without leaking a failed prefix", async () => {
+  try {
+    const result = await runHostEdit(`
+const a = Uint8Array.from(${JSON.stringify(WAV_EMPTY_BYTES)});
+const b = a.slice();
+b[24] = 0x45;
+let failed = false;
+try { await host.observe.audio([a, new Uint8Array()]); } catch { failed = true; }
+return { failed, batch: await host.observe.audio([b, a]) };
+`);
+    assert.equal(result.value.failed, true);
+    assert.deepEqual(result.value.batch.map(s => s.observe), ["audio", "audio"]);
+    const media = hostEditToMcpResult(result).content.filter(c => c.type === "audio");
+    assert.deepEqual(media.map(c => Buffer.from(c.data, "base64")[24]), [0x45, 0x44]);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("host.observe.audio reads a WAV path", async () => {
   const fs = await import("node:fs/promises");
   const os = await import("node:os");

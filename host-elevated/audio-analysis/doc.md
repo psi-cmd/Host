@@ -1,3 +1,28 @@
+# Audio editing and listening
+
+Load the native [AudioJS API](https://github.com/audiojs/audio) and keep the decoded source on host.ns. Reassign the namespace on reload to pick up capability changes. Save edits separately and use clone() before branching because effects edit the clip in place.
+
+```js
+host.ns.aa = await host.elevated.load("audio-analysis")
+host.ns.source = await host.ns.aa.audio(await host.readBytes(inputPath))
+return [host.ns.source.duration, host.ns.source.sampleRate, host.ns.source.channels]
+```
+
+In a later call, crop once in seconds. wav(clip) returns PCM16 WAV bytes. wav([clips...]) returns an ordered array of byte buffers. Rate and channels follow each edit. Leave headroom for EQ boosts. For listening, prefer short excerpts and remix(1) for mono. No automatic normalization.
+
+```js
+const { wav } = host.ns.aa
+const part = host.ns.source.clone().crop({ at: 46.38, duration: 4.42 }).remix(1)
+const band = part.clone().highpass(235).lowpass(1100)
+const slow = part.clone().stretch(1 / 0.65)
+await host.observe.audio(await wav([part, band, slow]))
+```
+
+- stretch takes a duration multiplier. pitch(2) shifts up two semitones. eq(440, -6, 2) cuts 440 Hz by 6 dB with Q 2.
+- deconstruct(0, -Infinity, -Infinity) emphasizes tonal material. The three gains in dB control tonal, noise and transient components. These are estimates and can remove real notes.
+- Use await part.read() for per-channel sample arrays or await part.stat("rms") for level. await part.stat("notes") returns pitch candidates in local clip time. Keep the source offset and account for stretch before editing MIDI. Optional plugins such as chords and key are not bundled here.
+- Compare a score against a source with await host.observe.audio([await wav(part), score.preview({ at: 46.38, duration: 4.42, track: 1 })]).
+
 # MIDI editing
 
 Keep a score on host.ns across calls. Read a file once, select notes by seconds, edit the actual note objects and audition the result. Write to a new path when comparing versions.

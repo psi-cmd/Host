@@ -1,6 +1,6 @@
 {
   "name": "audio-analysis",
-  "summary": "Create, edit, audition and export MIDI tracks using notes timed in seconds.",
-  "usageLine": "host.ns.score = (await host.elevated.load('audio-analysis')).midi(bytesOrOptions)",
+  "summary": "Edit and analyze audio with AudioJS, audition multiple WAV variants, and edit MIDI scores in seconds.",
+  "usageLine": "const { audio, wav, midi } = await host.elevated.load('audio-analysis'); const a = await audio(bytes); await host.observe.audio(await wav([a, a.clone().highpass(250)]))",
   "requires": []
 }

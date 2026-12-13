@@ -1,4 +1,5 @@
 import smf from "midi-file";
+import audio from "audio";
 import { Buffer, isUtf8 } from "node:buffer";
 import { preview } from "./preview.mjs";
 
@@ -150,4 +151,10 @@ function midi(input = {}) {
   };
 }
 
-export default async () => ({ midi });
+// Render independent edits in input order without changing the source's gain or sample rate.
+async function wav(input) {
+  const encode = clip => clip.encode("wav", { bitDepth: 16 });
+  return Array.isArray(input) ? Promise.all(input.map(encode)) : encode(input);
+}
+
+export default async () => ({ audio, wav, midi });
