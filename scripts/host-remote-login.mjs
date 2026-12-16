@@ -99,13 +99,12 @@ async function inspectHost(url, token) {
   try {
     await client.connect(transport);
     const tools = (await client.listTools()).tools.map((item) => item.name);
-    const evalTool = tools.includes("host_apply") ? "host_apply" : tools.includes("host_eval") ? "host_eval" : null;
-    if (!tools.includes("README_FIRST") || !evalTool) throw new Error("The endpoint does not expose Host README_FIRST + host_apply");
+    if (!tools.includes("README_FIRST") || !tools.includes("host_apply")) throw new Error("The endpoint does not expose Host README_FIRST + host_apply");
     const readme = unwrap(await client.callTool({ name: "README_FIRST", arguments: {} }), "README_FIRST");
     const id = /Host flow id:\s*([a-zA-Z0-9_-]+)/.exec(readme)?.[1];
     if (!id) throw new Error("Remote README_FIRST did not provide a flow id");
-    const args = evalTool === "host_eval" ? { id, code: "return host.profiles.list();" } : { id, edit: "return host.profiles.list();" };
-    const payload = unwrap(await client.callTool({ name: evalTool, arguments: args }), evalTool);
+    const args = { id, edit: "return host.profiles.list();" };
+    const payload = unwrap(await client.callTool({ name: "host_apply", arguments: args }), "host_apply");
     return payload.value;
   } finally {
     await client.close().catch(() => {});

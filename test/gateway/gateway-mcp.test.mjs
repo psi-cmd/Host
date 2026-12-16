@@ -917,7 +917,7 @@ test("ensured stdio upstream retries after a temporarily occupied port", async (
   }
 });
 
-test("js-shell stdio mount lists host_apply and remaps edit to code", async () => {
+test("js-shell stdio mount exposes native host_apply with an edit argument", async () => {
   const fixture = fileURLToPath(new URL("../../host/mcp.mjs", import.meta.url));
   const mailTestDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-gateway-mail-"));
   const source = {
@@ -937,12 +937,10 @@ test("js-shell stdio mount lists host_apply and remaps edit to code", async () =
     },
     upstreamAuth: { type: "none" },
     export: {
-      allowTools: ["README_FIRST", "host_eval"],
+      allowTools: ["README_FIRST", "host_apply"],
       serverInstructions: "Use host_apply.",
       toolOverrides: {
-        host_eval: {
-          name: "host_apply",
-          argMap: { edit: "code" },
+        host_apply: {
           inputSchema: {
             type: "object",
             properties: {

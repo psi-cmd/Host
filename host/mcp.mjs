@@ -27,7 +27,7 @@ import { getReadmeReceipt, setReadmeReceipt } from "./readme-receipts.mjs";
 import { errorCodeOf, GENERIC_ERROR_CODE } from "./errors.mjs";
 import { bindFlowRealm, parseHostRealm, readFlowRealm, resolveCallRealm } from "./realm.mjs";
 
-export const HOST_EVAL_TOOL_NAME = "host_eval";
+export const HOST_APPLY_TOOL_NAME = "host_apply";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
 const HOST_SKILL_PATH = fileURLToPath(new URL("../skills/host-console.md", import.meta.url));
 const README_PINNED_HEADING = "## Pinned invariants";
@@ -202,7 +202,7 @@ function safeDetails(details) {
   }
 }
 
-export async function handleHostEvalTool({ code, timeout, id }, { meta } = {}) {
+export async function handleHostApplyTool({ edit, timeout, id }, { meta } = {}) {
   const started = Date.now();
   const idAllocated = id == null || String(id).trim() === "";
   try {
@@ -211,10 +211,10 @@ export async function handleHostEvalTool({ code, timeout, id }, { meta } = {}) {
     return realmErrorResult(id, error);
   }
   try {
-    const result = await runHostEdit(code, { timeoutMs: timeout, id });
+    const result = await runHostEdit(edit, { timeoutMs: timeout, id });
     const readme = readmeTelemetry(result.id);
     void logHostApply({
-      source: code,
+      source: edit,
       idAllocated,
       timeoutMs: timeout ?? null,
       ms: Date.now() - started,
@@ -226,10 +226,10 @@ export async function handleHostEvalTool({ code, timeout, id }, { meta } = {}) {
   } catch (error) {
     const sessionId = error?.sessionId || id || null;
     const mail = sessionId ? takeHostMail(sessionId) : [];
-    const hint = bangHintForFailure(code, error);
+    const hint = bangHintForFailure(edit, error);
     const readme = readmeTelemetry(sessionId);
     void logHostApply({
-      source: code,
+      source: edit,
       idAllocated,
       timeoutMs: timeout ?? null,
       ms: Date.now() - started,
@@ -288,13 +288,13 @@ export function createJsShellMcpServer() {
     (args, extra) => handleReadmeFirstTool(args, { meta: extra?._meta }),
   );
   server.registerTool(
-    HOST_EVAL_TOOL_NAME,
+    HOST_APPLY_TOOL_NAME,
     {
-      title: "Host eval",
+      title: "Host apply",
       description:
         "JavaScript host-console edit with access to the 'host' global and bounded String.prototype.seek(patterns, { maxChars? }) context projection. Before the first normal use of a Host flow, call README_FIRST once for the startup guide; do not repeat it between host_apply calls. Use host.doc(topic) for detailed contracts. First-column bang cells support run, console, write, patch, and remote readme/host_apply; same-depth exclamation marks delimit literal payloads. Example: 'const r = await host.run({ on: \"windows-bash\" }, \"pwd\"); return r;'",
       inputSchema: {
-        code: z
+        edit: z
           .string()
           .min(1)
           .describe(
@@ -316,7 +316,7 @@ export function createJsShellMcpServer() {
           ),
       },
     },
-    (args, extra) => handleHostEvalTool(args, { meta: extra?._meta }),
+    (args, extra) => handleHostApplyTool(args, { meta: extra?._meta }),
   );
   return server;
 }

@@ -24,16 +24,12 @@
         }
       },
       "export": {
-        "allowTools": ["README_FIRST", "host_eval"],
+        "allowTools": ["README_FIRST", "host_apply"],
         "serverInstructions": "Start a normal Host flow with README_FIRST() once before its first normal use, then reuse the flow id it returns directly for later Host calls. Call it again only when Host or an explicit handoff/subtask contract requires re-orientation.",
         "toolOverrides": {
-          "host_eval": {
-            "name": "host_apply",
+          "host_apply": {
             "title": "Host apply",
             "description": "Apply one host-console edit.",
-            "argMap": {
-              "edit": "code"
-            },
             "inputSchema": {
               "type": "object",
               "properties": {
@@ -76,16 +72,12 @@
         }
       },
       "export": {
-        "allowTools": ["README_FIRST", "host_eval"],
+        "allowTools": ["README_FIRST", "host_apply"],
         "serverInstructions": "Host pinned to one project workspace. Start a flow with README_FIRST() once, then reuse its flow id.",
         "toolOverrides": {
-          "host_eval": {
-            "name": "host_apply",
+          "host_apply": {
             "title": "Host apply",
-            "description": "Apply one host-console edit in the project workspace.",
-            "argMap": {
-              "edit": "code"
-            }
+            "description": "Apply one host-console edit in the project workspace."
           }
         }
       }

@@ -10,7 +10,7 @@ import {
   bangHintForFailure,
   buildHostReadmeFirstManual,
   createJsShellMcpServer,
-  handleHostEvalTool,
+  handleHostApplyTool,
   resolveReadmeFirst,
 } from "./mcp.mjs";
 import { readHostDoc } from "./docs.mjs";
@@ -197,9 +197,9 @@ test("bang hint is suggested only for escaping-like embedded shell failures", ()
   );
 });
 
-test("host eval returns a dedicated hint when a raw bang cell is missing EOF", async () => {
-  const result = await handleHostEvalTool({
-    code: "! windows-bash run r\nprintf ok\n",
+test("host apply returns a dedicated hint when a raw bang cell is missing EOF", async () => {
+  const result = await handleHostApplyTool({
+    edit: "! windows-bash run r\nprintf ok\n",
   });
   assert.equal(result.isError, true);
   const payload = JSON.parse(result.content[0].text);
@@ -210,12 +210,12 @@ test("host eval returns a dedicated hint when a raw bang cell is missing EOF", a
   assert.match(payload.traceback, /missing ! <EOF>/);
 });
 
-test("host eval failure traceback distinguishes a completed write from a later failing operation", async () => {
+test("host apply failure traceback distinguishes a completed write from a later failing operation", async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "host-traceback-"));
   const file = path.join(directory, "written.txt").replace(/\\/g, "/");
   try {
-    const result = await handleHostEvalTool({
-      code: `await host.write(${JSON.stringify(file)}, ${JSON.stringify("x".repeat(400))}); throw new Error("later boom");`,
+    const result = await handleHostApplyTool({
+      edit: `await host.write(${JSON.stringify(file)}, ${JSON.stringify("x".repeat(400))}); throw new Error("later boom");`,
     });
     assert.equal(result.isError, true);
     const payload = JSON.parse(result.content[0].text);
@@ -234,8 +234,8 @@ test("raw bang patch failures return the exact hunk diagnosis and bang referent"
   const normalized = directory.replace(/\\/g, "/");
   fs.writeFileSync(path.join(directory, "a.txt"), "actual\n", "utf8");
   try {
-    const result = await handleHostEvalTool({
-      code: `host.workspace.set({on:"windows-bash", cwd:${JSON.stringify(normalized)}});
+    const result = await handleHostApplyTool({
+      edit: `host.workspace.set({on:"windows-bash", cwd:${JSON.stringify(normalized)}});
 ! windows-bash patch
 *** Begin Patch
 *** Update File: a.txt

@@ -90,9 +90,8 @@ async function connectRemote(on, spec) {
     try {
       await client.connect(transport);
       const tools = (await client.listTools()).tools.map((tool) => tool.name);
-      const applyTool = tools.includes("host_apply") ? "host_apply" : tools.includes("host_eval") ? "host_eval" : null;
-      if (!tools.includes("README_FIRST") || !applyTool) throw new Error("MCP endpoint does not expose README_FIRST and host_apply/host_eval");
-      return { client, applyTool };
+      if (!tools.includes("README_FIRST") || !tools.includes("host_apply")) throw new Error("MCP endpoint does not expose README_FIRST and host_apply");
+      return { client };
     } catch (error) {
       await client.close().catch(() => {});
       throw error;
@@ -126,7 +125,6 @@ export async function callRemoteHost(on, localFlow, operation, source = "", { on
   const spec = readRemoteHosts()[on];
   if (!spec) throw new HostError("HOST_REMOTE_UNKNOWN", `Unknown remote Host profile ${JSON.stringify(on)}`);
   const entry = await connectRemote(on, spec);
-  const { applyTool } = entry;
   const key = remoteFlowKey(on, localFlow);
   let id = remoteFlows.get(key);
   if (!id || operation === "readme") {
@@ -138,9 +136,9 @@ export async function callRemoteHost(on, localFlow, operation, source = "", { on
     if (operation === "readme") return readme;
   }
   if (operation !== "host_apply") throw new HostError("HOST_REMOTE_OPERATION", `Unknown remote Host operation ${operation}`);
-  const args = applyTool === "host_eval" ? { code: source, id } : { edit: source, id };
-  const result = await invokeRemoteTool(on, entry, { name: applyTool, arguments: args });
-  const payload = parseToolPayload(result, applyTool);
+  const args = { edit: source, id };
+  const result = await invokeRemoteTool(on, entry, { name: operation, arguments: args });
+  const payload = parseToolPayload(result, operation);
   if (result.isError) throw remoteError(on, payload);
   if (payload.id && payload.id !== id) remoteFlows.set(key, payload.id);
   if (onMedia) {

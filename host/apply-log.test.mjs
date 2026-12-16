@@ -16,7 +16,7 @@ import {
   readLastHostApplyAt,
   sourceSha256,
 } from "./apply-log.mjs";
-import { handleHostEvalTool, handleReadmeFirstTool, resolveReadmeFirst } from "./mcp.mjs";
+import { handleHostApplyTool, handleReadmeFirstTool, resolveReadmeFirst } from "./mcp.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
 
 const PNG_1X1 = Buffer.from(
@@ -192,7 +192,7 @@ test("README_FIRST logging and later host_apply share the current manual receipt
   const flowId = readmePayload.match(/Host flow id: (\S+)/)?.[1];
   assert.ok(flowId);
 
-  const applied = await handleHostEvalTool({ id: flowId, code: "return host.id;" });
+  const applied = await handleHostApplyTool({ id: flowId, edit: "return host.id;" });
   assert.equal(applied.isError, undefined);
   await flushHostApplyLog();
 
@@ -210,10 +210,10 @@ test("README_FIRST logging and later host_apply share the current manual receipt
 });
 
 test("host_apply telemetry distinguishes missing and stale README receipts", async () => {
-  const missing = await handleHostEvalTool({ code: "return host.id;" });
+  const missing = await handleHostApplyTool({ edit: "return host.id;" });
   const missingId = JSON.parse(missing.content[0].text).id;
   resolveReadmeFirst({ id: "hstale01", manualText: "# old\n\n## Pinned invariants\n\n- old\n" });
-  await handleHostEvalTool({ id: "hstale01", code: "return host.id;" });
+  await handleHostApplyTool({ id: "hstale01", edit: "return host.id;" });
   await flushHostApplyLog();
   const rows = readJsonl(logFile);
   const missingRow = rows.find((row) => row.id === missingId);
@@ -250,8 +250,8 @@ test("HOST_APPLY_LOG_ENABLED=false does not write", async () => {
   assert.equal(fs.existsSync(logFile), false);
 });
 
-test("handleHostEvalTool records a successful apply; runHostEdit does not", async () => {
-  const mcp = await handleHostEvalTool({ code: "console.log('hi'); return { ping: true };" });
+test("handleHostApplyTool records a successful apply; runHostEdit does not", async () => {
+  const mcp = await handleHostApplyTool({ edit: "console.log('hi'); return { ping: true };" });
   await flushHostApplyLog();
   const payload = JSON.parse(mcp.content[0].text);
   assert.equal(payload.value.ping, true);
@@ -269,13 +269,13 @@ test("handleHostEvalTool records a successful apply; runHostEdit does not", asyn
   assert.equal(readJsonl(logFile).length, 1);
 });
 
-test("handleHostEvalTool logs the original bang source and its API category", async (t) => {
+test("handleHostApplyTool logs the original bang source and its API category", async (t) => {
   if (process.platform !== "win32") {
     t.skip("windows environment profile is unavailable");
     return;
   }
   const source = "! windows-bash run shot\nprintf '%s\\n' '${literal}' `printf raw`\n! <EOF>\nreturn shot.status;";
-  const mcp = await handleHostEvalTool({ code: source });
+  const mcp = await handleHostApplyTool({ edit: source });
   assert.equal(mcp.isError, undefined);
   await flushHostApplyLog();
   const rows = readJsonl(logFile);
@@ -285,11 +285,11 @@ test("handleHostEvalTool logs the original bang source and its API category", as
   assert.deepEqual(rows[0].apis, ["run"]);
 });
 
-test("handleHostEvalTool records errors and observe stubs without image bytes", async () => {
-  const failed = await handleHostEvalTool({ code: "throw new Error('boom');" });
+test("handleHostApplyTool records errors and observe stubs without image bytes", async () => {
+  const failed = await handleHostApplyTool({ edit: "throw new Error('boom');" });
   assert.equal(failed.isError, true);
-  const png = await handleHostEvalTool({
-    code: `return await host.observe.image(Uint8Array.from(${JSON.stringify([...PNG_1X1])}));`,
+  const png = await handleHostApplyTool({
+    edit: `return await host.observe.image(Uint8Array.from(${JSON.stringify([...PNG_1X1])}));`,
   });
   await flushHostApplyLog();
   const pictured = JSON.parse(png.content[0].text);
@@ -305,15 +305,15 @@ test("handleHostEvalTool records errors and observe stubs without image bytes", 
   assert.ok(rows[1].apis.includes("observe"));
 });
 
-test("handleHostEvalTool returns and logs a queued peer message even when the target apply fails", async () => {
-  const targetResult = await handleHostEvalTool({ code: "return host.id;" });
+test("handleHostApplyTool returns and logs a queued peer message even when the target apply fails", async () => {
+  const targetResult = await handleHostApplyTool({ edit: "return host.id;" });
   const target = JSON.parse(targetResult.content[0].text);
-  const senderResult = await handleHostEvalTool({
-    code: `return host.message(${JSON.stringify(target.id)}, "correction delivered with error");`,
+  const senderResult = await handleHostApplyTool({
+    edit: `return host.message(${JSON.stringify(target.id)}, "correction delivered with error");`,
   });
   assert.equal(senderResult.isError, undefined);
 
-  const failed = await handleHostEvalTool({ id: target.id, code: "throw new Error('target boom');" });
+  const failed = await handleHostApplyTool({ id: target.id, edit: "throw new Error('target boom');" });
   assert.equal(failed.isError, true);
   const payload = JSON.parse(failed.content[0].text);
   assert.equal(payload.id, target.id);
@@ -328,8 +328,8 @@ test("handleHostEvalTool returns and logs a queued peer message even when the ta
   assert.equal(rows[2].mail[0].from, payload.mail[0].from);
 });
 
-test("handleHostEvalTool still reports an invalid caller id instead of failing while checking messages", async () => {
-  const failed = await handleHostEvalTool({ id: "../nope", code: "return true;" });
+test("handleHostApplyTool still reports an invalid caller id instead of failing while checking messages", async () => {
+  const failed = await handleHostApplyTool({ id: "../nope", edit: "return true;" });
   assert.equal(failed.isError, true);
   const payload = JSON.parse(failed.content[0].text);
   assert.match(payload.error, /host id must be/);

@@ -148,7 +148,7 @@ under its own scope:
     }
   },
   "upstream": { "...": "same as host" },
-  "export": { "allowTools": ["README_FIRST", "host_eval"] }
+  "export": { "allowTools": ["README_FIRST", "host_apply"] }
 }
 ```
 
