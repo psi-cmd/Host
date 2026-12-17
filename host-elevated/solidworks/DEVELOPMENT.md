@@ -1,0 +1,11 @@
+# Implementation boundary
+
+Host uses the headless fork https://github.com/psi-cmd/SolidWorks-Python (branch host-runtime). All upstream-derived source modifications, licenses, build/package tools, native registration utility and regression tests live there. No patch or runtime binaries are carried by this capability. Runtime source and release files are available on the fork; no automatic download/install/build from Host. See create.mjs RUNTIME for source and release discovery references; these are not version constraints.
+
+The per-request Node child uses winax and synchronous COM calls, so the Host event loop does not block. The child checks the pinned application PID before executing. winax activate has a possible creation fallback during shutdown; a mismatched PID is rejected. One running SOLIDWORKS instance is supported. The loaded runtime is reused if its execution and serializer setup succeed, regardless of its assembly version. If no runtime is loaded, discover the registered COM CodeBase and verify the actual runtime before calling LoadAddIn. If a runtime manifest exists, verify the local interop identities against it. A source build without a manifest is allowed. Runtime version is diagnostic only; Host relies on the actual COM and Python behavior.
+
+Open configures only the Host connection/profile and installs the Host serializer within the already running interpreter. It never writes files to the installation, runs git/dotnet/npm, or changes the COM registration. Agent-driven configuration is outside the capability; optional source/release utilities live in the fork. Error code/details use the current Host failure transport and are provisional, capability-local rather than a Host-wide exception standard.
+
+The shared HostLink Python serializer remains in host/python-value-serializer.mjs and image-bootstrap.py projects results from the compatible SwPy runner. Active view capture and PNG conversion are implemented by the serializer. No add-in IDE or launcher is required.
+
+For tests: node --test host-elevated/solidworks/create.test.mjs. Native regression tests are in the fork. Do not load two Python runtimes into one process. A DLL version upgrade requires saving work and restarting SOLIDWORKS; the observed CodeBase length boundary is 129 UTF-16 code units for SW 2026 SP4.1.
