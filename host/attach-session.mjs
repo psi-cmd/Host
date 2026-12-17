@@ -47,6 +47,7 @@ function observationMetadata(observations) {
     observe: item.observe,
     mimeType: item.mimeType,
     bytes: item.bytes?.length ?? 0,
+    ...(item.crop ? { width: item.width, height: item.height, sourceWidth: item.sourceWidth, sourceHeight: item.sourceHeight, crop: item.crop } : {}),
   }));
 }
 

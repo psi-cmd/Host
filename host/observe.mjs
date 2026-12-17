@@ -94,6 +94,37 @@ export function decodeObservedImage(input) {
   return { bytes, mimeType, stub: imageStub(mimeType, bytes.length) };
 }
 
+export async function cropObservedImage(decoded, crop, unit = "normalized") {
+  if (!Array.isArray(crop) || crop.length !== 4 || !Array.from(crop).every(Number.isFinite)) {
+    throw new TypeError("image crop must be [x1, y1, x2, y2] with finite coordinates.");
+  }
+  if (unit !== "normalized" && unit !== "px") {
+    throw new TypeError('image crop unit must be "normalized" or "px".');
+  }
+  const [x1, y1, x2, y2] = crop;
+  if (x1 < 0 || y1 < 0 || x2 <= x1 || y2 <= y1 ||
+      (unit === "normalized" && (x2 > 1 || y2 > 1)) ||
+      (unit === "px" && !crop.every(Number.isInteger))) {
+    throw new RangeError("image crop must be a non-empty rectangle within the image; pixel coordinates must be integers.");
+  }
+  const { default: sharp } = await import("sharp");
+  const image = sharp(decoded.bytes);
+  const metadata = await image.metadata();
+  const { width: sourceWidth, height: sourceHeight } = metadata.autoOrient;
+  const [left, top, right, bottom] = unit === "px" ? crop : [
+    Math.floor(x1 * sourceWidth), Math.floor(y1 * sourceHeight),
+    Math.ceil(x2 * sourceWidth), Math.ceil(y2 * sourceHeight),
+  ];
+  if (right > sourceWidth || bottom > sourceHeight) {
+    throw new RangeError("image crop exceeds the source image bounds.");
+  }
+  const width = right - left;
+  const height = bottom - top;
+  const bytes = await image.autoOrient().extract({ left, top, width, height }).png().toBuffer();
+  const geometry = { width, height, sourceWidth, sourceHeight, crop: [left, top, right, bottom] };
+  return { bytes, mimeType: "image/png", geometry, stub: { ...imageStub("image/png", bytes.length), ...geometry } };
+}
+
 /**
  * Turn runtime audio input into a Buffer, or null when `input` is a filesystem path.
  */

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  cropObservedImage,
   decodeObservedAudio,
   decodeObservedImage,
   freezeJsonValue,
@@ -49,6 +50,54 @@ test("decodeObservedImage accepts bytes, data URL, and CDP { data }", () => {
 test("decodeObservedImage rejects empty and non-image bytes", () => {
   assert.throws(() => decodeObservedImage(Buffer.alloc(0)), /non-empty/);
   assert.throws(() => decodeObservedImage(Buffer.from("hello")), /PNG, JPEG, and WebP/);
+});
+
+test("cropObservedImage uses outward normalized rounding and preserves source pixels", async () => {
+  const { default: sharp } = await import("sharp");
+  const raw = Buffer.from(Array.from({ length: 7 * 5 * 3 }, (_, i) => i));
+  const png = await sharp(raw, { raw: { width: 7, height: 5, channels: 3 } }).png().toBuffer();
+  const decoded = decodeObservedImage(png);
+  const result = await cropObservedImage(decoded, [0.2, 0.3, 0.8, 0.9]);
+  assert.deepEqual(result.stub, {
+    observe: "image", mimeType: "image/png", bytes: result.bytes.length,
+    width: 5, height: 4, sourceWidth: 7, sourceHeight: 5, crop: [1, 1, 6, 5],
+  });
+  const expected = Buffer.concat(Array.from({ length: 4 }, (_, i) =>
+    raw.subarray(((i + 1) * 7 + 1) * 3, ((i + 1) * 7 + 6) * 3)));
+  assert.deepEqual(await sharp(result.bytes).raw().toBuffer(), expected);
+  assert.deepEqual((await cropObservedImage(decoded, [1, 1, 6, 5], "px")).bytes, result.bytes);
+  assert.deepEqual(await sharp(decoded.bytes).raw().toBuffer(), raw);
+});
+
+test("cropObservedImage handles JPEG orientation and WebP", async () => {
+  const { default: sharp } = await import("sharp");
+  const raw = Buffer.from(Array.from({ length: 8 * 5 * 3 }, (_, i) => i * 7 % 256));
+  const source = () => sharp(raw, { raw: { width: 8, height: 5, channels: 3 } });
+  const jpeg = await source().jpeg().withMetadata({ orientation: 6 }).toBuffer();
+  const webp = await source().webp({ lossless: true }).toBuffer();
+  for (const [input, width, height] of [[jpeg, 5, 8], [webp, 8, 5]]) {
+    const decoded = decodeObservedImage(input);
+    const result = await cropObservedImage(decoded, [1, 2, 4, 5], "px");
+    assert.equal(result.stub.sourceWidth, width);
+    assert.equal(result.stub.sourceHeight, height);
+    assert.equal(sniffImageMime(result.bytes), "image/png");
+    const oriented = await sharp(input).autoOrient().png().toBuffer();
+    const expected = await sharp(oriented).extract({ left: 1, top: 2, width: 3, height: 3 }).raw().toBuffer();
+    assert.deepEqual(await sharp(result.bytes).raw().toBuffer(), expected);
+  }
+});
+
+test("cropObservedImage rejects invalid rectangles and units", async () => {
+  const { default: sharp } = await import("sharp");
+  const png = await sharp({ create: { width: 7, height: 5, channels: 3, background: "red" } }).png().toBuffer();
+  const decoded = decodeObservedImage(png);
+  for (const [crop, unit] of [
+    [[0, 0, 0, 1]], [[0.8, 0, 0.2, 1]], [[-0.1, 0, 1, 1]], [[0, 0, 1.1, 1]],
+    [[0, 0, 8, 5], "px"], [[0, 0, 3.5, 4], "px"], [[0, 0, 1, 1], "%"],
+    [[0, 0, NaN, 1]], [[0, 0, , 1]], [[0, 0, 1]], [null],
+  ]) {
+    await assert.rejects(() => cropObservedImage(decoded, crop, unit), /crop/);
+  }
 });
 
 test("sniffAudioMime reads WAV MP3 FLAC and Ogg magic", () => {

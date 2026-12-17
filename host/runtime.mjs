@@ -35,6 +35,7 @@ import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { prepareObservedAudio } from "./observe-audio.mjs";
 import { readFlowRealm } from "./realm.mjs";
 import {
+  cropObservedImage,
   decodeObservedAudio,
   decodeObservedImage,
   freezeJsonValue,
@@ -1015,13 +1016,14 @@ export function createHostApi(
         let decoded = decode(source);
         if (decoded.path) decoded = decode(await fsFor().readBytes(decoded.path, opts));
         if (kind === "audio") items.push(...await prepareObservedAudio(decoded, opts));
+        else if (opts?.crop !== undefined) items.push(await cropObservedImage(decoded, opts.crop, opts.unit));
         else items.push(decoded);
       }
     } catch (error) {
       throw HostEditError.wrap(error, flowId);
     }
-    for (const { mimeType, bytes, stub } of items) {
-      applyGate.observations.push({ observe: kind, mimeType, bytes, channel: stub.channel });
+    for (const { mimeType, bytes, stub, geometry } of items) {
+      applyGate.observations.push({ observe: kind, mimeType, bytes, channel: stub.channel, ...geometry });
     }
     return kind === "audio" && (Array.isArray(input) || opts?.channels) ? items.map(item => item.stub) : items[0].stub;
   };
@@ -1756,6 +1758,7 @@ function wrapEditResult(sessionId, value, logs, observations = [], mail = [], in
       mimeType: item.mimeType,
       bytes: item.bytes.length,
       ...(item.channel ? { channel: item.channel } : {}),
+      ...(item.crop ? { width: item.width, height: item.height, sourceWidth: item.sourceWidth, sourceHeight: item.sourceHeight, crop: item.crop } : {}),
       ...(item.id ? { id: item.id } : {}),
     }));
     const inline = observations.filter((item) => !item.id);

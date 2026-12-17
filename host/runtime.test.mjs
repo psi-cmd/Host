@@ -1947,6 +1947,36 @@ test("host.observe.image rejects non-image bytes", async () => {
   );
 });
 
+test("host.observe.image emits only the crop and reports its source geometry", async () => {
+  const { default: sharp } = await import("sharp");
+  const png = await sharp({ create: { width: 10, height: 8, channels: 3, background: "red" } }).png().toBuffer();
+  const data = png.toString("base64");
+  const file = path.join(mailStoreTestDir, "crop.png");
+  fs.writeFileSync(file, png);
+  try {
+    const result = await runHostEdit(`
+await host.observe.image({ data: ${JSON.stringify(data)} }, { crop: [0.2, 0.25, 0.8, 0.75] });
+return await host.observe.image(${JSON.stringify(file)}, { crop: [2, 2, 8, 6], unit: "px" });
+`);
+    assert.equal(result.observe.length, 2);
+    assert.deepEqual(result.value.crop, [2, 2, 8, 6]);
+    assert.equal(result.value.width, 6);
+    assert.equal(result.value.height, 4);
+    assert.equal(result.value.sourceWidth, 10);
+    assert.equal(result.value.sourceHeight, 8);
+    assert.deepEqual(result.observe, [result.value, result.value]);
+    const mcp = hostEditToMcpResult(result);
+    for (const image of mcp.content.slice(1)) {
+      const info = await sharp(Buffer.from(image.data, "base64")).metadata();
+      assert.equal(info.width, 6);
+      assert.equal(info.height, 4);
+    }
+    assert.deepEqual(fs.readFileSync(file), png);
+  } finally {
+    await closeAllHostSessions("test done");
+  }
+});
+
 test("host.observe.audio registers a stub and sibling audio for MCP", async () => {
   try {
     const result = await runHostEdit(`
