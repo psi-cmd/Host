@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { createCdpHumanizer } from "./humanizer.mjs";
 
 export const DEFAULT_CDP_PORT = Number(process.env.CDP_PORT ?? 9222);
 export const DEFAULT_CDP_HTTP_TIMEOUT_MS = Number(process.env.CDP_HTTP_TIMEOUT_MS ?? 3000);
@@ -273,6 +274,7 @@ class HostCdpSession {
 }
 
 function createCdpHandle(session) {
+  const send = createCdpHumanizer(session.send.bind(session));
   const handle = {
     id: session.id,
     get targetId() {
@@ -303,7 +305,7 @@ function createCdpHandle(session) {
       session.off(method, handler);
     },
     async send(method, params = {}, opts = {}) {
-      return session.send(method, params, opts);
+      return send(method, params, opts);
     },
     async eval(expression, params = {}, opts = {}) {
       return session.send(

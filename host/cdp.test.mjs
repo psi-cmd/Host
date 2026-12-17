@@ -3,6 +3,53 @@ import test from "node:test";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
 import { startFakeCdpServer } from "../test/gateway/fixtures/fake-cdp-server.mjs";
 
+test("CDP humanizer is on by default and can be switched per flow or dispatch", async () => {
+  const messages = [];
+  const fake = await startFakeCdpServer({
+    onMessage(ws, msg) {
+      messages.push(msg);
+      ws.send({ id: msg.id, result: {} });
+    },
+  });
+  try {
+    const first = await runHostEdit(
+      "host.ns.page = await host.cdp.attach({httpUrl:" + JSON.stringify(fake.httpUrl) + ", index:0});" +
+      'await host.ns.page.send("Input.dispatchMouseEvent",{type:"mouseMoved",x:240,y:180}); return host.humanize;'
+    );
+    assert.equal(first.value, true);
+    assert.ok(messages.length > 1);
+    assert.deepEqual(messages.at(-1).params, { type: "mouseMoved", x: 240, y: 180 });
+    messages.length = 0;
+    await runHostEdit(
+      'host.humanize=false; await host.ns.page.send("Input.dispatchMouseEvent",{type:"mouseMoved",x:20,y:30});',
+      { id: first.id }
+    );
+    assert.equal(messages.length, 1);
+    messages.length = 0;
+    const next = await runHostEdit(
+      'await host.ns.page.send("Input.dispatchMouseEvent",{type:"mouseMoved",x:80,y:100}); return host.humanize;',
+      { id: first.id }
+    );
+    assert.equal(next.value, false);
+    assert.equal(messages.length, 1);
+    assert.equal((await runHostEdit("return host.humanize")).value, true);
+    messages.length = 0;
+    await runHostEdit(
+      'host.humanize=true; await host.ns.page.send("Input.dispatchMouseEvent",{type:"mouseMoved",x:90,y:90},{humanize:false});' +
+      'await host.ns.page.send("Input.dispatchMouseEvent",{type:"mouseWheel",x:90,y:90,deltaX:45,deltaY:120});',
+      { id: first.id }
+    );
+    assert.equal(messages.filter(m => m.params.type === "mouseMoved").length, 1);
+    const wheel = messages.filter(m => m.params.type === "mouseWheel");
+    assert.ok(wheel.length > 1);
+    assert.ok(Math.abs(wheel.reduce((n, m) => n + m.params.deltaX, 0) - 45) < 1e-6);
+    assert.ok(Math.abs(wheel.reduce((n, m) => n + m.params.deltaY, 0) - 120) < 1e-6);
+  } finally {
+    await closeAllHostSessions("test done");
+    await fake.close();
+  }
+});
+
 test("host.cdp lists, attaches, evals, and keeps hung sessions across applies", async () => {
   const fake = await startFakeCdpServer();
   try {

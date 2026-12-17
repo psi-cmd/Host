@@ -6,6 +6,10 @@
 - Browser pages: use host.cdp.list/attach/newPage for native Chrome DevTools handles, or host.browser.launch({ engine: "camoufox"|"chrome", headless? }) for native Playwright objects. To destroy a CDP target, send Page.close or Target.closeTarget. Chrome uses the installed Google Chrome through Playwright's channel: "chrome"; Camoufox uses its separately fetched browser payload.
 - Prefer application APIs for application data and model operations rather than simulating UI.
 
+## Humanized browser input
+
+Browser and CDP input use Myuri by default. Set `host.humanize = false` to restore direct input for the current flow (including retained browser/CDP handles); set it back to true to re-enable without restarting the browser. The setting persists across applies in the same flow and does not affect other flows. Playwright mouse moves, clicks (including locator clicks), wheel and ordinary keyboard typing are covered; explicit multi-step moves, explicit typing delays, fill/insertText, and explicit key events retain their original behavior. CDP ordinary `Input.dispatchMouseEvent` calls are covered; pass `{ humanize: false }` as the third argument to `send` for an exact single protocol dispatch. Other CDP commands are unchanged. Camoufox's internal humanizer is disabled so movement is not processed twice. GUI/desktop input is unchanged.
+
 ## Discover and identify windows
 
 ~~~js

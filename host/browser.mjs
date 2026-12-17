@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { installPlaywrightHumanizer } from "./humanizer.mjs";
 
 // The Cloudflare challenge guard is optional: a checkout without turnstile.mjs
 // launches browsers without it. Loaded on first launch (it imports back into
@@ -161,7 +162,11 @@ async function defaultLaunchFirefox(launchOpts, pwTimeout) {
   const { user_data_dir: _userDataDir, userDataDir: _userDataDirCamel, ...rest } = launchOpts;
   const profileDir = resolveCamoufoxProfileDir(launchOpts);
   fs.mkdirSync(profileDir, { recursive: true });
-  const fromOptions = await launchOptions({ ...rest, headless: camoufoxLaunchHeadless(rest) });
+  const fromOptions = await launchOptions({
+    ...rest, humanize: false,
+    config: rest.config ? { ...rest.config, humanize: false } : undefined,
+    headless: camoufoxLaunchHeadless(rest),
+  });
   const context = await firefox.launchPersistentContext(profileDir, {
     ...fromOptions,
     timeout: pwTimeout,
@@ -343,6 +348,7 @@ export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
       context = await browser.newContext({ viewport: null });
     }
     applyPlaywrightTimeouts(context, pwTimeout);
+    if (!launchBrowserImpl) installPlaywrightHumanizer(browser);
     (await loadTurnstileGuard())?.installTurnstileGuard(context, { headless });
   } catch (error) {
     await browser.close?.().catch(() => {});

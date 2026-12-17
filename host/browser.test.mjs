@@ -481,3 +481,39 @@ return { title: await page.title(), url: page.url(), image, userDataDir: host.ns
   assert.ok(result.value.image.bytes > 0);
   assert.equal(hostBrowserSessionCount(), 1);
 });
+
+test("camoufox Myuri input preserves locator clicks and switches on retained pages", async (t) => {
+  if (!isCamoufoxInstalled()) {
+    t.skip("Camoufox binary not installed");
+    return;
+  }
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "camoufox-humanizer-"));
+  t.after(async () => {
+    await closeAllHostSessions("test profile cleanup");
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  });
+  const first = await runHostEdit(
+    'host.ns.web=await host.browser.launch({engine:"camoufox",headless:true,user_data_dir:' +
+    JSON.stringify(profileDir) +
+    '}); const p=host.ns.web.pages()[0] ?? await host.ns.web.newPage();' +
+    'await p.setContent(\'<button style="position:absolute;left:250px;top:150px;width:100px;height:50px">Click</button><input>\');' +
+    'await p.evaluate(()=>{window.events=[]; for(const type of ["mousemove","mousedown","mouseup","click"]) document.addEventListener(type,e=>window.events.push({type,x:e.clientX,y:e.clientY}));});' +
+    'host.humanize=false; await p.mouse.move(20,20); await p.waitForTimeout(100); await p.evaluate(()=>window.events=[]);' +
+    'host.humanize=true; await p.locator("button").click(); await p.waitForTimeout(100);' +
+    'const events=await p.evaluate(()=>window.events); await p.locator("input").focus(); await p.keyboard.type("Ab! 中文");' +
+    'return {events,text:await p.locator("input").inputValue()};',
+    { timeoutMs: 30_000 }
+  );
+  assert.ok(first.value.events.filter(e => e.type === "mousemove").length > 1);
+  assert.equal(first.value.events.filter(e => e.type === "click").length, 1);
+  const click = first.value.events.find(e => e.type === "click");
+  assert.ok(click.x >= 250 && click.x <= 350 && click.y >= 150 && click.y <= 200);
+  assert.equal(first.value.text, "Ab! 中文");
+  const second = await runHostEdit(
+    'host.humanize=false; const p=host.ns.web.pages()[0]; await p.evaluate(()=>window.events=[]);' +
+    'await p.mouse.move(40,40); await p.waitForTimeout(100); return await p.evaluate(()=>window.events);',
+    { id: first.id }
+  );
+  assert.equal(second.value.filter(e => e.type === "mousemove").length, 1);
+  assert.deepEqual(second.value.at(-1), { type: "mousemove", x: 40, y: 40 });
+});

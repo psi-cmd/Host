@@ -594,6 +594,7 @@ function ensureNamespace(flowId) {
       workspace: null,
       profiles: new Map(),
       mcpReadmeDigests: new Map(),
+      humanize: true,
     };
     namespaces.set(key, slot);
   }
@@ -1031,6 +1032,13 @@ export function createHostApi(
     doc: readHostDoc,
     get id() {
       return flowId;
+    },
+    get humanize() {
+      return ensureNamespace(flowId).humanize;
+    },
+    set humanize(value) {
+      if (typeof value !== "boolean") throw new TypeError("host.humanize must be a boolean");
+      ensureNamespace(flowId).humanize = value;
     },
     self: createHostSelfApi(flowId),
     get environments() {
