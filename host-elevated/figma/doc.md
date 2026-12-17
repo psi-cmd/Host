@@ -1,9 +1,16 @@
 # Figma
-Execute the native Figma API using an already-open web editor through an injected Host CDP handle, or through the local Windows development plugin and WebSocket service. Independent of Figma Console MCP and HostLink.
+Execute the native Figma API through a discovered or explicitly selected web editor, or through the local Windows development plugin and WebSocket service. Independent of Figma Console MCP and HostLink.
 
 ## Browser / CDP (no desktop installation)
 
-Open and log in to the desired Figma design in a CDP-accessible browser. Select the target with Host's normal CDP discovery; retain the handle on host.ns. The capability does not launch, find, log in to, or close the browser.
+By default open() attaches to the sole already-open Figma Design tab in Host's CDP-accessible Chrome. It never chooses a recent file or automatically opens a design document without an explicit URL. If no design is open, it opens the Figma homepage only when no Figma tab exists; otherwise it leaves the existing tabs alone. Log in if needed and choose a design, then retry. With multiple design tabs, pass the desired design URL or an explicit CDP handle. Use open({url: "https://www.figma.com/design/<fileKey>/..."}) to open a particular document directly. It does not require a desktop installation or REST token. A running CDP-accessible Chrome is required.
+
+~~~js
+const f = await host.elevated.load("figma");
+await f.open();
+~~~
+
+For explicit dependency injection, retain the caller-owned handle on host.ns:
 
 ~~~js
 const f = await host.elevated.load("figma");
@@ -11,7 +18,7 @@ host.ns.page = await host.cdp.attach({pageId: "<target id from host.cdp.list()>"
 await f.open({cdp:host.ns.page});
 ~~~
 
-This registers the same host-figma-js profile using window.figma in the renderer, not a development plugin. The target file key is pinned at open; navigation to another file requires reopening. State survives applies in the same loaded page; a reload resets state. This is an observed private editor entry point, not an official compatibility guarantee.
+Both browser entry points wait for the loaded editor's window.figma API and register the same host-figma-js profile. If the native API is unavailable, open fails with a diagnostic; loading the URL alone does not guarantee the API is exposed. The module retains its discovered CDP handle in host.ns.figmaCdp; an injected handle remains caller-owned. The target file key is pinned at open; navigation to another file requires reopening. State survives applies in the same loaded page; a reload resets state. This is an observed private editor entry point, not an official compatibility guarantee.
 
 Comments may be read independently of open(), using the caller-supplied CDP handle:
 
@@ -24,7 +31,7 @@ Returns {fileKey,pageId,scope:"loaded-current-page",threads:[...]}. Threads incl
 
 ## Desktop plugin (optional)
 
-Open a desired design document (log in first if necessary), then call open(). The capability releases its own plugin and attempts first-time import through Quick Actions and the native file picker if the Development plugin is not found. If the client is on its home page, open a document before retrying. The released files remain at a stable cache path; install() refreshes them without restarting a running plugin. Restart the plugin to use changed source. No REST token is needed.
+Open a desired design document (log in first if necessary), then call open({backend:"desktop"}). The capability releases its own plugin and attempts first-time import through Quick Actions and the native file picker if the Development plugin is not found. If the client is on its home page, open a document before retrying. The released files remain at a stable cache path; install() refreshes them without restarting a running plugin. Restart the plugin to use changed source. No REST token is needed.
 
 ~~~js
 const figma = await host.elevated.load("figma");
@@ -35,10 +42,10 @@ Normal use:
 
 ~~~js
 const figma = await host.elevated.load("figma");
-await figma.open();
+await figma.open({backend:"desktop"});
 ~~~
 
-open() starts the local bridge, reuses an existing connected document or launches Figma and activates Host Figma via Quick Actions and UI Automation. If first-time import or activation fails, import the manifest returned by install() through Plugins > Development > Import plugin from manifest and run Host Figma; then retry open(). If multiple documents are connected, use status().connections and open({session: connection.session}) to pin the target. Each Host flow registers its own host-figma-js profile; the underlying bridge and plugin state are shared across flows. Closing or restarting a plugin resets its runtime. A disconnected pinned session fails rather than silently selecting another document.
+open({backend:"desktop"}) starts the local bridge, reuses an existing connected document or launches Figma and activates Host Figma via Quick Actions and UI Automation. If first-time import or activation fails, import the manifest returned by install() through Plugins > Development > Import plugin from manifest and run Host Figma; then retry open(). If multiple documents are connected, use status().connections and open({session: connection.session}) to pin the target. Each Host flow registers its own host-figma-js profile; the underlying bridge and plugin state are shared across flows. Closing or restarting a plugin resets its runtime. A disconnected pinned session fails rather than silently selecting another document.
 
 ~~~text
 ! host-figma-js run r

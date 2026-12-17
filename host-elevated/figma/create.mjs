@@ -6,7 +6,8 @@ import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {processServices} from "#host/services.mjs";
 import {createBridge} from "./bridge.mjs";
-import {openCdp, listComments} from "./cdp.mjs";
+import {listComments} from "./cdp.mjs";
+import {discoverCdp, waitForEditor} from "./browser.mjs";
 
 const exec=promisify(execFile);
 const PROFILE="host-figma-js";
@@ -89,12 +90,24 @@ export default ({host,background,cacheDir}, {exe}={})=>{
     install,
     async status(){return {manifest,connections:bridge.list()};},
     comments:{list:listComments},
-    async open({session,timeoutMs,cdp}={}){
-      if(cdp!==undefined){
-        const backend=await openCdp(cdp);
-        currentHost().profiles.register(PROFILE,{language:"javascript",async execute(source,context){return backend.execute(source,context?.timeoutMs||15000);}});
-        return PROFILE;
+    async open({session,timeoutMs,cdp,url,backend=session?"desktop":"browser"}={}){
+      if(!["browser","desktop"].includes(backend))throw Error("Unknown Figma backend: "+backend);
+      if(backend==="browser"){
+        const h=currentHost();
+        const owned=cdp===undefined;
+        const page=owned?await discoverCdp(h.cdp,{url}):cdp;
+        try{
+          const runtime=await waitForEditor(page,{timeoutMs});
+          if(owned){
+            const old=h.ns.figmaCdp;
+            h.ns.figmaCdp=page;
+            if(old&&old!==page)await old.close().catch(()=>{});
+          }
+          h.profiles.register(PROFILE,{language:"javascript",async execute(source,context){return runtime.execute(source,context?.timeoutMs||15000);}});
+          return PROFILE;
+        }catch(e){if(owned)await page.close().catch(()=>{});throw e;}
       }
+      if(cdp!==undefined||url!==undefined)throw Error("CDP and URL options require the browser backend");
       await bridge.start();
       if(!bridge.list().length){
         if(session)throw Error("Figma document not connected: "+session);
