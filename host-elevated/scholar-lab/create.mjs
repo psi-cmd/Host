@@ -1,4 +1,14 @@
-import { detectUnusualTraffic } from './probe.mjs';
+export const UNUSUAL_TRAFFIC_NEEDLES = [
+  '我们的系统检测到您的计算机网络中存在异常流量',
+  'Our systems have detected unusual traffic from your computer network',
+];
+
+// Google's unusual-traffic block page, in Chinese or English.
+export function detectUnusualTraffic(bodyText) {
+  const compact = String(bodyText ?? '').replace(/\s+/g, '');
+  const needle = UNUSUAL_TRAFFIC_NEEDLES.find((candidate) => compact.includes(candidate.replace(/\s+/g, ''))) || '';
+  return { detected: Boolean(needle), needle };
+}
 
 export const SCHOLAR_LABS_BASE = 'https://scholar.google.com/scholar_labs/search?hl=zh-CN';
 export const SIGN_IN_URL = 'https://accounts.google.com/ServiceLogin?continue=' + encodeURIComponent(SCHOLAR_LABS_BASE);
