@@ -1,0 +1,20 @@
+{
+  "name": "Host Figma",
+  "id": "host-figma-local-bridge",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": [
+    "figma",
+    "figjam",
+    "slides"
+  ],
+  "documentAccess": "dynamic-page",
+  "networkAccess": {
+    "allowedDomains": [
+      "http://localhost:9243",
+      "ws://localhost:9243"
+    ],
+    "reasoning": "Connect to the local Host Figma capability."
+  }
+}

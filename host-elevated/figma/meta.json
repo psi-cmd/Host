@@ -1,0 +1,6 @@
+{
+  "name": "figma",
+  "summary": "Run native Figma JavaScript via an injected CDP handle or optional desktop plugin; read current-page comments.",
+  "usageLine": "Load figma, then open({cdp:host.ns.page}) for browser or open() for desktop; comments.list(cdp,opts) reads loaded page threads.",
+  "requires": []
+}
