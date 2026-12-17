@@ -196,6 +196,7 @@ export function listElevatedCapabilities() {
         name: meta.name || name,
         summary: String(meta.summary || ""),
         usageLine: String(meta.usageLine || "").trim(),
+        ...(meta.selfProvider === true ? { selfProvider: true } : {}),
       });
     } catch {
       // skip corrupt entries

@@ -1,7 +1,7 @@
 # Design: structured Host errors
 
-Status: implemented. Capability errors use area codes: `CHATGPT_*`,
-`PLUGIN_<CONDITION>`, `GUI_<CONDITION>` (previous lowercase conditions
+Status: implemented. Capability errors use area codes: `MAIL_*`,
+`CLAUDE_<CONDITION>`, `GUI_<CONDITION>` (previous lowercase conditions
 such as `ambiguous_target` are upper-cased under their area).
 
 Decisions: the `CODE: ` message prefix is removed (the code travels only in
@@ -20,8 +20,8 @@ Decisions: the `CODE: ` message prefix is removed (the code travels only in
   (`ERR_HOST_COMMAND_TIMEOUT`, `ERR_HOST_CONSOLE_CLOSED`). Tests, the MCP
   payload and the apply-history audit therefore match messages with regular
   expressions.
-- Capabilities define unrelated error classes (`ChatGPTCapabilityError`,
-  `HostGuiTargetError`, `PatchApplyError`, `PluginAdapterError`).
+- Kernel modules and capabilities define unrelated error classes
+  (`HostGuiTargetError`, `PatchApplyError`, and one class per capability).
 
 ## Design
 

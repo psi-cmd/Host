@@ -179,6 +179,26 @@ function writeCapability(root, name, factory, summary) {
   fs.writeFileSync(path.join(root, name, "meta.json"), JSON.stringify({ name, summary, usageLine: USAGE_LINE, requires: [] }));
 }
 
+test("elevated.list marks Self providers", async (t) => {
+  const extraDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-elevated-provider-"));
+  const previous = process.env.HOST_ELEVATED_PATH;
+  process.env.HOST_ELEVATED_PATH = extraDir;
+  t.after(() => {
+    fs.rmSync(extraDir, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.HOST_ELEVATED_PATH;
+    else process.env.HOST_ELEVATED_PATH = previous;
+  });
+  writeCapability(extraDir, "relay", SEARCH_FACTORY, "a provider");
+  writeCapability(extraDir, "plain", SEARCH_FACTORY, "not a provider");
+  const metaFile = path.join(extraDir, "relay", "meta.json");
+  fs.writeFileSync(metaFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(metaFile, "utf8")), selfProvider: true }));
+  const result = await runHostEdit(`return host.elevated.list().filter((c) => ["relay", "plain"].includes(c.name));`);
+  assert.deepEqual(result.value.map(({ name, selfProvider }) => ({ name, selfProvider })), [
+    { name: "plain", selfProvider: undefined },
+    { name: "relay", selfProvider: true },
+  ]);
+});
+
 test("HOST_ELEVATED_PATH adds read-only directories after the primary one", async (t) => {
   const extraDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-elevated-extra-"));
   const previous = process.env.HOST_ELEVATED_PATH;
