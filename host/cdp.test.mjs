@@ -173,3 +173,13 @@ return { id: host.id };
     await fake.close();
   }
 });
+
+test("host.cdp reports HOST_CDP_UNAVAILABLE when no browser listens on the port", async () => {
+  const net = await import("node:net");
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  const { listHostCdpTargets } = await import("./cdp.mjs");
+  await assert.rejects(() => listHostCdpTargets({ port }), (error) => error.code === "HOST_CDP_UNAVAILABLE" && /bootstrap\/cdp\.md/.test(error.message));
+});

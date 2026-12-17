@@ -123,7 +123,12 @@ function parseArgs(argv) {
 
 async function openBrowserCdp(baseUrl) {
   const base = String(baseUrl || DEFAULT_CDP).replace(/\/$/, "");
-  const versionResponse = await fetch(base + "/json/version", { signal: AbortSignal.timeout(5000) });
+  let versionResponse;
+  try {
+    versionResponse = await fetch(base + "/json/version", { signal: AbortSignal.timeout(5000) });
+  } catch (error) {
+    throw new Error(`No Chrome is listening for DevTools at ${base}. Start Chrome with --remote-debugging-port and its own --user-data-dir, sign in there, then rerun (see host/bootstrap/cdp.md).`, { cause: error });
+  }
   if (!versionResponse.ok) throw new Error("Chrome CDP /json/version returned HTTP " + versionResponse.status);
   const version = await versionResponse.json();
   const wsUrl = version.webSocketDebuggerUrl;

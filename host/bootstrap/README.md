@@ -8,3 +8,4 @@ Current documents:
 
 - `gui.md` — prerequisites for `host.gui` and `host.desktop`.
 - `browser.md` — prerequisites for `host.browser` / Camoufox.
+- `cdp.md` — a debug-mode Chrome or Edge for `host.cdp` and the cookie export scripts.

@@ -23,4 +23,4 @@ The adapter owns local runtime, model, device and path conversion. It must not u
 
 Discovery methods normalize VideoCandidate {bvid,title,owner,duration,pubdate,stats,source}. Normal operation never navigates or reads a Bilibili page and never attaches Chrome CDP. Auth is the operator's BILIBILI_SESSDATA (or SESSDATA / BILI_COOKIE) from secrets.env, read in-process as process.env. Expired cookies require a new login and an updated secrets.env. The cookie is not returned. Read-only access only; no likes, coins, favorites, follows, comments, or other account writes. closeTab is a compatibility no-op.
 
-Credentials are captured from the fresh secrets.env snapshot supplied to each host.elevated.load(); refresh Chrome login state with npm run secrets:chrome, then reload the capability.
+Credentials are captured from the fresh secrets.env snapshot supplied to each host.elevated.load(); refresh it from a signed-in debug Chrome with npm run secrets:chrome (setup: host/bootstrap/cdp.md), or set the keys by hand, then reload the capability.
