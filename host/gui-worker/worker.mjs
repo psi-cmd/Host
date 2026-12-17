@@ -4,19 +4,24 @@ import {
   captureWindowLive,
   clickAt,
   cursorPosition,
+  dragTo,
   dispatch,
   encodePNG,
   foregroundWindow,
   initialize,
   isWindow,
   listWindows,
+  normalizeKey,
   postClickToHwnd,
   postKey,
   postText,
   postWheel,
   processImagePath,
   screenshot,
+  scrollWheel,
+  sendKeys,
   serialize,
+  type as typePhysical,
   uninitialize,
   windowProcessId,
   windowTree,
@@ -401,6 +406,37 @@ async function handle(op, args) {
         clickAt(point.x, point.y);
         const after = observed();
         return { target, point, transport: "physical", attempted: true, verified: null, observedBefore: before, observedAfter: after };
+      });
+
+    case "window.physicalKey":
+    case "window.physicalType":
+      return withWindow(args.query, (target, hWnd) => {
+        const before = observed();
+        if (parseHwnd(before.foreground) !== hWnd) {
+          throw targetError("target_not_foreground", "Physical keyboard input requires the target to be foreground; activate it explicitly first.", { target, foreground: before.foreground });
+        }
+        if (op === "window.physicalKey") sendKeys(normalizeKey(String(args.combo ?? "")));
+        else typePhysical(String(args.text ?? ""));
+        return { target, transport: "physical", attempted: true, verified: null, observedBefore: before, observedAfter: observed() };
+      });
+
+    case "window.physicalDrag":
+      return withWindow(args.query, (target, hWnd) => {
+        const from = pointFor(hWnd, args.from);
+        const to = pointFor(hWnd, args.to);
+        const before = observed();
+        dragTo(from.x, from.y, to.x, to.y);
+        return { target, from, to, transport: "physical", attempted: true, verified: null, observedBefore: before, observedAfter: observed() };
+      });
+
+    case "window.physicalWheel":
+      return withWindow(args.query, (target, hWnd) => {
+        const point = pointFor(hWnd, args.point);
+        const notches = Number(args.notches);
+        if (!Number.isInteger(notches)) throw targetError("invalid_wheel", "Physical wheel requires integer notches.");
+        const before = observed();
+        scrollWheel(point.x, point.y, notches, Boolean(args.horizontal));
+        return { target, point, transport: "physical", attempted: true, verified: null, observedBefore: before, observedAfter: observed() };
       });
 
     case "window.rawPostMessage":

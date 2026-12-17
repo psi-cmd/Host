@@ -1,11 +1,65 @@
 # Host browser and desktop automation
 
-`host.cdp.list/attach/newPage` provides native Chrome DevTools handles. To destroy a target, send `Page.close` or `Target.closeTarget`.
+## Choose the surface
 
-`host.browser.launch({ engine: "camoufox"|"chrome", headless? })` returns native Playwright objects. `chrome` uses the installed Google Chrome through Playwright's `channel: "chrome"`; `camoufox` uses the separately fetched Camoufox browser payload.
+- Native Windows UI: use host.gui for explicit window discovery, UI Automation, posted messages, physical input and capture; use host.desktop for goal-oriented actions with fallback mechanisms.
+- Browser pages: use host.cdp.list/attach/newPage for native Chrome DevTools handles, or host.browser.launch({ engine: "camoufox"|"chrome", headless? }) for native Playwright objects. To destroy a CDP target, send Page.close or Target.closeTarget. Chrome uses the installed Google Chrome through Playwright's channel: "chrome"; Camoufox uses its separately fetched browser payload.
+- Prefer application APIs for application data and model operations rather than simulating UI.
 
-`host.desktop` is the browser-like Windows computer-use surface. `process(...).window(...)` returns a lazy window object; `click/type/key/scroll/screenshot/dispatch` may use Umbriel semantic, posted-message, visual, and physical fallbacks.
+## Discover and identify windows
 
-`host.gui` is the mechanism-level Windows GUI surface. Window objects are lazy identity descriptions re-resolved on every operation, not cached HWNDs. Final 0 matches fail absent; multiple matches fail `ambiguous_target`. Use `uia.inspect`/`ui(selector)`, `post.*`, `physical.*`, `capture({via:"printWindow"|"wgc"})`, or `raw.postMessage` when that exact mechanism matters.
+~~~js
+const windows = await host.gui.windows();
+return windows.filter(w => w.title);
+~~~
 
-Optional local prerequisites are documented under `host/bootstrap/`. For the GUI worker, run `bun install` under `host/gui-worker/`; `HOST_BUN_BIN` selects a non-PATH Bun executable.
+~~~js
+return await host.gui.process(/notepad\.exe/i).windows();
+~~~
+
+Window selectors support hWnd, processId, process, title, text, className, controlId and visible. String title/class selectors match exactly; regular expressions are supported. Process strings match the executable basename (including .exe) or full path, case-insensitively; numeric process selectors match PID. Process selector objects support pid, exe, name and path. Window objects are lazy identity descriptions re-resolved on each operation. Use matches() for enumeration, current() for one resolved target, and fromHwnd(hWnd) for an exact known handle. Zero matches fail GUI_TARGET_ABSENT, multiple matches fail GUI_AMBIGUOUS_TARGET for single-target operations. Refine selectors rather than guessing.
+
+## Inspect and operate semantic controls
+
+~~~js
+const w = host.gui.window({ title: "Open File", className: "#32770" });
+return await w.uia.inspect({ maxDepth: 4, maxNodes: 100 });
+~~~
+
+~~~js
+const w = host.gui.window({ title: "Open File", className: "#32770" });
+return await w.ui({ role: "Edit", automationId: "1148" }).matches();
+~~~
+
+UI selectors can use role, name, automationId, className. Use matches() to enumerate, info() for one element, inspect(options) for its subtree. Element actions are invoke(), setValue(text), toggle(), select() and focus(). For example, after confirming the exact selector, await w.ui({name:"Open", automationId:"1"}).invoke(). Re-inspect or capture to confirm the outcome. Native HWND descendants can be inspected with w.nativeTree({maxDepth: 4}) and selected with w.window(selector).
+
+## Capture and interact
+
+~~~js
+const w = host.gui.window({ title: "Open File", className: "#32770" });
+return await host.observe.image(await w.capture({ via: "wgc" }));
+~~~
+
+Capture requires via: "printWindow" or "wgc"; check available before observing if capture fails. The high-level alternative is await host.desktop.window(selector).screenshot().
+
+Coordinates default to client space; use space: "screen" for absolute screen coordinates. Explicit mechanisms:
+
+- w.post.click(point, {button}), w.post.wheel(point, notches), w.post.key(key), w.post.text(text): posted messages, no implicit physical fallback.
+- w.physical.click(point), w.physical.drag(from, to), w.physical.wheel(point, notches, {horizontal: false}): actual cursor/input. Positive wheel notches scroll up/right; negative down/left.
+- w.physical.key("Control+A"), w.physical.type("text"): real keyboard input into the focused control. Explicitly activate the target first with await w.activate() and check acquired; keyboard actions reject a non-foreground target.
+- w.raw.postMessage(message, wParam, lParam): explicit native message delivery.
+
+Physical mouse input acts at the actual screen position; ensure the target is visible and unobstructed. Delivery/attempt is not verification of semantic success; observe after acting.
+
+## High-level desktop actions
+
+~~~js
+const w = host.desktop.window({ title: "Open File", className: "#32770" });
+return await host.observe.image(await w.screenshot());
+~~~
+
+desktop.process(...).window(...), desktop.windows(selector), and window.matches()/current() work like GUI discovery. The window supports click(point), rightClick(point), doubleClick(point), scroll(point, direction, amount), key(combo), type(text), screenshot() and dispatch(action, options). The default cursorless preference may use semantic, posted-message, visual and physical fallbacks; use host.gui when the exact mechanism matters. desktop windows also expose ui(selector) and uia.inspect(options), or toGui() for the full explicit surface.
+
+## Diagnostics
+
+host.gui.status() checks the worker. Optional local prerequisites are documented under host/bootstrap/. For the GUI worker, run bun install under host/gui-worker/; HOST_BUN_BIN selects a non-PATH Bun executable.

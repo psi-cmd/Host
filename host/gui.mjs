@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { types } from "node:util";
 import { fileURLToPath } from "node:url";
 import { HostError } from "./errors.mjs";
 
@@ -53,8 +54,8 @@ export function resolveHostGuiBun() {
   return "bun";
 }
 
-function encodeRpc(value) {
-  if (value instanceof RegExp) {
+export function encodeRpc(value) {
+  if (types.isRegExp(value)) {
     return { __hostRegExp: { source: value.source, flags: value.flags } };
   }
   if (typeof value === "bigint") return { __hostBigInt: value.toString() };
@@ -215,7 +216,7 @@ function cloneSelector(selector) {
 
 function processSelector(target) {
   if (typeof target === "number" || typeof target === "bigint") return { pid: Number(target) };
-  if (typeof target === "string" || target instanceof RegExp) return target;
+  if (typeof target === "string" || types.isRegExp(target)) return target;
   if (target && typeof target === "object" && !Array.isArray(target)) return { ...target };
   throw new Error("host.gui.process requires a pid, executable name/pattern, or process selector object.");
 }
@@ -363,6 +364,10 @@ export class HostGuiWindow {
   get physical() {
     return Object.freeze({
       click: async (point, opts = {}) => await requestHostGui("window.physicalClick", { query: this.query, point }, opts),
+      key: async (combo, opts = {}) => await requestHostGui("window.physicalKey", { query: this.query, combo }, opts),
+      type: async (text, opts = {}) => await requestHostGui("window.physicalType", { query: this.query, text }, opts),
+      drag: async (from, to, opts = {}) => await requestHostGui("window.physicalDrag", { query: this.query, from, to }, opts),
+      wheel: async (point, notches, opts = {}) => await requestHostGui("window.physicalWheel", { query: this.query, point, notches, horizontal: opts.horizontal ?? false }, opts),
     });
   }
 

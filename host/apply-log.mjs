@@ -17,6 +17,8 @@ const API_PATTERNS = [
   ["patch", /\bhost\.patch\b/],
   ["browser", /\bhost\.browser\b/],
   ["cdp", /\bhost\.cdp\b/],
+  ["gui", /\bhost\.gui\b/],
+  ["desktop", /\bhost\.desktop\b/],
   ["frida", /\bhost\.frida\b/],
   ["elevated", /\bhost\.elevated\b/],
   ["observe", /\bhost\.observe\b/],

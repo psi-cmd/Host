@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import vm from "node:vm";
 import { createHostDesktopApi } from "./desktop.mjs";
 import {
   createHostGuiApi,
+  encodeRpc,
   HostGuiTargetError,
   setHostGuiRequestForTest,
 } from "./gui.mjs";
@@ -12,6 +14,28 @@ function withFakeRequest(t, fn) {
   setHostGuiRequestForTest(fn);
   t.after(() => setHostGuiRequestForTest());
 }
+
+test("GUI selectors preserve regular expressions from the apply VM across RPC", async (t) => {
+  const foreign = vm.runInNewContext("({ title: /^Open File$/i, process: /notepad/i })");
+  assert.deepEqual(encodeRpc(foreign), {
+    title: { __hostRegExp: { source: "^Open File$", flags: "i" } },
+    process: { __hostRegExp: { source: "notepad", flags: "i" } },
+  });
+  const calls = [];
+  withFakeRequest(t, async (op, args) => {
+    calls.push(encodeRpc(args));
+    return [];
+  });
+  t.after(async () => closeAllHostSessions("GUI selector test done"));
+  await runHostEdit("await host.gui.process(/notepad/i).windows({title: /^Open File$/}); await host.desktop.process(/notepad/i).windows({title: /^Open File$/});");
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.deepEqual(call.query.levels[0].selector, {
+      title: { __hostRegExp: { source: "^Open File$", flags: "" } },
+      process: { __hostRegExp: { source: "notepad", flags: "i" } },
+    });
+  }
+});
 
 test("host.gui window objects keep relational selectors lazy and re-query on every operation", async (t) => {
   const calls = [];
@@ -69,6 +93,10 @@ test("host.gui exposes explicit UIA, posted, physical, capture, and raw mechanis
   await win.ui({ name: "Open" }).invoke();
   await win.post.click({ x: 10, y: 20, space: "client" });
   await win.physical.click({ x: 30, y: 40, space: "screen" });
+  await win.physical.key("Control+A");
+  await win.physical.type("hello");
+  await win.physical.drag({ x: 1, y: 2 }, { x: 3, y: 4 });
+  await win.physical.wheel({ x: 1, y: 2 }, -3, { horizontal: true });
   const capture = await win.capture({ via: "printWindow" });
   await win.raw.postMessage("WM_COMMAND", 40291, 0);
 
@@ -78,6 +106,10 @@ test("host.gui exposes explicit UIA, posted, physical, capture, and raw mechanis
     "uia.action",
     "window.postClick",
     "window.physicalClick",
+    "window.physicalKey",
+    "window.physicalType",
+    "window.physicalDrag",
+    "window.physicalWheel",
     "window.capture",
     "window.rawPostMessage",
   ]);
@@ -105,6 +137,10 @@ test("host.desktop is the goal-oriented Umbriel dispatch surface", async (t) => 
   assert.equal(calls[0].args.options.cursorless, true);
   assert.equal(calls[1].args.action.action, "type");
   assert.equal(shot.via, "desktop");
+  await win.uia.inspect({ maxNodes: 10 });
+  await win.ui({ name: "Open" }).invoke();
+  assert.equal(calls[3].op, "uia.inspectWindow");
+  assert.equal(calls[4].op, "uia.action");
 });
 
 test("host runtime exposes gui and desktop objects without requiring explicit resolve", async (t) => {

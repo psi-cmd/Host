@@ -83,6 +83,10 @@ test("listHostApis tags String.prototype.seek usage", () => {
   assert.deepEqual(listHostApis('return result.stdout.seek(["error", /failed/i]);'), ["seek"]);
 });
 
+test("listHostApis indexes native GUI surfaces", () => {
+  assert.deepEqual(listHostApis("await host.gui.windows(); await host.desktop.windows();"), ["gui", "desktop"]);
+});
+
 test("listHostApis tags peer message sends", () => {
   assert.deepEqual(listHostApis('return host.message("h1234abcd", "peer note");'), ["message"]);
 });

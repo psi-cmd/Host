@@ -30,6 +30,18 @@ When several related operations can run through Host, compose them in one `host_
 - **Check operation results:** a fulfilled promise means the operation returned a value, not that it succeeded. For `host.run`, check both `status` and `error`. The apply itself can succeed while individual operations fail.
 - **Return only what the caller needs next:** summarize results in the script and use `.seek(...)` to include relevant excerpts from large outputs. Return full output only when it is needed.
 
+## Choose the UI surface
+
+For native Windows UI inspection and interaction, prefer the built-in surfaces before writing PowerShell UI Automation, Win32 P/Invoke, PyAutoGUI, or screenshot scripts. Use an application API or execution profile instead when the task concerns application data rather than UI interaction; use CDP or Playwright for web pages. Read host.doc("automation") for selectors, input mechanisms and working examples.
+
+Start with window discovery:
+
+~~~js
+return await host.gui.windows();
+~~~
+
+Use host.desktop for goal-oriented interaction, or host.gui for explicit UIA, posted messages, physical input and capture. Use custom lower-level code only when the built-in surface lacks the required capability or cannot satisfy the task.
+
 ## Run a command
 
 Built-in profiles:

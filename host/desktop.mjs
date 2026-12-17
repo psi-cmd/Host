@@ -1,4 +1,5 @@
 import { HostGuiWindow, requestHostGui } from "./gui.mjs";
+import { types } from "node:util";
 
 function cloneSelector(selector) {
   if (selector == null) return {};
@@ -10,7 +11,7 @@ function cloneSelector(selector) {
 
 function processSelector(target) {
   if (typeof target === "number" || typeof target === "bigint") return { pid: Number(target) };
-  if (typeof target === "string" || target instanceof RegExp) return target;
+  if (typeof target === "string" || types.isRegExp(target)) return target;
   if (target && typeof target === "object" && !Array.isArray(target)) return { ...target };
   throw new Error("host.desktop.process requires a pid, executable name/pattern, or process selector object.");
 }
@@ -92,6 +93,14 @@ export class HostDesktopWindow {
 
   toGui() {
     return new HostGuiWindow(this.query);
+  }
+
+  ui(selector) {
+    return this.toGui().ui(selector);
+  }
+
+  get uia() {
+    return this.toGui().uia;
   }
 
   toJSON() {
