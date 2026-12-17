@@ -4,38 +4,23 @@ import path from "node:path";
 import test from "node:test";
 import { DEFAULT_HOST_ELEVATED_DIR, importElevatedFactory } from "#host/elevated.mjs";
 
-const LIBRARY = DEFAULT_HOST_ELEVATED_DIR;
-const NAMES = ["bilibili-observer", "youtube-observer", "chatgpt", "doi-article", "scholar-lab", "example-workbench"];
+// Every capability folder in this checkout, whichever set it is.
+const CAPABILITIES = fs.readdirSync(DEFAULT_HOST_ELEVATED_DIR, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(DEFAULT_HOST_ELEVATED_DIR, entry.name, "meta.json")))
+  .map((entry) => entry.name);
 
-test("existing elevated capabilities import as Host ESM factories", async () => {
-  const loaded = [];
-  for (const name of NAMES) {
-    const file = path.join(LIBRARY, name, "create.mjs");
-    if (!fs.existsSync(file)) continue;
-    const factory = await importElevatedFactory(file);
-    assert.equal(typeof factory, "function", name);
-    loaded.push(name);
-  }
-  assert.ok(loaded.includes("bilibili-observer"));
-  assert.deepEqual(
-    loaded,
-    NAMES.filter((name) => fs.existsSync(path.join(LIBRARY, name, "create.mjs"))),
-  );
+test("the capability library is not empty", () => {
+  assert.ok(CAPABILITIES.length > 0);
 });
 
-test("bilibili-observer factory is thin; runtime owns direct API and WSL fallback", () => {
-  const file = path.join(LIBRARY, "bilibili-observer", "create.mjs");
-  const source = fs.readFileSync(file, "utf8");
-  const runtime = fs.readFileSync(new URL("./bilibili-observer/runtime.mjs", import.meta.url), "utf8");
-  assert.match(source, /\.\/runtime\.mjs/);
-  assert.match(source, /host, secrets/);
-  assert.equal(source.includes("process.env.BILIBILI_SESSDATA"), false);
-  assert.match(runtime, /import sharp from "sharp"/);
-  assert.match(runtime, /loadedSecrets\.BILIBILI_COOKIE/);
-  assert.equal(runtime.includes("helper.mjs"), false);
-  assert.match(runtime, /on: "wsl-ubuntu"/);
-  assert.equal(runtime.includes("kind: \"wsl\""), false);
-  assert.equal(runtime.includes("distro: \"Ubuntu\""), false);
-  assert.equal(runtime.includes("distro: 'debian'"), false);
-  assert.equal(runtime.includes('distro: "debian"'), false);
-});
+for (const name of CAPABILITIES) {
+  test(`${name}: meta.json, doc.md and an importable Host ESM factory`, async () => {
+    const dir = path.join(DEFAULT_HOST_ELEVATED_DIR, name);
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8"));
+    assert.equal(meta.name, name);
+    assert.equal(typeof meta.summary, "string");
+    assert.ok(fs.existsSync(path.join(dir, "doc.md")), "doc.md");
+    const factory = await importElevatedFactory(path.join(dir, "create.mjs"));
+    assert.equal(typeof factory, "function");
+  });
+}

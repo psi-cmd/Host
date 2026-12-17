@@ -40,7 +40,7 @@ test("formatBearerChallenge puts scope before resource_metadata", () => {
   assert.match(header, /scope="subagent", /);
   assert.match(
     header,
-    /resource_metadata="https:\/\/home\.example\.me\/\.well-known\/oauth-protected-resource\/mcp\?scope=subagent"/,
+    /resource_metadata="https:\/\/home\.example\.com\/\.well-known\/oauth-protected-resource\/mcp\?scope=subagent"/,
   );
 
   const discoveryHint = formatBearerChallenge({

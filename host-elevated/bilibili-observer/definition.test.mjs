@@ -19,6 +19,11 @@ test("bilibili observer tracked factory is thin and source-relative", () => {
   assert.match(source, /\{ host, secrets, cacheDir, background \}/);
   assert.match(source, /createBilibiliCapability\(\{ host, secrets, cacheDir, background \}/);
   assert.doesNotMatch(source, /whisper_worker|workerUrl/);
+  assert.equal(source.includes("process.env.BILIBILI_SESSDATA"), false);
+  const runtime = read("runtime.mjs");
+  assert.match(runtime, /import sharp from "sharp"/);
+  assert.match(runtime, /loadedSecrets\.BILIBILI_COOKIE/);
+  assert.equal(runtime.includes("helper.mjs"), false);
   assert.match(doc, /secrets\.env/);
   assert.match(doc, /purpose\?.*startSeconds\?,endSeconds\?/);
   assert.match(doc, /audio\(video/);
