@@ -217,3 +217,11 @@ test("an explicit control endpoint attaches through that device and never inject
     setHostFridaForTest();
   }
 });
+
+test("Host modules do not import the frida package at startup", async () => {
+  const fs = await import("node:fs");
+  for (const file of ["./frida.mjs", "./runtime.mjs", "./mcp.mjs"]) {
+    const source = fs.readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /^import[^;]*from\s+["']frida["']/m, file);
+  }
+});

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import frida from "frida";
+import { HostError } from "./errors.mjs";
 
 export const DEFAULT_FRIDA_EVAL_TIMEOUT_MS = 5_000;
 export const MAX_FRIDA_EVAL_TIMEOUT_MS = 30_000;
@@ -8,7 +8,19 @@ export const MAX_FRIDA_INLINE_DATA_BYTES = 64 * 1024;
 
 const sessions = new Map();
 const fridaHandles = new WeakSet();
-let fridaImpl = frida;
+// The frida package carries a native binding that npm install may fail to
+// fetch. It is imported on first use so a missing binding only disables
+// host.frida instead of stopping Host from starting.
+let fridaImpl = null;
+let fridaModule = null;
+async function loadFrida() {
+  if (fridaImpl) return fridaImpl;
+  fridaModule ??= import("frida").then((m) => m.default ?? m, (error) => {
+    fridaModule = null;
+    throw new HostError("HOST_FRIDA_UNAVAILABLE", `host.frida needs the frida npm package with its native binding; run npm install in the Host repository (${error?.message || error}).`, { cause: error });
+  });
+  return fridaModule;
+}
 
 function allocateFridaId() {
   return `f${crypto.randomBytes(4).toString("hex")}`;
@@ -148,9 +160,10 @@ function controlEndpoint(options) {
 }
 
 async function fridaDevice(endpoint) {
-  if (!endpoint) return fridaImpl.getLocalDevice();
+  const frida = await loadFrida();
+  if (!endpoint) return frida.getLocalDevice();
   try {
-    return await fridaImpl.getDeviceManager().addRemoteDevice(endpoint.address, endpoint.token == null ? {} : { token: endpoint.token });
+    return await frida.getDeviceManager().addRemoteDevice(endpoint.address, endpoint.token == null ? {} : { token: endpoint.token });
   } catch (error) {
     throw new Error(`Frida control endpoint ${endpoint.address} is not reachable: ${error?.message || error}`);
   }
@@ -405,7 +418,7 @@ export function hostFridaSessionCount() {
 }
 
 export function setHostFridaForTest(value) {
-  fridaImpl = value || frida;
+  fridaImpl = value || null;
 }
 
 export async function listHostFridaProcesses(options) {
