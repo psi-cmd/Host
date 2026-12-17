@@ -2,5 +2,51 @@
   "name": "youtube-observer",
   "summary": "Primary-language YouTube captions, sparse frames, and short audio clips via Innertube/SABR, without Chrome CDP.",
   "usageLine": "load then frames(url,[t]), audio(url,{purpose:'speech'|'music',startSeconds,endSeconds}), or transcript(url); current apply observes returned media; SABR is Node googlevideo, not Chrome.",
-  "requires": []
+  "requires": [
+    {
+      "kind": "npm",
+      "name": "youtubei.js",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "npm",
+      "name": "googlevideo",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "npm",
+      "name": "bgutils-js",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "npm",
+      "name": "jsdom",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "npm",
+      "name": "mediabunny",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "npm",
+      "name": "@mediabunny/server",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "npm",
+      "name": "sharp",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "secret",
+      "name": [
+        "YOUTUBE_COOKIE",
+        "YOUTUBE_COOKIES"
+      ],
+      "optional": true,
+      "hint": "Without a signed-in YouTube cookie, age-restricted or login-gated videos are unavailable. Run npm run secrets:youtube or set YOUTUBE_COOKIE in secrets.env.",
+      "doc": "host/bootstrap/cdp.md"
+    }
+  ]
 }

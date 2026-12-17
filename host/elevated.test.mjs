@@ -179,6 +179,48 @@ function writeCapability(root, name, factory, summary) {
   fs.writeFileSync(path.join(root, name, "meta.json"), JSON.stringify({ name, summary, usageLine: USAGE_LINE, requires: [] }));
 }
 
+test("load checks meta.json requires and list reports readiness", async (t) => {
+  const extraDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-elevated-requires-"));
+  const previous = process.env.HOST_ELEVATED_PATH;
+  process.env.HOST_ELEVATED_PATH = extraDir;
+  process.env.HOST_TEST_REQUIRES_SECRET = "set";
+  t.after(() => {
+    fs.rmSync(extraDir, { recursive: true, force: true });
+    delete process.env.HOST_TEST_REQUIRES_SECRET;
+    if (previous === undefined) delete process.env.HOST_ELEVATED_PATH;
+    else process.env.HOST_ELEVATED_PATH = previous;
+  });
+  const withRequires = (name, requires) => {
+    writeCapability(extraDir, name, SEARCH_FACTORY, name);
+    const file = path.join(extraDir, name, "meta.json");
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), requires }));
+  };
+  withRequires("needs-tool", [
+    "free-text note, never checked",
+    { kind: "exe", name: "host-test-missing-tool-7f3a", hint: "Install the tool.", doc: "host/bootstrap/tool.md" },
+    { kind: "secret", name: ["HOST_TEST_ABSENT_KEY", "HOST_TEST_REQUIRES_SECRET"] },
+    { kind: "platform", name: [process.platform] },
+    { kind: "npm", name: "host-test-missing-package-7f3a", optional: true },
+  ]);
+  withRequires("has-all", [{ kind: "file", name: "package.json" }, { kind: "npm", name: "sharp" }]);
+
+  const listed = await runHostEdit(`return host.elevated.list().filter((c) => ["needs-tool", "has-all"].includes(c.name)).map(({ name, ready, missing }) => ({ name, ready, missing: missing?.map((m) => m.name) }));`);
+  assert.deepEqual(listed.value, [
+    { name: "has-all" },
+    { name: "needs-tool", ready: false, missing: ["host-test-missing-tool-7f3a"] },
+  ]);
+  const doc = await runHostEdit(`const d = host.elevated.doc("needs-tool"); return { missing: d.missing.map((m) => m.kind), optional: d.optionalMissing.map((m) => m.kind) };`);
+  assert.deepEqual(doc.value, { missing: ["exe"], optional: ["npm"] });
+  await assert.rejects(
+    () => runHostEdit(`return await host.elevated.load("needs-tool");`),
+    (error) => error.code === "HOST_CAPABILITY_UNAVAILABLE"
+      && /Install the tool\./.test(error.message)
+      && /host\/bootstrap\/tool\.md/.test(error.message),
+  );
+  const ok = await runHostEdit(`return (await (await host.elevated.load("has-all")).search("q")).label;`);
+  assert.equal(ok.value, "alpha");
+});
+
 test("elevated.list marks Self providers", async (t) => {
   const extraDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-elevated-provider-"));
   const previous = process.env.HOST_ELEVATED_PATH;

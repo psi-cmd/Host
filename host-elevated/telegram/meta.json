@@ -2,5 +2,21 @@
   "name": "telegram",
   "summary": "Telegram MTProto history/search plus user-account text, reply, edit, delete, and file messaging via teleproto.",
   "usageLine": "load then history/search/getMessages or sendMessage(chat,text,opts), replyMessage(chat,id,text), editMessage(chat,id,text), deleteMessage(chat,id), sendFile(chat,path,opts); user-session login is CLI-only.",
-  "requires": []
+  "requires": [
+    {
+      "kind": "npm",
+      "name": "teleproto",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "secret",
+      "name": "TELEGRAM_API_ID",
+      "hint": "Create an API app at https://my.telegram.org, put TELEGRAM_API_ID and TELEGRAM_API_HASH in secrets.env, then run npm run telegram:login."
+    },
+    {
+      "kind": "secret",
+      "name": "TELEGRAM_API_HASH",
+      "hint": "Create an API app at https://my.telegram.org, put TELEGRAM_API_ID and TELEGRAM_API_HASH in secrets.env, then run npm run telegram:login."
+    }
+  ]
 }

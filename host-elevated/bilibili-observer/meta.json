@@ -2,5 +2,33 @@
   "name": "bilibili-observer",
   "summary": "Direct Bilibili content graph plus subtitle tracks/local Whisper transcription: discover videos, inspect comments, subtitles, sparse frames, and short audio clips without navigating Bilibili pages.",
   "usageLine": "load then searchVideos(query, opts), transcript(video), frames(video,[t]), or audio(video,{purpose:'speech'|'music',startSeconds,endSeconds}); observe returned media in the current apply.",
-  "requires": []
+  "requires": [
+    {
+      "kind": "npm",
+      "name": "mediabunny",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "npm",
+      "name": "@mediabunny/server",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "npm",
+      "name": "sharp",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "secret",
+      "name": [
+        "BILIBILI_SESSDATA",
+        "SESSDATA",
+        "BILIBILI_COOKIE",
+        "BILI_COOKIE"
+      ],
+      "optional": true,
+      "hint": "Without a Bilibili login cookie, subtitles that need login are unavailable. Run npm run secrets:chrome or set BILIBILI_SESSDATA in secrets.env.",
+      "doc": "host/bootstrap/cdp.md"
+    }
+  ]
 }

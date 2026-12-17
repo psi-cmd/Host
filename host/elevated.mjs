@@ -8,6 +8,7 @@ import { HOST_PROJECT_ROOT, hostCachePath } from "./cache-paths.mjs";
 import { attachHostCdp, listHostCdpTargets, openHostCdpPage } from "./cdp.mjs";
 import { createApplyBackground } from "./apply-effects.mjs";
 import { applyDeadlineGate } from "./apply-gate.mjs";
+import { capabilityUnavailableError, checkRequirements, normalizeRequirement } from "./elevated-requires.mjs";
 
 export { HOST_PROJECT_ROOT };
 export const DEFAULT_HOST_ELEVATED_DIR = path.join(HOST_PROJECT_ROOT, "host-elevated");
@@ -113,11 +114,15 @@ function readMeta(name) {
 
 function normalizeRequires(requires) {
   if (requires == null) return [];
-  if (!Array.isArray(requires)) throw new Error("elevated requires must be an array of strings.");
-  return requires.map((item) => {
-    const text = String(item ?? "").trim();
-    if (!text) throw new Error("elevated requires entries must be non-empty strings.");
-    return text;
+  if (!Array.isArray(requires)) throw new Error("elevated requires must be an array of strings or { kind, name } objects.");
+  return requires.map(normalizeRequirement);
+}
+
+function requirementStatus(name, meta, secrets) {
+  return checkRequirements(meta.requires, {
+    root: HOST_PROJECT_ROOT,
+    capabilityDir: itemDir(name),
+    secrets: secrets ?? readLocalSecrets().secrets,
   });
 }
 
@@ -182,22 +187,31 @@ export async function importElevatedFactory(file, { instance = "" } = {}) {
   return factory;
 }
 
-export function listElevatedCapabilities() {
+// check: mark capabilities whose requires are not met with ready: false and
+// missing[]; this runs external lookups, so the README catalog does not ask.
+export function listElevatedCapabilities({ check = false } = {}) {
   const names = new Set();
   for (const root of elevatedLibraryDirs()) {
     if (!fs.existsSync(root)) continue;
     for (const entry of fs.readdirSync(root, { withFileTypes: true })) if (entry.isDirectory()) names.add(entry.name);
   }
   const out = [];
+  let secrets = null;
   for (const name of [...names].sort()) {
     try {
       const meta = readMeta(name);
-      out.push({
+      const row = {
         name: meta.name || name,
         summary: String(meta.summary || ""),
         usageLine: String(meta.usageLine || "").trim(),
         ...(meta.selfProvider === true ? { selfProvider: true } : {}),
-      });
+      };
+      if (check) {
+        secrets ??= readLocalSecrets().secrets;
+        const status = requirementStatus(name, meta, secrets);
+        if (!status.ready) Object.assign(row, { ready: false, missing: status.missing });
+      }
+      out.push(row);
     } catch {
       // skip corrupt entries
     }
@@ -237,7 +251,12 @@ export function readElevatedDoc(name) {
     usageLine: String(meta.usageLine || "").trim(),
     doc,
   };
-  if (Array.isArray(meta.requires) && meta.requires.length > 0) payload.requires = meta.requires;
+  if (Array.isArray(meta.requires) && meta.requires.length > 0) {
+    payload.requires = meta.requires;
+    const status = requirementStatus(key, meta);
+    if (status.missing.length) payload.missing = status.missing;
+    if (status.optionalMissing.length) payload.optionalMissing = status.optionalMissing;
+  }
   return payload;
 }
 
@@ -286,8 +305,11 @@ export async function loadElevatedCapability(name, host, opts) {
   if (!fs.existsSync(file)) {
     throw new Error(`elevated capability ${JSON.stringify(key)} is not registered.`);
   }
-  const factory = await importElevatedFactory(file, { instance: Date.now() + "-" + Math.random() });
   const { secrets } = readLocalSecrets();
+  const meta = fs.existsSync(metaPath(key)) ? readMeta(key) : {};
+  const status = requirementStatus(key, meta, secrets);
+  if (!status.ready) throw capabilityUnavailableError(key, status.missing);
+  const factory = await importElevatedFactory(file, { instance: Date.now() + "-" + Math.random() });
   const cacheDir = elevatedCapabilityCacheDir(key);
   fs.mkdirSync(cacheDir, { recursive: true });
   const background = Object.freeze({

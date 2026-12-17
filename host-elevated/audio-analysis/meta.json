@@ -2,5 +2,16 @@
   "name": "audio-analysis",
   "summary": "Edit and analyze audio with AudioJS, audition multiple WAV variants, and edit MIDI scores in seconds.",
   "usageLine": "const { audio, wav, midi } = await host.elevated.load('audio-analysis'); const a = await audio(bytes); await host.observe.audio(await wav([a, a.clone().highpass(250)]))",
-  "requires": []
+  "requires": [
+    {
+      "kind": "npm",
+      "name": "audio",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "npm",
+      "name": "midi-file",
+      "hint": "Run npm install in the Host repository."
+    }
+  ]
 }

@@ -2,5 +2,11 @@
   "name": "solidworks",
   "summary": "Execute persistent Python inside local SOLIDWORKS through a headless SwPy-derived COM add-in.",
   "usageLine": "Load solidworks, then open() for host-solidworks-py. If dependencies are missing, inspect the exception and capability documentation; configure the environment using Host.",
-  "requires": []
+  "requires": [
+    {
+      "kind": "platform",
+      "name": "win32",
+      "hint": "SOLIDWORKS automation runs on Windows."
+    }
+  ]
 }

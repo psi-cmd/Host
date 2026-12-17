@@ -4,6 +4,7 @@ import { isBuiltin } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { DEFAULT_HOST_ELEVATED_DIR, importElevatedFactory } from "#host/elevated.mjs";
+import { normalizeRequirement } from "#host/elevated-requires.mjs";
 
 const REPO_ROOT = path.resolve(DEFAULT_HOST_ELEVATED_DIR, "..");
 const ROOT_PACKAGE = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
@@ -48,6 +49,7 @@ for (const name of CAPABILITIES) {
     assert.equal(meta.name, name);
     assert.equal(typeof meta.summary, "string");
     assert.ok(fs.existsSync(path.join(dir, "doc.md")), "doc.md");
+    for (const entry of meta.requires ?? []) normalizeRequirement(entry);
     const factory = await importElevatedFactory(path.join(dir, "create.mjs"));
     assert.equal(typeof factory, "function");
   });

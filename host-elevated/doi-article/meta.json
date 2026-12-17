@@ -2,5 +2,16 @@
   "name": "doi-article",
   "summary": "Resolve a DOI through the authenticated shared browser and return a normalized structured article, using publisher HTML when available and a PDF-text fallback when needed.",
   "usageLine": "load then fetch(doi) for one normalized article. batch / ACM poll: doc().",
-  "requires": []
+  "requires": [
+    {
+      "kind": "npm",
+      "name": "camoufox-js",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "npm",
+      "name": "playwright-core",
+      "hint": "Run npm install in the Host repository."
+    }
+  ]
 }

@@ -1228,7 +1228,7 @@ export function createHostApi(
         if (!applyGate.active) {
           throw new HostEditError("host.elevated.list is only valid during this apply", flowId);
         }
-        return listElevatedCapabilities();
+        return listElevatedCapabilities({ check: true });
       },
       doc(name) {
         if (!applyGate.active) {
