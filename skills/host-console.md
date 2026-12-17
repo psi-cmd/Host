@@ -51,7 +51,7 @@ Built-in profiles:
 - `wsl-<distro>` — Bash in that WSL guest (e.g. `wsl-ubuntu`) when Linux command or filesystem semantics are wanted.
 - `windows-pwsh-admin` — elevated PowerShell 7, console-only with raw bang commands. Read `host.doc("profiles")` before first use; if an apply ends with `waiting for UAC`, approve the existing prompt and repeat the same `host.open(...)` on the same flow instead of requesting a second elevation.
 
-`host.profiles.list()` also shows HostLink-connected machines and runtimes, flow-local adapters, and authenticated remote Hosts (`kind: "remote-host"`); read `host.doc("profiles")` before using those. There is no default profile or `shell` alias, and built-ins lock their shell, quoting, cwd conversion, and launcher: select a profile with `on` rather than passing `kind`, `distro`, `shell`, or `via`.
+`host.profiles.list()` also shows HostLink-connected machines and runtimes, flow-local adapters, and authenticated remote Hosts (`kind: "remote-host"`); read `host.doc("profiles")` before using those. A built-in this machine cannot provide (no Git Bash or PowerShell 7) is listed with `available: false`, a `reason` and an install `hint`, and using it fails with `PROFILE_UNAVAILABLE`. There is no default profile or `shell` alias, and built-ins lock their shell, quoting, cwd conversion, and launcher: select a profile with `on` rather than passing `kind`, `distro`, `shell`, or `via`.
 
 ~~~js
 const r = await host.run({ on: "windows-pwsh" }, "Get-Location");

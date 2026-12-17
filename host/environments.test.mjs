@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { listProfileInfos } from "./profiles/registry.mjs";
 import {
   listHostEnvironments,
+  listUnavailableHostEnvironments,
   requireProfileLine,
   resolveHostEnvironment,
   wslEnvironmentOn,
@@ -97,3 +102,35 @@ test("requireProfileLine accepts the swapped (line, { on }) order and explains b
 test("an unknown profile names the live HostLink/flow-local profiles", () => {
   assert.throws(() => normalizeSpawnProfile({ on: "my-mac" }), /Connected HostLink and flow-local profiles right now: .*host\.profiles\.list\(\)/);
 });
+
+test("missing PowerShell 7 and Git Bash are listed as unavailable with a reason", { skip: process.platform !== "win32" }, (t) => {
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "host-no-tools-"));
+  const keys = ["PATH", "Path", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "HOST_PWSH_EXE", "HOST_GIT_BASH_EXE"];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+    fs.rmSync(empty, { recursive: true, force: true });
+  });
+  for (const key of keys) delete process.env[key];
+  process.env.PATH = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
+  for (const key of ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]) process.env[key] = empty;
+
+  const names = listHostEnvironments().map((item) => item.on);
+  assert.equal(names.includes("windows-pwsh"), false);
+  assert.equal(names.includes("windows-bash"), false);
+  const unavailable = listUnavailableHostEnvironments();
+  assert.deepEqual(unavailable.map((item) => item.on), ["windows-bash", "windows-pwsh", "windows-pwsh-admin"]);
+  assert.match(unavailable[1].hint, /winget install Microsoft\.PowerShell|HOST_PWSH_EXE/);
+  const rows = listProfileInfos().filter((row) => row.available === false).map(({ on, capabilities }) => ({ on, capabilities }));
+  assert.deepEqual(rows, [
+    { on: "windows-bash", capabilities: [] },
+    { on: "windows-pwsh", capabilities: [] },
+    { on: "windows-pwsh-admin", capabilities: [] },
+  ]);
+  assert.throws(() => resolveHostEnvironment({ on: "windows-pwsh" }), (error) => error.code === "PROFILE_UNAVAILABLE" && /PowerShell 7/.test(error.message));
+  assert.throws(() => resolveHostEnvironment({ on: "windows-bash" }), (error) => error.code === "PROFILE_UNAVAILABLE" && error.details.on === "windows-bash");
+});
+

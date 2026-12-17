@@ -1,5 +1,5 @@
 import { HostError } from "../errors.mjs";
-import { listHostEnvironments } from "../environments.mjs";
+import { listHostEnvironments, listUnavailableHostEnvironments } from "../environments.mjs";
 import { adapterProfileDriver } from "./adapter.mjs";
 import { hostLinkProfileDriver, hostLinkProfileNames, listConnectedProfiles } from "./hostlink.mjs";
 import { localProfileDriver, localProfileInfo } from "./local.mjs";
@@ -60,13 +60,17 @@ export function resolveProfile(opts = {}, flowProfiles = null) {
   }
 }
 
-/** host.profiles.list() rows: built-ins, HostLink machines, then this flow's profiles. */
+/**
+ * host.profiles.list() rows: built-ins, HostLink machines, then this flow's
+ * profiles; built-ins this machine lacks come last with available: false.
+ */
 export function listProfileInfos(flowProfiles = null) {
   return [
     ...listHostEnvironments().map(localProfileInfo),
     ...listConnectedProfiles(),
     ...listRemoteHostProfiles(),
     ...[...(flowProfiles?.values?.() ?? [])].map((profile) => adapterProfileDriver(profile).info),
+    ...listUnavailableHostEnvironments().map((item) => ({ ...item, dynamic: false, capabilities: [] })),
   ];
 }
 

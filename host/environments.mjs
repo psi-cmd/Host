@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { HOST_DEFAULT_WSL_USER } from "./defaults.mjs";
+import { HostError } from "./errors.mjs";
 
 const ON_RE = /^[a-z][a-z0-9-]*$/;
 const WSL_ON_RE = /^wsl-(.+)$/;
@@ -53,16 +54,34 @@ function findWslDistro(slug) {
   return listWslDistros().find((name) => wslEnvironmentOn(name) === want) || "";
 }
 
-export function resolveWindowsShellExe() {
+const PWSH_MISSING = "PowerShell 7 (pwsh.exe) was not found";
+const PWSH_HINT = "Install PowerShell 7 (for example: winget install Microsoft.PowerShell) or set HOST_PWSH_EXE.";
+const GIT_BASH_MISSING = "Git Bash was not found";
+const GIT_BASH_HINT = "Install Git for Windows or set HOST_GIT_BASH_EXE.";
+
+function profileUnavailable(on, reason, hint) {
+  return new HostError("PROFILE_UNAVAILABLE", `profile ${JSON.stringify(on)} is not available on this machine: ${reason}. ${hint}`, {
+    details: { on, reason, hint },
+  });
+}
+
+/** PowerShell 7's path, or "" when it is not installed. */
+export function findWindowsShellExe() {
   if (process.env.HOST_PWSH_EXE) return process.env.HOST_PWSH_EXE;
   try {
-    const out = execFileSync("where.exe", ["pwsh"], { encoding: "utf8", windowsHide: true });
+    const out = execFileSync("where.exe", ["pwsh"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     const first = out.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
     if (first) return first;
   } catch {
     // fall through
   }
-  return "pwsh.exe";
+  return existingFile(path.join(process.env.ProgramFiles || "C:\\Program Files", "PowerShell", "7", "pwsh.exe"));
+}
+
+export function resolveWindowsShellExe(on = "windows-pwsh") {
+  const exe = findWindowsShellExe();
+  if (!exe) throw profileUnavailable(on, PWSH_MISSING, PWSH_HINT);
+  return exe;
 }
 
 function existingFile(candidate) {
@@ -113,7 +132,7 @@ export function resolveGitBashExe() {
     const resolved = existingFile(candidate);
     if (resolved) return resolved;
   }
-  throw new Error("Git Bash was not found. Install Git for Windows or set HOST_GIT_BASH_EXE.");
+  throw profileUnavailable("windows-bash", GIT_BASH_MISSING, GIT_BASH_HINT);
 }
 
 function lockedProfile(on, fields) {
@@ -137,11 +156,33 @@ export function listHostEnvironments() {
     } catch {
       // Do not advertise an unavailable profile.
     }
-    out.push({ on: "windows-pwsh", via: "native", shell: "pwsh" });
-    out.push({ on: "windows-pwsh-admin", via: "native", shell: "pwsh" });
+    if (findWindowsShellExe()) {
+      out.push({ on: "windows-pwsh", via: "native", shell: "pwsh" });
+      out.push({ on: "windows-pwsh-admin", via: "native", shell: "pwsh" });
+    }
   }
   for (const distro of listWslDistros()) {
     out.push({ on: wslEnvironmentOn(distro), via: "wsl", distro });
+  }
+  return out;
+}
+
+/**
+ * Built-in profiles this machine cannot provide, with the reason and what to
+ * install: { on, available: false, reason, hint }. WSL is left out; a machine
+ * without distributions simply lists no wsl-* profiles.
+ */
+export function listUnavailableHostEnvironments() {
+  if (process.platform !== "win32") return [];
+  const out = [];
+  try {
+    resolveGitBashExe();
+  } catch (error) {
+    const reason = error?.details?.reason || GIT_BASH_MISSING;
+    out.push({ on: "windows-bash", available: false, reason, hint: error?.details?.hint || GIT_BASH_HINT });
+  }
+  if (!findWindowsShellExe()) {
+    for (const on of ["windows-pwsh", "windows-pwsh-admin"]) out.push({ on, available: false, reason: PWSH_MISSING, hint: PWSH_HINT });
   }
   return out;
 }
@@ -193,7 +234,7 @@ export function resolveHostEnvironment(input = {}) {
       distro: "Windows",
       user: user || process.env.USERNAME || process.env.USER || "Windows",
       shell: "pwsh",
-      exe: resolveWindowsShellExe(),
+      exe: resolveWindowsShellExe(on),
       runtime: on,
       cwdStyle: "windows",
     });
@@ -207,7 +248,8 @@ export function resolveHostEnvironment(input = {}) {
   }
   const distro = findWslDistro(wsl[1]);
   if (!distro) {
-    throw new Error(`unknown environment ${JSON.stringify(on)}. Available: ${availableOnText()}`);
+    const none = listWslDistros().length === 0 ? " WSL reports no installed distributions on this machine." : "";
+    throw new Error(`unknown environment ${JSON.stringify(on)}.${none} Available: ${availableOnText()}`);
   }
   return lockedProfile(wslEnvironmentOn(distro), {
     via: "wsl",
