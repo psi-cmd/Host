@@ -2,7 +2,16 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { registerErrorMessageCode } from "./errors.mjs";
 import { installPlaywrightHumanizer } from "./humanizer.mjs";
+
+// Close reason given to the old context and browser when Host restarts a
+// session in place. Playwright reports it as the message of every later or
+// interrupted call on the old pages, and errorCodeOf maps it to a code.
+export const BROWSER_RESTARTED_CODE = "HOST_BROWSER_RESTARTED";
+export const BROWSER_RESTARTED_MESSAGE =
+  "Host restarted this browser (for example to switch headless mode); pages opened before the restart are closed. Open a new page from the same handle and retry.";
+registerErrorMessageCode(BROWSER_RESTARTED_MESSAGE, BROWSER_RESTARTED_CODE);
 
 // The Cloudflare challenge guard is optional: a checkout without turnstile.mjs
 // launches browsers without it. Loaded on first launch (it imports back into
@@ -219,8 +228,18 @@ function createBrowserHandle(session, mode) {
     get headless() {
       return session.headless;
     },
-    newPage() {
+    get generation() {
+      return session.generation;
+    },
+    async newPage() {
+      await session.ready();
       return session.context.newPage();
+    },
+    setHeadless(value) {
+      return session.restart({ headless: value }).then(() => handle);
+    },
+    restart() {
+      return session.restart().then(() => handle);
     },
     pages() {
       return session.context.pages();
@@ -271,7 +290,32 @@ function browserSessionHasOpenPages(session) {
   }
 }
 
-function createBrowserSession({ engine, userDataDir, browser, context, headless }) {
+async function startBrowser(engine, launchOpts, pwTimeout) {
+  const launch = launchBrowserImpl || (engine === "chrome" ? defaultLaunchChrome : defaultLaunchFirefox);
+  const headless = camoufoxHeadless(launchOpts);
+  const launchHeadless = engine === "chrome" ? headless : camoufoxLaunchHeadless(launchOpts);
+  const browser = await launch({ ...launchOpts, headless: launchHeadless }, pwTimeout);
+  let context;
+  try {
+    const existing = typeof browser.contexts === "function" ? browser.contexts() : [];
+    context = persistentContextByBrowser.get(browser) ?? existing[0];
+    if (!context) {
+      context = await browser.newContext({ viewport: null });
+    }
+    applyPlaywrightTimeouts(context, pwTimeout);
+    if (!launchBrowserImpl) installPlaywrightHumanizer(browser);
+    (await loadTurnstileGuard())?.installTurnstileGuard(context, { headless });
+  } catch (error) {
+    await browser.close?.().catch(() => {});
+    throw error;
+  }
+  return { browser, context, headless };
+}
+
+// One live browser per engine and profile directory. Handles read browser and
+// context through the session, so restart() can replace the process in place
+// (another headless mode, or after it died) without invalidating any handle.
+function createBrowserSession({ engine, userDataDir, browser, context, headless, launchOpts, pwTimeout }) {
   const sessionKey = browserSessionKey(engine, userDataDir);
   const session = {
     id: allocateBrowserId(),
@@ -280,8 +324,37 @@ function createBrowserSession({ engine, userDataDir, browser, context, headless 
     browser,
     context,
     headless: headless !== false,
+    launchOpts: { ...launchOpts },
+    pwTimeout,
+    generation: 1,
+    restarting: null,
     closed: false,
     leaseIds: new Set(),
+    // Wait for a restart in progress; revive a browser that died underneath.
+    async ready() {
+      if (this.restarting) await this.restarting;
+      if (!this.closed && !browserSessionConnected(this)) await this.restart();
+    },
+    restart({ headless: nextHeadless, timeoutMs } = {}) {
+      if (this.closed) return Promise.reject(new Error(`browser session for ${JSON.stringify(this.userDataDir)} is closed.`));
+      this.restarting ??= (async () => {
+        const opts = { ...this.launchOpts };
+        if (nextHeadless !== undefined) opts.headless = nextHeadless;
+        await this.context?.close?.({ reason: BROWSER_RESTARTED_MESSAGE }).catch(() => {});
+        await this.browser?.close?.({ reason: BROWSER_RESTARTED_MESSAGE }).catch(() => {});
+        const pw = timeoutMs === undefined ? this.pwTimeout : playwrightLaunchTimeoutForDeadline(timeoutMs);
+        const started = await startBrowser(this.engine, opts, pw);
+        this.browser = started.browser;
+        this.context = started.context;
+        this.headless = started.headless !== false;
+        this.launchOpts = opts;
+        this.generation += 1;
+        return this;
+      })().finally(() => {
+        this.restarting = null;
+      });
+      return this.restarting;
+    },
     async close() {
       if (this.closed) return { id: this.id, closed: true };
       this.closed = true;
@@ -314,47 +387,36 @@ export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
   }
   const restartIfNoPages = bag.restartIfNoPages === true;
   const reuseExistingMode = bag.reuseExistingMode === true;
+  const switchMode = bag.switchMode === true;
   const {
     engine: _engine,
     restartIfNoPages: _restartIfNoPages,
     reuseExistingMode: _reuseExistingMode,
+    switchMode: _switchMode,
     ...launchOpts
   } = bag;
   const pwTimeout = playwrightLaunchTimeoutForDeadline(timeoutMs);
   const profileDir = resolveBrowserProfileDir(engine, launchOpts);
   const headless = camoufoxHeadless(launchOpts);
-  let live = lookupLiveSession(engine, profileDir);
-  if (live && (!browserSessionConnected(live) || (restartIfNoPages && !browserSessionHasOpenPages(live)))) {
-    await live.close().catch(() => {});
-    live = null;
-  }
+  const live = lookupLiveSession(engine, profileDir);
   if (live) {
-    if (live.headless !== headless && !reuseExistingMode) {
+    if (live.restarting) await live.restarting;
+    const modeDiffers = live.headless !== headless;
+    if (modeDiffers && !switchMode && !reuseExistingMode) {
       throw new Error(
-        `host.browser.launch headless ${headless} conflicts with live session headless ${live.headless} for ${JSON.stringify(profileDir)}. Close that browser or use a different userDataDir.`,
+        `host.browser.launch headless ${headless} conflicts with live session headless ${live.headless} for ${JSON.stringify(profileDir)}. Pass switchMode: true to restart that browser in place (its open pages close; existing handles keep working), reuseExistingMode: true to share it as it is, or use a different userDataDir.`,
       );
+    }
+    if (modeDiffers && switchMode) {
+      await live.restart({ headless: launchOpts.headless, timeoutMs });
+    } else if (!browserSessionConnected(live) || (restartIfNoPages && !browserSessionHasOpenPages(live))) {
+      await live.restart({ timeoutMs });
     }
     return createBrowserHandle(live, "shared");
   }
 
-  const launch = launchBrowserImpl || (engine === "chrome" ? defaultLaunchChrome : defaultLaunchFirefox);
-  const launchHeadless = engine === "chrome" ? headless : camoufoxLaunchHeadless(launchOpts);
-  const browser = await launch({ ...launchOpts, headless: launchHeadless }, pwTimeout);
-  let context;
-  try {
-    const existing = typeof browser.contexts === "function" ? browser.contexts() : [];
-    context = persistentContextByBrowser.get(browser) ?? existing[0];
-    if (!context) {
-      context = await browser.newContext({ viewport: null });
-    }
-    applyPlaywrightTimeouts(context, pwTimeout);
-    if (!launchBrowserImpl) installPlaywrightHumanizer(browser);
-    (await loadTurnstileGuard())?.installTurnstileGuard(context, { headless });
-  } catch (error) {
-    await browser.close?.().catch(() => {});
-    throw error;
-  }
-  const session = createBrowserSession({ engine, userDataDir: profileDir, browser, context, headless });
+  const started = await startBrowser(engine, launchOpts, pwTimeout);
+  const session = createBrowserSession({ engine, userDataDir: profileDir, ...started, launchOpts, pwTimeout });
   return createBrowserHandle(session, "persistent");
 }
 

@@ -221,6 +221,8 @@ export default async ({ host, cacheDir }) => {
   const pending=(job)=>{const a=job.article||{}; return {...finish(a),status:'pending',doi:job.doi,publisher:'acm',representation:'publisher-pdf-text',ticket:job.doi,phase:job.phase,readerUrl:a.readerUrl||('https://dl.acm.org/doi/epdf/'+job.doi)};};
   const startAcm=async(doi)=>{if(cache.has(doi))return cache.get(doi); if(jobs.has(doi))return pending(jobs.get(doi)); const page=await web.newPage(); const job={doi,phase:'html',page,reader:null,article:null,navError:''}; jobs.set(doi,job); job.nav=page.evaluate((u)=>{location.href=u;},'https://dl.acm.org/doi/'+doi).catch(e=>{job.navError=String(e);}); return pending(job);};
   const pollArticle=async(input)=>{const doi=cleanDoi(input); if(cache.has(doi))return cache.get(doi); const job=jobs.get(doi); if(!job)return {status:'not-started',doi};
+    // A browser restart (for example a switch to headed sign-in) closes the job's pages: start the job again.
+    if((job.phase==='html'&&job.page?.isClosed?.())||(job.phase==='reader'&&job.reader?.isClosed?.())){jobs.delete(doi); return startAcm(doi);}
     if(job.phase==='html'){
       const page=job.page; if(page.url()==='about:blank')return pending(job); const ready=await page.evaluate(()=>!!document.querySelector('h1')).catch(()=>false); if(!ready)return pending(job); const article=await parseHtml(page,'acm',doi); article.status='pending'; article.representation='publisher-pdf-text'; article.readerUrl='https://dl.acm.org/doi/epdf/'+doi; job.article=article; const reader=await web.newPage(); job.reader=reader; job.phase='reader'; job.readerNav=reader.evaluate((u)=>{location.href=u;},article.readerUrl).catch(e=>{job.navError=String(e);}); await page.close().catch(()=>{}); return pending(job);
     }

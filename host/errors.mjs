@@ -3,9 +3,20 @@
 
 export const GENERIC_ERROR_CODE = "HOST_ERROR";
 
+// Errors thrown by libraries Host does not control (for example Playwright's
+// closed-target error) cannot carry a code property. A module that chose the
+// exact message, such as a close reason, registers it here instead.
+const codesByMessage = new Map();
+
+/** Map an exact error message to a stable code. */
+export function registerErrorMessageCode(message, code) {
+  codesByMessage.set(String(message), String(code));
+}
+
 /** The string code of an error, or null. */
 export function errorCodeOf(error) {
-  return typeof error?.code === "string" && error.code ? error.code : null;
+  if (typeof error?.code === "string" && error.code) return error.code;
+  return codesByMessage.get(String(error?.message ?? "")) ?? null;
 }
 
 export class HostError extends Error {

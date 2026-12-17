@@ -16,7 +16,10 @@ import {
   resolveCamoufoxProfileDir,
   camoufoxHeadless,
   setHostBrowserLaunchForTest,
+  BROWSER_RESTARTED_CODE,
+  BROWSER_RESTARTED_MESSAGE,
 } from "./browser.mjs";
+import { errorCodeOf } from "./errors.mjs";
 import { freezeJsonValue } from "./observe.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
 
@@ -47,6 +50,7 @@ class Page {
     this._url = String(url);
   }
   async title() {
+    if (this._closed) throw new Error(this._closeReason || "Target page, context or browser has been closed");
     return "";
   }
   async screenshot() {
@@ -77,6 +81,12 @@ function mockLaunch(_opts, pwTimeout) {
     },
     pages() {
       return pages.slice();
+    },
+    async close({ reason } = {}) {
+      for (const page of pages.splice(0)) {
+        page._closeReason = reason;
+        page._closed = true;
+      }
     },
   };
   const browser = {
@@ -283,7 +293,7 @@ return { closed: host.ns.web.closed, urls: host.ns.web.pages().map((page) => pag
   assert.equal(hostBrowserSessionCount(), 0);
 });
 
-test("restartIfNoPages replaces an empty shared Camoufox session and invalidates old leases", async () => {
+test("restartIfNoPages restarts an empty shared Camoufox session in place", async () => {
   let launches = 0;
   setHostBrowserLaunchForTest((opts, pwTimeout) => {
     launches += 1;
@@ -303,14 +313,14 @@ host.ns.web = await host.browser.launch({ engine: "camoufox", restartIfNoPages: 
 return { id: host.ns.web.id, mode: host.ns.web.mode, closed: host.ns.web.closed };
 `);
   assert.equal(launches, 2);
-  assert.equal(second.value.mode, "persistent");
+  assert.equal(second.value.mode, "shared");
   assert.equal(second.value.closed, false);
 
-  const stale = await runHostEdit(`return { closed: host.ns.web.closed };`, { id: first.id });
-  assert.equal(stale.value.closed, true, "restarting the empty shared session must retire every old lease");
+  const old = await runHostEdit(`return { closed: host.ns.web.closed, generation: host.ns.web.generation };`, { id: first.id });
+  assert.deepEqual(old.value, { closed: false, generation: 2 }, "the old handle follows the restarted browser");
 });
 
-test("an underlying Camoufox disconnect makes old handles closed and the next launch replaces the session", async () => {
+test("an underlying Camoufox disconnect closes handles until the next launch restarts the session in place", async () => {
   let launches = 0;
   setHostBrowserLaunchForTest((opts, pwTimeout) => {
     launches += 1;
@@ -330,7 +340,67 @@ return { closed: host.ns.web.closed, mode: host.ns.web.mode };
 `);
   assert.equal(launches, 2);
   assert.equal(second.value.closed, false);
-  assert.equal(second.value.mode, "persistent");
+  assert.equal(second.value.mode, "shared");
+  const old = await runHostEdit(`return host.ns.web.closed;`, { id: first.id });
+  assert.equal(old.value, false);
+});
+
+test("newPage revives a browser that died underneath its handle", async () => {
+  let launches = 0;
+  setHostBrowserLaunchForTest((opts, pwTimeout) => {
+    launches += 1;
+    return mockLaunch(opts, pwTimeout);
+  });
+  const result = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+host.ns.web.browser.closed = true;
+const page = await host.ns.web.newPage();
+return { closed: host.ns.web.closed, generation: host.ns.web.generation, page: !page.isClosed() };
+`);
+  assert.deepEqual(result.value, { closed: false, generation: 2, page: true });
+  assert.equal(launches, 2);
+});
+
+test("switchMode restarts a shared profile headed in place; old pages fail with HOST_BROWSER_RESTARTED", async () => {
+  const modes = [];
+  setHostBrowserLaunchForTest((opts, pwTimeout) => {
+    modes.push(opts.headless);
+    return mockLaunch(opts, pwTimeout);
+  });
+  const holder = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox" });
+host.ns.page = await host.ns.web.newPage();
+return host.ns.web.headless;
+`);
+  assert.equal(holder.value, true);
+
+  const login = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "camoufox", headless: false, switchMode: true });
+return { headless: host.ns.web.headless, generation: host.ns.web.generation, mode: host.ns.web.mode };
+`);
+  assert.deepEqual(login.value, { headless: false, generation: 2, mode: "shared" });
+  assert.deepEqual(modes, [true, false]);
+
+  const follow = await runHostEdit(`
+let code = "";
+try { await host.ns.page.title(); } catch (error) { code = error.message; }
+const fresh = await host.ns.web.newPage();
+return { headless: host.ns.web.headless, closed: host.ns.web.closed, oldPageError: code, fresh: !fresh.isClosed() };
+`, { id: holder.id });
+  assert.equal(follow.value.headless, false, "the holder's handle sees the headed browser");
+  assert.equal(follow.value.closed, false);
+  assert.equal(follow.value.fresh, true);
+  assert.equal(errorCodeOf(new Error(follow.value.oldPageError)), BROWSER_RESTARTED_CODE);
+  assert.equal(follow.value.oldPageError, BROWSER_RESTARTED_MESSAGE);
+
+  await assert.rejects(
+    () => runHostEdit(`return await host.ns.page.title();`, { id: holder.id }),
+    (error) => error.code === BROWSER_RESTARTED_CODE,
+  );
+
+  const back = await runHostEdit(`await host.ns.web.setHeadless(true); return { headless: host.ns.web.headless, generation: host.ns.web.generation };`, { id: holder.id });
+  assert.deepEqual(back.value, { headless: true, generation: 3 });
+  assert.deepEqual(modes, [true, false, true]);
 });
 
 test("shared launch rejects opposite headless on the same profile", async () => {
