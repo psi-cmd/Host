@@ -1,10 +1,50 @@
-export default async ({ host }) => {
-  const BASE = 'https://scholar.google.com/scholar_labs/search?hl=zh-CN';
-  const web = await host.browser.launch({ engine: 'camoufox' });
-  const existing = web.pages();
-  const page = existing.length ? existing[0] : await web.newPage();
+import { detectUnusualTraffic } from './probe.mjs';
 
-  const parse = async (question, limit = 10) => page.evaluate(({ question, limit }) => {
+export const SCHOLAR_LABS_BASE = 'https://scholar.google.com/scholar_labs/search?hl=zh-CN';
+export const SIGN_IN_URL = 'https://accounts.google.com/ServiceLogin?continue=' + encodeURIComponent(SCHOLAR_LABS_BASE);
+const SIGN_IN_HINT = 'Sign the shared Camoufox profile in to Google: await scholar.openSignIn(), let the person sign in in the visible window, then await scholar.setHeadless(true).';
+
+const scholarError = (code, message, details) => Object.assign(new Error(message), { code, details });
+
+// What a page that should show the Scholar Labs search box shows instead.
+// state: { url, title, input, signInLink, captcha, text } read from the page.
+export function classifyScholarPage(state = {}) {
+  if (state.input) return null;
+  const details = { url: state.url || '', title: state.title || '' };
+  let host = '';
+  try { host = new URL(state.url).host; } catch {}
+  if (host === 'accounts.google.com' || state.signInLink) {
+    return scholarError('SCHOLAR_LAB_SIGN_IN_REQUIRED', 'Scholar Labs needs a Google sign-in in the shared Camoufox profile. ' + SIGN_IN_HINT, details);
+  }
+  if (state.captcha || /\/sorry\//.test(String(state.url || '')) || detectUnusualTraffic(state.text).detected) {
+    return scholarError('SCHOLAR_LAB_BLOCKED', 'Google is showing a CAPTCHA or an unusual-traffic block instead of Scholar Labs. A person can solve it in the visible window: await scholar.openSignIn(SCHOLAR_LABS_BASE).', details);
+  }
+  return scholarError('SCHOLAR_LAB_PAGE_UNAVAILABLE', 'The Scholar Labs search box did not appear (' + (details.title || details.url || 'blank page') + '). The page layout may have changed or the site may be unavailable here.', details);
+}
+
+export default async ({ host }) => {
+  const BASE = SCHOLAR_LABS_BASE;
+  const web = await host.browser.launch({ engine: 'camoufox' });
+  // The page is opened on first use and reopened after a browser restart
+  // (for example a switch to headed sign-in), which closes it.
+  let ownPage = null;
+  const getPage = async () => {
+    if (!ownPage || ownPage.isClosed()) ownPage = await web.newPage();
+    return ownPage;
+  };
+  const inspect = async (page) => page.evaluate(() => {
+    const visible = e => !!e && e.getClientRects().length > 0;
+    return {
+      url: location.href,
+      title: document.title,
+      input: visible(document.querySelector('#gs_as_i_t')),
+      signInLink: [...document.querySelectorAll('a[href*="ServiceLogin"], a[href*="accounts.google.com/signin"], a[href*="accounts.google.com/v3/signin"]')].some(visible),
+      captcha: !!document.querySelector('#gs_captcha_f, #captcha-form, iframe[src*="recaptcha"]'),
+      text: (document.body?.innerText || '').slice(0, 2000),
+    };
+  }).catch(() => ({ url: page.url(), input: false }));
+
+  const parse = async (question, limit = 10) => (await getPage()).evaluate(({ question, limit }) => {
     const clean = s => (s || '').replace(/\s+/g, ' ').trim();
     const turns = [...document.querySelectorAll('.gs_as_cp_tr')];
     let turn;
@@ -48,17 +88,31 @@ export default async ({ host }) => {
     return { question, sessionUrl: location.href, status: 'pending', count: 0, results: [] };
   }, { question, limit });
 
+  const open = async (page) => {
+    try {
+      await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+    } catch (error) {
+      if (error?.code) throw error;
+      throw scholarError('SCHOLAR_LAB_UNREACHABLE', 'Could not reach Scholar Labs: ' + (error?.message || error), { url: BASE });
+    }
+  };
   const start = async (question, { newSession = true } = {}) => {
-    if (newSession) await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+    const page = await getPage();
+    if (newSession || page.url() === 'about:blank') await open(page);
     const input = page.locator('#gs_as_i_t');
-    await input.waitFor({ state: 'visible' });
+    try {
+      await input.waitFor({ state: 'visible', timeout: 15000 });
+    } catch (error) {
+      if (error?.code) throw error;
+      throw classifyScholarPage(await inspect(page)) || error;
+    }
     await input.fill(question);
     await page.evaluate(() => document.querySelector('#gs_as_i_s')?.click());
     await page.waitForTimeout(250);
     return { question, sessionUrl: page.url(), status: 'submitted' };
   };
   const isTransientError = r => r?.status === 'error' && /^(出错了[。.!]?|Something went wrong[.!]?)$/i.test((r.error || '').trim());
-  const retryVisibleError = async () => page.evaluate(() => {
+  const retryVisibleError = async () => (await getPage()).evaluate(() => {
     const clean = s => (s || '').replace(/\s+/g, ' ').trim();
     const visible = e => e.getClientRects().length > 0;
     const err = [...document.querySelectorAll('.gs_as_cp_err')].find(visible);
@@ -73,14 +127,14 @@ export default async ({ host }) => {
       const deadline = Date.now() + waitMs;
       let r = await parse(question, limit);
       while (r.status === 'pending' && Date.now() < deadline) {
-        await page.waitForTimeout(400);
+        await (await getPage()).waitForTimeout(400);
         r = await parse(question, limit);
       }
       return r;
     };
     let r = await waitAttempt();
     if (retryTransientOnce && isTransientError(r) && await retryVisibleError()) {
-      await page.waitForTimeout(250);
+      await (await getPage()).waitForTimeout(250);
       r = await waitAttempt();
     }
     return r;
@@ -89,6 +143,24 @@ export default async ({ host }) => {
   const followUp = async (question, opts = {}) => { await start(question, { newSession: false }); return waitShort(question, { ...opts, retryTransientOnce: true }); };
   const poll = (question, { limit = 10 } = {}) => parse(question, limit);
   const current = (limit = 10) => parse(null, limit);
-  Object.assign(web, { start, poll, search, followUp, current });
+  // Sign-in state without submitting a question: signedIn true, false, or
+  // null when the page shows neither (see error.code for why).
+  const signInStatus = async () => {
+    const page = await getPage();
+    await open(page);
+    const state = await inspect(page);
+    const problem = classifyScholarPage(state);
+    if (!problem) return { signedIn: true, url: state.url };
+    return { signedIn: problem.code === 'SCHOLAR_LAB_SIGN_IN_REQUIRED' ? false : null, code: problem.code, message: problem.message, url: state.url };
+  };
+  // Restart the shared profile headed and open Google sign-in (or url) for a
+  // person. Afterwards call setHeadless(true) on this object.
+  const openSignIn = async (url = SIGN_IN_URL) => {
+    await web.setHeadless(false);
+    const page = await getPage();
+    await page.goto(url, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    return { status: 'sign-in-open', url: page.url(), next: 'After the person signs in, call setHeadless(true).' };
+  };
+  Object.assign(web, { start, poll, search, followUp, current, signInStatus, openSignIn });
   return web;
 }

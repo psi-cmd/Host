@@ -7,3 +7,7 @@ Batch article reading is autonomously scheduled. submitMany(dois,{concurrency=6,
 Persistent caches: canonical DOI URL and normalized StructuredArticle. Raw HTML is opt-in only via keepRaw:true; reparseRaw:true consumes an existing raw snapshot if present. Only status:'ok' enters normalized cache. Normalized cache versioning follows parser code rather than scheduling/cache plumbing.
 
 Supported publishers: Wiley, Springer, Nature, IEEE, ACM, ACS, RSC, AIP, IOP, AAAS Science, PLOS, Frontiers, ScienceDirect, Cambridge Core, APS / Physical Review, Oxford Academic, MDPI. Browser verification remains owned by the Host browser substrate.
+
+Access: results carry `access {openAccess, fullAccess, institutional}` as the publisher page shows it. A non-`ok` result without full text that is not open access also has `fullTextMissing:true` and `accessHint`; the usual cause is missing subscription or institutional access in the shared profile, but a parser gap looks the same. When a bot check or an institutional sign-in page stands in front of the article, fetch and batch results have status `verification-required` or `sign-in-required` with `resolvedUrl` and `hint`.
+
+A person can clear either in the shared Camoufox profile: `await doi.openSignIn(result.resolvedUrl)` restarts it headed and opens that page; afterwards `await doi.setHeadless(true)` and fetch again with `{refresh:true}`. The restart closes pages of running batches and other flows on that profile; batch jobs whose pages closed finish as `source-not-ready`, and ACM jobs restart on the next poll.

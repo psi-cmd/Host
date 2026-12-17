@@ -1,3 +1,27 @@
+const SIGN_IN_HINT='A person can sign in once in the shared Camoufox profile: await doi.openSignIn(url) shows that page in a visible window; after signing in, await doi.setHeadless(true) and fetch again with {refresh:true}.';
+const VERIFY_HINT='The publisher is showing a bot check. A person can complete it in a visible window: await doi.openSignIn(url), then await doi.setHeadless(true) and fetch again with {refresh:true}.';
+
+// A page that stands in front of the article: a bot check or an institutional
+// sign-in redirect. state: { url, title, text, challenge } read from the page.
+export function classifyArticleGate(state={}){
+  const url=String(state.url||''), title=String(state.title||''), text=String(state.text||'');
+  if(state.challenge||/^(Just a moment|请稍候|Attention Required|Access Denied|Verifying you are human)/i.test(title.trim())||/verify (that )?you are (a )?human|确认您是真人/i.test(text))return {status:'verification-required',resolvedUrl:url,title,hint:VERIFY_HINT};
+  let where='';
+  try{const u=new URL(url); where=u.host+u.pathname;}catch{}
+  if(/(^|\.)(idp|sso|shibboleth|wayf)\.|openathens|shibboleth\.sso|\/wayf\b|\/saml2?\b|\/idp\/profile\//i.test(where))return {status:'sign-in-required',resolvedUrl:url,title,hint:SIGN_IN_HINT};
+  return null;
+}
+
+// Mark results whose full text is missing and that are not open access: the
+// usual cause is that the shared profile lacks subscription or institutional
+// access, though a parser gap looks the same.
+export function annotateAccess(result){
+  if(!result||typeof result!=='object'||result.status==='ok'||result.status==='pending')return result;
+  const a=result.access||{};
+  if(a.fullAccess===false&&!a.openAccess&&(result.title||result.abstract)){result.fullTextMissing=true; result.accessHint='No full text and not open access. If the profile should have institutional access, sign in to the publisher or institution. '+SIGN_IN_HINT;}
+  return result;
+}
+
 export default async ({ host, cacheDir }) => {
   const web = await host.browser.launch({ engine: 'camoufox' });
   const CACHE_SCHEMA=1;
@@ -202,6 +226,7 @@ export default async ({ host, cacheDir }) => {
     for(let i=0;i<useful.length;i++){const cur=useful[i],next=useful[i+1]; if(/^Abstract$/i.test(cur.title)||/^References$/i.test(cur.title))continue; const endPage=next?.pageIndex ?? (pages.length-1); let chunk=pages.slice(cur.pageIndex,endPage+1).join('\n'); const start=chunk.indexOf(cur.title); if(start>=0)chunk=chunk.slice(start+cur.title.length); if(next&&next.pageIndex===cur.pageIndex){const k=chunk.indexOf(next.title); if(k>=0)chunk=chunk.slice(0,k);} sections.push({level:cur.level,title:cur.title,text:chunk.replace(/\s+/g,' ').trim()}); }
     return {ok:true,pageCount:doc.numPages,sections};
   });
+  const inspectGate=async(page)=>{const state=await page.evaluate(()=>({url:location.href,title:document.title,text:(document.body?.innerText||'').slice(0,1500),challenge:!!document.querySelector('#challenge-form,#challenge-running,#cf-challenge-running,iframe[src*="challenges.cloudflare.com"],#px-captcha')})).catch(()=>null); return state?classifyArticleGate(state):null;};
   const jobs=new Map(); const cache=new Map();
   const finish=(article)=>{article.sectionCount=article.sections?.length||0; article.figureCount=article.figures?.length||0; article.tableCount=article.tables?.length||0; article.referenceCount=article.references?.length||0; return article;};
   const coreFilled=(article)=>!!String(article?.title||'').trim() && (article?.authors?.length||0)>0 && !!String(article?.abstract||'').trim() && (article?.sections?.length||0)>0 && (article?.references?.length||0)>0;
@@ -234,12 +259,12 @@ export default async ({ host, cacheDir }) => {
   const batches=new Map(); let batchSeq=0;
   const BATCH_SUPPORTED=['wiley','springer','nature','ieee','acs','rsc','aip','iop','aaas','plos','frontiers','sciencedirect','cambridge','aps','oup','mdpi'];
   const batchSummary=(b)=>({id:b.id,status:b.status,total:b.order.length,completed:b.results.size,active:b.active.size,queued:b.queue.length,concurrency:b.concurrency,createdAt:b.createdAt});
-  const batchResult=(b,doi,result)=>{if(b.results.has(doi))return; b.results.set(doi,result); b.delivery.push(doi);};
+  const batchResult=(b,doi,result)=>{if(b.results.has(doi))return; b.results.set(doi,annotateAccess(result)); b.delivery.push(doi);};
   const preflightBatch=async(b)=>{const rest=[]; for(const doi of b.queue){let hit=null; if(!b.opts.refresh&&!b.opts.reparseRaw)hit=cache.get(doi)||await loadNormalized(doi); else if(!b.opts.refresh&&b.opts.reparseRaw)hit=await loadRawArticle(doi); if(hit)batchResult(b,doi,hit); else rest.push(doi);} b.queue=rest;};
   const startBatchJob=async(b,doi)=>{const job={doi,startedAt:Date.now(),mode:'html',page:null,navError:'',oupRetried:false,firstUsableAt:0,lastArticle:null}; if(doi.startsWith('10.1145/')){const existed=jobs.has(doi); const r=await startAcm(doi); if(r.status!=='pending'){batchResult(b,doi,r);return;} job.mode='acm'; job.acmOwned=!existed; b.active.set(doi,job); return;} const page=await web.newPage(); job.page=page; const direct=apsDirectUrl(doi); const canonical=b.opts.ignoreCanonical?'':await loadCanonical(doi); const startUrl=direct||canonical||('https://doi.org/'+doi); job.startUrl=startUrl; try{await page.evaluate((u)=>{location.href=u;return true;},startUrl);}catch(e){job.navError=String(e);} b.active.set(doi,job);};
   const pumpBatch=async(b)=>{while(b.status==='running'&&b.active.size<b.concurrency&&b.queue.length){const doi=b.queue.shift(); await startBatchJob(b,doi);} if(b.status==='running'&&b.results.size===b.order.length&&b.active.size===0&&b.queue.length===0){b.status='done';b.completedAt=new Date().toISOString();}};
   const closeBatchJob=async(job)=>{if(job.mode==='html'&&job.page)await job.page.close().catch(()=>{});};
-  const finishBatchJob=async(b,job,result)=>{await closeBatchJob(job); b.active.delete(job.doi); batchResult(b,job.doi,result);};
+  const finishBatchJob=async(b,job,result)=>{if(result?.status!=='ok'&&job.page&&!job.page.isClosed?.()){const gate=await inspectGate(job.page); if(gate)result={...gate,doi:job.doi};} await closeBatchJob(job); b.active.delete(job.doi); batchResult(b,job.doi,result);};
   const inspectBatchJob=async(b,job)=>{const now=Date.now(),elapsed=now-job.startedAt,timeoutMs=b.opts.timeoutMs??60000,settleMs=b.opts.settleMs??5000; if(job.mode==='acm'){let r; try{r=await pollArticle(job.doi);}catch(e){r={status:'source-not-ready',doi:job.doi,publisher:'acm',error:String(e)};} if(r.status==='pending'&&elapsed<timeoutMs)return; if(r.status==='pending')r={...r,status:'source-not-ready',error:'batch timeout waiting for ACM eReader'}; await finishBatchJob(b,job,r); return;} const page=job.page,url=page?.url?.()||''; if(!page||url==='about:blank'){if(elapsed<timeoutMs)return; await finishBatchJob(b,job,{status:'source-not-ready',doi:job.doi,resolvedUrl:url,navError:job.navError});return;} const kind=publisherOf(url); if(!BATCH_SUPPORTED.includes(kind)){if(elapsed<timeoutMs)return; await finishBatchJob(b,job,{status:'source-not-ready',doi:job.doi,resolvedUrl:url,publisher:kind,navError:job.navError}); return;} let article=null; try{article=await parseHtml(page,kind,job.doi); finish(article);}catch(e){job.navError+=(job.navError?' | ':'')+String(e); if(elapsed<timeoutMs)return;} if(article){article.representation='publisher-html'; job.lastArticle=article; if((article.sections?.length||0)>0&&!job.firstUsableAt)job.firstUsableAt=now; if(coreFilled(article)||((article.sections?.length||0)>0&&elapsed>=settleMs)){article.status='ok'; cache.set(job.doi,article); await saveCanonical(job.doi,article.resolvedUrl||url,kind); if(b.opts.keepRaw)await saveRawSnapshot(page,article); await saveNormalized(article); await finishBatchJob(b,job,article); return;} if(kind==='oup'&&!job.oupRetried&&elapsed>=2500&&(article.sections?.length||0)===0){const clean=url.replace(/[?#].*$/,''); if(clean&&clean!==url){job.oupRetried=true; try{await page.evaluate((u)=>{location.href=u;return true;},clean);}catch(e){job.navError+=(job.navError?' | ':'')+String(e);} return;}}} if(elapsed<timeoutMs)return; if(article){article.status=(article.sections?.length||0)>0?'ok':'partial'; await saveCanonical(job.doi,article.resolvedUrl||url,kind); if(b.opts.keepRaw)await saveRawSnapshot(page,article); if(article.status==='ok'){cache.set(job.doi,article);await saveNormalized(article);} await finishBatchJob(b,job,article);return;} await finishBatchJob(b,job,{status:'source-not-ready',doi:job.doi,resolvedUrl:url,publisher:kind,navError:job.navError});};
   let batchClockPage=null;
   const batchSleep=async(ms)=>{if(!batchClockPage||batchClockPage.isClosed())batchClockPage=await web.newPage(); await batchClockPage.waitForTimeout(ms);};
@@ -257,10 +282,14 @@ export default async ({ host, cacheDir }) => {
     const page=await web.newPage();
     try{let navError=''; const direct=apsDirectUrl(doi); const canonical=opts.ignoreCanonical?'':await loadCanonical(doi); const startUrl=direct||canonical||('https://doi.org/'+doi); try{await page.goto(startUrl,{waitUntil:'domcontentloaded',timeout:18000});}catch(e){navError=String(e);} await page.waitForTimeout(opts.pageWaitMs??900); if(/linkinghub\.elsevier\.com/i.test(page.url())){await waitSemanticReady(page,{urlIncludes:'sciencedirect.com/science/article',selector:'body',minText:1,timeoutMs:5000,pollMs:120});}
       let kind=publisherOf(page.url());
+      {const gate=await inspectGate(page); if(gate)return {...gate,doi,publisher:kind,navError};}
       if(kind==='oup'){let ready=await waitSemanticReady(page,{selector:'.article-body',minText:1000,timeoutMs:2500,pollMs:150}); if(ready.status!=='ready'){const cleanUrl=page.url().replace(/[?#].*$/,''); if(cleanUrl){try{await page.goto(cleanUrl,{waitUntil:'domcontentloaded',timeout:15000});}catch(e){navError+=(navError?' | ':'')+String(e);} await waitSemanticReady(page,{selector:'.article-body',minText:1000,timeoutMs:7000,pollMs:150}); kind=publisherOf(page.url());}}}
       if(!['wiley','springer','nature','ieee','acs','rsc','aip','iop','aaas','plos','frontiers','sciencedirect','cambridge','aps','oup','mdpi'].includes(kind))return {status:'unsupported-publisher',doi,resolvedUrl:page.url(),publisher:kind,navError};
-      const article=await parseHtmlSettled(page,kind,doi); article.representation='publisher-html'; if(article.status==='ok')cache.set(doi,article); await saveCanonical(doi,article.resolvedUrl||page.url(),kind); if(opts.keepRaw)await saveRawSnapshot(page,article); await saveNormalized(article); return article;
+      const article=await parseHtmlSettled(page,kind,doi); article.representation='publisher-html'; if(article.status==='ok')cache.set(doi,article); await saveCanonical(doi,article.resolvedUrl||page.url(),kind); if(opts.keepRaw)await saveRawSnapshot(page,article); await saveNormalized(article); return annotateAccess(article);
     }finally{await page.close().catch(()=>{});}};
-  Object.assign(web,{fetch:fetchArticle,poll:pollArticle,submitMany,pollBatch,collectBatch,cancelBatch,supportedPublishers:['wiley','springer','nature','ieee','acm','acs','rsc','aip','iop','aaas','plos','frontiers','sciencedirect','cambridge','aps','oup','mdpi']});
+  // Restart the shared profile headed and show url (a publisher or institution
+  // sign-in, or a bot check) to a person. Afterwards call setHeadless(true).
+  const openSignIn=async(url)=>{if(!url)throw new Error('openSignIn(url) needs the page to show, for example the resolvedUrl of a result.'); await web.setHeadless(false); const page=await web.newPage(); await page.goto(String(url),{waitUntil:'domcontentloaded'}).catch(()=>{}); return {status:'sign-in-open',url:page.url(),next:'After the person finishes, call setHeadless(true).'};};
+  Object.assign(web,{openSignIn,fetch:fetchArticle,poll:pollArticle,submitMany,pollBatch,collectBatch,cancelBatch,supportedPublishers:['wiley','springer','nature','ieee','acm','acs','rsc','aip','iop','aaas','plos','frontiers','sciencedirect','cambridge','aps','oup','mdpi']});
   return web;
 }
