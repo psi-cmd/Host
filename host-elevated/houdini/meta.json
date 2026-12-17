@@ -1,0 +1,6 @@
+{
+  "name": "houdini",
+  "summary": "Connect local Houdini, capture viewport images, and pass native Houdini images (viewer, COP, Karma output) through houdini-py.",
+  "usageLine": "Load houdini; open() reuses houdini-py or launches Houdini; return hou.SceneViewer / CopNode / Karma node from houdini-py as an image for host.observe.image(); viewport() for a black-composited capture.",
+  "requires": []
+}
