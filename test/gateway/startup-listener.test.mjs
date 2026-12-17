@@ -9,12 +9,9 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const windows = process.platform === "win32";
-const bash = windows ? path.join(process.env.ProgramFiles || "C:\\Program Files", "Git/bin/bash.exe") : "bash";
-const powershell = windows ? "powershell.exe" : "pwsh";
 const launchers = [
-  { name: "node", command: process.execPath, args: (app) => [path.join(app, "server.mjs")] },
-  { name: "bash", command: bash, args: (app) => [path.join(app, "run_server.sh").replaceAll("\\", "/")] },
-  { name: "powershell", command: powershell, args: (app) => ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(app, "run_server.ps1")] },
+  { name: "node", args: [path.join(root, "server.mjs")] },
+  { name: "node --run start", args: ["--run", "start"] },
 ];
 
 async function reservePort() {
@@ -27,26 +24,17 @@ async function reservePort() {
 }
 
 for (const launcher of launchers) {
-  const available = launcher.name === "node" || spawnSync(launcher.command,
-    launcher.name === "powershell" ? ["-NoProfile", "-Command", "exit 0"] : ["--version"],
-    { windowsHide: true, stdio: "ignore" }).status === 0;
-
   for (const override of [undefined, "127.0.0.1"]) {
-    test(`${launcher.name} starts from another directory with ${override ? "explicit IPv4 HOST" : "default dual stack"}`, { skip: !available, timeout: 20000 }, async (t) => {
+    test(`${launcher.name} starts from another directory with ${override ? "explicit IPv4 HOST" : "default dual stack"}`, { timeout: 20000 }, async (t) => {
       const scratch = path.join(root, ".scratch");
       fs.mkdirSync(scratch, { recursive: true });
       const temp = fs.mkdtempSync(path.join(scratch, "listener-test-"));
-      const app = path.join(temp, "app");
       const cwd = path.join(temp, "outside");
-      fs.mkdirSync(path.join(app, "data"), { recursive: true });
       fs.mkdirSync(cwd);
-      // Exercise the unchanged wrapper bytes against the real application entry point.
-      for (const file of ["run_server.ps1", "run_server.sh"]) fs.copyFileSync(path.join(root, file), path.join(app, file));
-      fs.writeFileSync(path.join(app, "server.mjs"), `await import(${JSON.stringify(new URL("../../server.mjs", import.meta.url).href)});\n`);
       fs.writeFileSync(path.join(temp, "gateway-mcp.json"), '{"sources":[]}');
       const port = await reservePort();
       const env = {
-        ...process.env, PORT: String(port), HOST_SECRETS_FILE: path.join(temp, "no-secrets.env"),
+        ...process.env, HOST_HOME: temp, PORT: String(port), HOST_SECRETS_FILE: path.join(temp, "no-secrets.env"),
         MCP_GATEWAY_MCP_FILE: path.join(temp, "gateway-mcp.json"), MCP_REQUIRE_AUTH: "false",
         MCP_PAGE_BRIDGE_ENABLED: "false", MCP_LOOPBACK_ENABLED: "false",
         MCP_HTTP_LOG_ENABLED: "false", MCP_HTTP_LOG_CONSOLE: "false",
@@ -54,7 +42,7 @@ for (const launcher of launchers) {
       };
       delete env.HOST;
       if (override) env.HOST = override;
-      const child = spawn(launcher.command, launcher.args(app), { cwd, env, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(process.execPath, launcher.args, { cwd, env, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
       let output = "";
       child.stdout.on("data", (chunk) => { output += chunk; });
       child.stderr.on("data", (chunk) => { output += chunk; });
@@ -89,3 +77,26 @@ for (const launcher of launchers) {
     });
   }
 }
+
+test("gateway defaults and secrets precedence are independent of the launcher", (t) => {
+  const scratch = path.join(root, ".scratch");
+  fs.mkdirSync(scratch, { recursive: true });
+  const temp = fs.mkdtempSync(path.join(scratch, "startup-config-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const file = path.join(temp, "secrets.env");
+  const env = { ...process.env, HOST_HOME: temp, HOST_SECRETS_FILE: file };
+  delete env.PORT;
+  delete env.HOST;
+  const probe = 'import {port,host} from "./config.mjs"; console.log(JSON.stringify({port,host}));';
+  function read(overrides = {}) {
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", probe], {
+      cwd: root, env: { ...env, ...overrides }, encoding: "utf8", windowsHide: true,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout);
+  }
+  assert.deepEqual(read(), { port: 10820, host: "::" });
+  fs.writeFileSync(file, "PORT=18080\nHOST=127.0.0.1\n");
+  assert.deepEqual(read(), { port: 18080, host: "127.0.0.1" });
+  assert.deepEqual(read({ PORT: "18081", HOST: "::" }), { port: 18081, host: "::" });
+});

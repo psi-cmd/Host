@@ -46,15 +46,7 @@ $env:MCP_REQUIRE_AUTH = "false"
 npm start
 ```
 
-The deployment wrappers load `secrets.env` and retain their existing defaults:
-
-```powershell
-./run_server.ps1
-```
-
-```bash
-./run_server.sh
-```
+The server loads `secrets.env` itself and listens on port `10820` by default. On this machine the deployment runs as the OpsLatch service `chatgpt-tools-app` (`opslatch restart chatgpt-tools-app`), which starts it with `node --run start`.
 
 Repository workflow for agents and humans (trunk, task branches, worktrees, handoff): [docs/repo-workflow.md](docs/repo-workflow.md). Code layout and conventions: [docs/architecture.md](docs/architecture.md).
 

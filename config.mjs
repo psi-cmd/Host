@@ -9,8 +9,8 @@ export const APP_NAME = PACKAGE.name;
 export const APP_VERSION = PACKAGE.version;
 export const MCP_PATH = "/mcp";
 
-export const port = Number(process.env.PORT ?? 8787);
-export const host = process.env.HOST ?? "::";
+export const port = Number(process.env.PORT?.trim() || 10820);
+export const host = process.env.HOST?.trim() || "::";
 export const authEnabled = process.env.MCP_REQUIRE_AUTH !== "false";
 
 // Every OAuth scope comes from a gateway_mcp mount, registered at runtime.

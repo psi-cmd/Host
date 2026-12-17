@@ -2,7 +2,7 @@
 
 ## Secrets and startup
 
-Copy `secrets.env.example` to ignored `secrets.env`. The launch wrappers, HTTP server, and Host MCP load the same file; an already-set environment variable wins.
+Copy `secrets.env.example` to ignored `secrets.env`. The HTTP server and Host MCP load the same file; an already-set environment variable wins.
 
 Deployment files (`secrets.env`, `gateway_mcp.json`, `host_mcp.json`, `data/`, `.cache/`, the default `host-elevated/` capability directory) live in the operator root, which is this checkout unless `HOST_HOME` points elsewhere. `HOST_ELEVATED_PATH` adds further read-only capability directories (separated by `;` on Windows, `:` elsewhere). See "Package root and operator root" in [architecture.md](architecture.md).
 
@@ -11,20 +11,20 @@ Deployment files (`secrets.env`, `gateway_mcp.json`, `host_mcp.json`, `data/`, `
 ```powershell
 npm install
 Copy-Item secrets.env.example secrets.env
-./run_server.ps1
+node --run start
 ```
 
 ```bash
 npm install
-./run_server.sh
+node --run start
 ```
 
-The wrappers default the port to `10820` and redirect logs. Set the deployment's public origin with `MCP_PUBLIC_ORIGIN` (usually in `secrets.env`); MCP, OAuth, and HostLink public URLs are derived from that one origin. Plain `npm start` uses the configuration defaults from `config.mjs`, including port `8787`.
+The server defaults to port `10820`. `node --run start` (Node.js 22+) and `npm start` execute the same `node server.mjs` command. Output goes to the terminal; redirect stdout/stderr or use your service manager if file logs or background execution are desired. Set the deployment's public origin with `MCP_PUBLIC_ORIGIN` (usually in `secrets.env`); MCP, OAuth, and HostLink public URLs are derived from that one origin.
 
 All entry points default the public listener to `HOST=::` with dual-stack support,
-accepting both IPv6 and IPv4 connections. Both wrappers respect explicit `HOST`
+accepting both IPv6 and IPv4 connections. All entry points respect explicit `HOST`
 and `PORT` settings; set `HOST=127.0.0.1` for IPv4 loopback or `HOST=0.0.0.0` for
-IPv4-only service. The wrapper paths can be invoked from any working directory.
+IPv4-only service. Run `node --run start` from the package directory (or one of its subdirectories); from another directory, use `node <path-to-Host>/server.mjs` or `npm --prefix <path-to-Host> start`.
 The page bridge and loopback MCP listeners keep their separate loopback defaults.
 
 ## OAuth
