@@ -13,7 +13,7 @@ import {
 import { renderHostLinkJavaScriptExecBootstrap } from "./exec-bootstrap.mjs";
 import { renderHostLinkPythonExecBootstrap } from "./exec-python-bootstrap.mjs";
 import { renderHostLinkWolframExecBootstrap } from "./exec-wolfram-bootstrap.mjs";
-import { resolvePublicOrigin } from "../../public-origin.mjs";
+import { resolvePublicOrigin } from "../../shared/public-origin.mjs";
 import { createHostLinkProfileAdapter, normalizeHostLinkShell } from "./profile.mjs";
 import { WebSocketServer } from "ws";
 import {

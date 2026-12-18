@@ -1,5 +1,5 @@
 import path from "node:path";
-import { OPERATOR_ROOT } from "../operator-root.mjs";
+import { OPERATOR_ROOT } from "../shared/operator-root.mjs";
 
 // Deployment-owned paths resolve against the operator root (HOST_HOME).
 export const HOST_PROJECT_ROOT = OPERATOR_ROOT;

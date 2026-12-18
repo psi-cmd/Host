@@ -18,7 +18,7 @@ test("HOST_HOME moves deployment files out of the package", () => {
   try {
     const probe = `
       const url = (p) => import(${JSON.stringify(pathToFileURL(PACKAGE_ROOT).href)} + "/" + p);
-      const secrets = await url("load-secrets.mjs");
+      const secrets = await url("shared/load-secrets.mjs");
       const cache = await url("host/cache-paths.mjs");
       const config = await url("gateway/config.mjs");
       const gatewayMcp = await url("gateway/mcp/config.mjs");

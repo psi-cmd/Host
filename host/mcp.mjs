@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { hostIcons } from "../host-brand.mjs";
+import { hostIcons } from "../shared/host-brand.mjs";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { HOST_DOC_INDEX_TOKEN, renderHostDocIndex } from "./docs.mjs";

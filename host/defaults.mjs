@@ -1,5 +1,5 @@
 import os from "node:os";
-import { loadLocalSecrets } from "../load-secrets.mjs";
+import { loadLocalSecrets } from "../shared/load-secrets.mjs";
 
 // Host process defaults. The environment names keep their historical
 // MCP_WSL_* spelling so existing deployments need no change.

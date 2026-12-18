@@ -22,7 +22,7 @@ import {
   resolveUpstreamToolName,
   toolAllowedByExport,
 } from "./config.mjs";
-import { resolveStdioCommand } from "../../mcp-config-common.mjs";
+import { resolveStdioCommand } from "../../shared/mcp-config-common.mjs";
 
 const EMPTY_OBJECT_JSON_SCHEMA = { type: "object", properties: {} };
 /** Accept any tool arguments; upstream JSON Schema is exposed via tools/list rewrite. */

@@ -5,8 +5,8 @@ import {
   interpolateEnvValue,
   parseStdioCommandSpec,
   validateStringMap,
-} from "../../mcp-config-common.mjs";
-import { operatorPath } from "../../operator-root.mjs";
+} from "../../shared/mcp-config-common.mjs";
+import { operatorPath } from "../../shared/operator-root.mjs";
 
 export const DEFAULT_GATEWAY_MCP_FILE = operatorPath("gateway_mcp.json");
 export const REPO_ROOT = path.dirname(DEFAULT_GATEWAY_MCP_FILE);

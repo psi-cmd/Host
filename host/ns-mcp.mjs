@@ -10,8 +10,8 @@ import {
   parseStdioCommandSpec,
   resolveStdioCommand,
   validateStringMap,
-} from "../mcp-config-common.mjs";
-import { operatorPath } from "../operator-root.mjs";
+} from "../shared/mcp-config-common.mjs";
+import { operatorPath } from "../shared/operator-root.mjs";
 
 export const DEFAULT_HOST_MCP_FILE = operatorPath("host_mcp.json");
 

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { parseGatewayMcpConfig } from "./gateway/mcp/config.mjs";
-import { parseHostMcpConfig } from "./host/ns-mcp.mjs";
+import { parseGatewayMcpConfig } from "../gateway/mcp/config.mjs";
+import { parseHostMcpConfig } from "../host/ns-mcp.mjs";
 
-const read = (name) => JSON.parse(fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8"));
+const read = (name) => JSON.parse(fs.readFileSync(new URL(`../${name}`, import.meta.url), "utf8"));
 
 test("gateway_mcp.example.json is a valid gateway config", () => {
   const errors = [];

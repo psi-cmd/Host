@@ -11,11 +11,12 @@ says which one is wrong.
 
 | Layer | Directory | Purpose | May import |
 |---|---|---|---|
-| Root | `*.mjs` at the top level | Process wiring (`server.mjs`), configuration, helpers shared by several layers (`load-secrets.mjs`, `mcp-config-common.mjs`, `operator-root.mjs`) | root, `gateway/`, `host/` |
-| Gateway | `gateway/` | Network edge: HTTP, OAuth, trusted proxies, access logs, MCP mounts | root, `gateway/` |
-| Host kernel | `host/` | The Host console substrate: execution profiles, files, flow namespaces, mail/task, capability loading, observation | root, `host/` |
-| Capabilities | `host-elevated/<name>/` | One capability per directory: its factory, runtime, doc and tests | root, `host/`, its own directory, `host-elevated/shared/` |
-| Shared capability helpers | `host-elevated/shared/` | Helpers used by two or more capabilities | root, `host/`, `host-elevated/shared/` |
+| Root | `server.mjs` | Process wiring: starts the gateway and Host | `shared/`, `gateway/`, `host/` |
+| Shared | `shared/` | Helpers used by more than one layer: deployment paths (`operator-root.mjs`), secrets (`load-secrets.mjs`), MCP config checks (`mcp-config-common.mjs`), the public origin and the product brand | `shared/` |
+| Gateway | `gateway/` | Network edge: HTTP, OAuth, trusted proxies, access logs, MCP mounts | `shared/`, `gateway/` |
+| Host kernel | `host/` | The Host console substrate: execution profiles, files, flow namespaces, mail/task, capability loading, observation | `shared/`, `host/` |
+| Capabilities | `host-elevated/<name>/` | One capability per directory: its factory, runtime, doc and tests | `shared/`, `host/`, its own directory, `host-elevated/shared/` |
+| Shared capability helpers | `host-elevated/shared/` | Helpers used by two or more capabilities | `shared/`, `host/`, `host-elevated/shared/` |
 | Tools | `scripts/` | Operator and developer commands | anything |
 | Vendored stand-ins | `vendor/<package>/` | Local replacements for a third-party dependency, installed through `overrides` in `package.json`; each says why it exists and when it can be removed | Node built-ins only |
 
@@ -34,7 +35,7 @@ The package root is this checkout: `host/`, `gateway/`, `skills/` and the
 rest of the source. The operator root holds one deployment's own files:
 `secrets.env`, `gateway_mcp.json`, `host_mcp.json`, `data/`, `.cache/` and the
 default capability directory `host-elevated/`. It is the package root unless
-`HOST_HOME` names another directory (`operator-root.mjs`). Code that reads or
+`HOST_HOME` names another directory (`shared/operator-root.mjs`). Code that reads or
 writes deployment files resolves them through `operatorPath()` or
 `hostCachePath()`, never relative to its own module.
 
@@ -50,7 +51,7 @@ name wins.
 - A feature for one website, application or domain (ChatGPT, YouTube,
   REAPER, a browser workflow) → a capability in `host-elevated/<name>/`.
 - Something two capabilities need → `host-elevated/shared/`.
-- Something the Host kernel and the gateway both need → a root module.
+- Something the Host kernel and the gateway both need → a module in `shared/`.
 - Probes, dumps and experiments → `.scratch/` (ignored), never in the tree.
 
 ## Host kernel

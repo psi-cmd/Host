@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { hostIcons } from "../host-brand.mjs";
+import { hostIcons } from "../shared/host-brand.mjs";
 import {
   APP_NAME,
   APP_VERSION,

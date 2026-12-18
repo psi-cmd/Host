@@ -37,8 +37,8 @@ import {
 } from "./gateway/oauth/provider.mjs";
 import { startLoopbackMcpServer } from "./gateway/loopback-mcp.mjs";
 import { createHttpForwarder } from "./gateway/http-forward.mjs";
-import { resolvePublicOrigin } from "./public-origin.mjs";
-import { HOST_DISPLAY_NAME, HOST_ICON_FILE, HOST_ICON_PATH } from "./host-brand.mjs";
+import { resolvePublicOrigin } from "./shared/public-origin.mjs";
+import { HOST_DISPLAY_NAME, HOST_ICON_FILE, HOST_ICON_PATH } from "./shared/host-brand.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
 import { loadOptionalGatewayMcpConfigFile, describeUpstream } from "./gateway/mcp/config.mjs";
 import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/discovery.mjs";

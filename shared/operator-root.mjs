@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 // gateway_mcp.json, host_mcp.json, data/, .cache/ and the default capability
 // directory. It is the package root unless HOST_HOME names another directory,
 // so a separate deployment repository can run this package unchanged.
-export const PACKAGE_ROOT = path.dirname(fileURLToPath(import.meta.url));
+export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export function resolveOperatorRoot(env = process.env) {
   const raw = env.HOST_HOME;

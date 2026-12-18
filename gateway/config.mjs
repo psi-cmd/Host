@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import { loadLocalSecrets } from "../load-secrets.mjs";
-import { operatorPath } from "../operator-root.mjs";
+import { loadLocalSecrets } from "../shared/load-secrets.mjs";
+import { operatorPath } from "../shared/operator-root.mjs";
 
 loadLocalSecrets();
 

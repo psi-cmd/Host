@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
-import { operatorPath } from "../operator-root.mjs";
+import { operatorPath } from "../shared/operator-root.mjs";
 
 const DEFAULT_FILE = operatorPath("secrets.env");
 const DEFAULT_CDP = "http://127.0.0.1:9222";
