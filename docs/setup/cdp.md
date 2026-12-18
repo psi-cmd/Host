@@ -3,7 +3,7 @@
 Applies to:
 
 - `host.cdp.list`, `host.cdp.attach`, `host.cdp.newPage`
-- `npm run secrets:chrome` and `npm run secrets:youtube` (`scripts/export-browser-secrets.mjs`)
+- `npm run secrets:chrome` and `npm run secrets:youtube` (`scripts/deploy/export-browser-secrets.mjs`)
 
 `host.cdp` never starts a browser. It attaches to a Chromium-based browser (Chrome, Edge) that is already running with remote debugging enabled, on `http://127.0.0.1:<CDP_PORT>` (default port 9222). When nothing listens there, calls fail with `HOST_CDP_UNAVAILABLE`.
 

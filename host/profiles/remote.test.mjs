@@ -76,7 +76,7 @@ async function startMockRemote({ oauth = false } = {}) {
 
 async function oauthCliLogin(url) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.resolve("scripts/host-remote-login.mjs"), "add", "host-oauth", "--url", url], {
+    const child = spawn(process.execPath, [path.resolve("scripts/deploy/host-remote-login.mjs"), "add", "host-oauth", "--url", url], {
       cwd: path.resolve("."), env: { ...process.env, HOST_REMOTE_TOKEN: "" }, stdio: ["ignore", "pipe", "pipe"]
     });
     const deadline = setTimeout(() => { child.kill(); reject(new Error("OAuth login CLI did not finish")); }, 12000);
@@ -97,7 +97,7 @@ async function oauthCliLogin(url) {
 
 function cli(args, env = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.resolve("scripts/host-remote-login.mjs"), ...args], {
+    const child = spawn(process.execPath, [path.resolve("scripts/deploy/host-remote-login.mjs"), ...args], {
       cwd: path.resolve("."), env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"]
     });
     let output = "", stderr = "";

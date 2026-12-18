@@ -14,7 +14,7 @@ can use. The [Host console](host-console.md), [gateway](gateway.md) and
 | Host kernel | `host/` | The Host console substrate: execution profiles, files, flow namespaces, mail/task, capability loading, observation | `shared/`, `host/` |
 | Capabilities | `host-elevated/<name>/` | One capability per directory: its factory, runtime, doc and tests | `shared/`, `host/`, its own directory, `host-elevated/shared/` |
 | Shared capability helpers | `host-elevated/shared/` | Helpers used by two or more capabilities | `shared/`, `host/`, `host-elevated/shared/` |
-| Tools | `scripts/` | Operator and developer commands | anything |
+| Deployment tools | `scripts/deploy/` | Build OCR, install Camoufox, configure remote Hosts and export browser credentials | anything |
 | Vendored stand-ins | `vendor/<package>/` | Local replacements for a third-party dependency, installed through `overrides` in `package.json`; each says why it exists and when it can be removed | Node built-ins only |
 
 Tests may import across layers. Capabilities never import each other; move

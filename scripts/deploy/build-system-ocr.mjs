@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../native/system-ocr/", import.meta.url));
+const root = fileURLToPath(new URL("../../native/system-ocr/", import.meta.url));
 const result = spawnSync(process.platform === "win32" ? "cargo.exe" : "cargo", ["build", "--release", "--manifest-path", path.join(root, "Cargo.toml")], {
   cwd: root,
   stdio: "inherit",

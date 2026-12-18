@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
-import { operatorPath } from "../shared/operator-root.mjs";
+import { operatorPath } from "../../shared/operator-root.mjs";
 
 const DEFAULT_FILE = operatorPath("secrets.env");
 const DEFAULT_CDP = "http://127.0.0.1:9222";
@@ -230,7 +230,7 @@ export async function exportFrozenYoutubeSecrets({ cdp = DEFAULT_CDP, file = DEF
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log("Usage: node scripts/export-browser-secrets.mjs [--dry-run] [--cdp=http://127.0.0.1:9222] [--file=secrets.env] [--include-youtube-live | --youtube-frozen]");
+    console.log("Usage: node scripts/deploy/export-browser-secrets.mjs [--dry-run] [--cdp=http://127.0.0.1:9222] [--file=secrets.env] [--include-youtube-live | --youtube-frozen]");
     return;
   }
   const result = opts.youtubeFrozen ? await exportFrozenYoutubeSecrets(opts) : await exportBrowserSecrets(opts);

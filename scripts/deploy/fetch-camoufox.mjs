@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { ensureCamoufoxInstallDir } from "../host/automation/browser.mjs";
+import { ensureCamoufoxInstallDir } from "../../host/automation/browser.mjs";
 
 const installDir = ensureCamoufoxInstallDir();
 const require = createRequire(import.meta.url);

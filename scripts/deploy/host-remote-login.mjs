@@ -4,7 +4,7 @@ import http from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { readRemoteHosts, removeRemoteHost, saveRemoteHost } from "../host/profiles/remote.mjs";
+import { readRemoteHosts, removeRemoteHost, saveRemoteHost } from "../../host/profiles/remote.mjs";
 
 const usage = `Usage:
   npm run host:remote -- add <host-profile> --url <remote-mcp-url> [--token <bearer-token>]
