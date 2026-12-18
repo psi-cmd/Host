@@ -44,28 +44,6 @@ test("default gateway MCP paths remain anchored at the repository root", () => {
 
 });
 
-test("a source README_FIRST path resolves against its config file's folder", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-readme-"));
-  try {
-    fs.mkdirSync(path.join(dir, "skills"));
-    fs.writeFileSync(path.join(dir, "skills", "manual.md"), "# Manual\n");
-    const file = path.join(dir, "gateway_mcp.json");
-    fs.writeFileSync(file, JSON.stringify({
-      sources: [{
-        id: "docs",
-        scope: "docs",
-        README_FIRST: "skills/manual.md",
-        upstream: { command: "node", args: ["server.mjs"], cwd: "." },
-        export: { writeViaPageBridge: ["*"] },
-      }],
-    }));
-    const config = loadOptionalGatewayMcpConfigFile(file, { warn() {} });
-    assert.equal(config.sources[0].README_FIRST, path.join(dir, "skills", "manual.md"));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("gateway config path is the env override, else gateway_mcp.json", () => {
   assert.equal(gatewayMcpConfigPath({ env: { MCP_GATEWAY_MCP_FILE: "a.json" } }), "a.json");
   assert.equal(gatewayMcpConfigPath({ env: {} }), DEFAULT_GATEWAY_MCP_FILE);
@@ -194,7 +172,7 @@ test("parseGatewayMcpConfig accepts stdio command/args/env like Cursor mcp.json"
             args: ["-y", "figma-console-mcp@latest"],
             env: { FIGMA_ACCESS_TOKEN: "${FIGMA_ACCESS_TOKEN}", ENABLE_MCP_APPS: "true" },
           },
-          export: { allowTools: ["*"], mcpDirectTools: ["get_figma_data"] },
+          export: { allowTools: ["get_figma_data"] },
         },
       ],
     });
@@ -553,14 +531,10 @@ test("health probe reports UP tools and DOWN unreachable sources", async () => {
       id: "fake-health",
       title: "FakeHealth",
       scope: "local.health",
-      README_FIRST: "",
-      upstream: { type: "http", url: upstream.url },
+        upstream: { type: "http", url: upstream.url },
       upstreamAuth: { type: "none" },
       export: {
-        allowTools: ["*"],
-        mcpDirectTools: ["echo_text"],
-        writeViaPageBridge: ["*"],
-        passWriteTools: [],
+        allowTools: ["echo_text"],
         serverInstructions: "",
         toolOverrides: {},
       },
@@ -569,8 +543,7 @@ test("health probe reports UP tools and DOWN unreachable sources", async () => {
       id: "dead",
       title: "Dead",
       scope: "local.dead",
-      README_FIRST: "",
-      upstream: { type: "http", url: "http://127.0.0.1:1/mcp" },
+        upstream: { type: "http", url: "http://127.0.0.1:1/mcp" },
       upstreamAuth: { type: "none" },
       export: { allowTools: ["*"], serverInstructions: "", toolOverrides: {} },
     };
@@ -579,8 +552,7 @@ test("health probe reports UP tools and DOWN unreachable sources", async () => {
 
     const [up, down] = await probeAllGatewayMcpHealth({ timeoutMs: 2000 });
     assert.equal(up.ok, true);
-    assert.deepEqual(up.plugin, ["echo_text"]);
-    assert.deepEqual(up.pageBridge, ["hidden_tool"]);
+    assert.deepEqual(up.tools, ["echo_text"]);
     assert.match(formatGatewayMcpHealthLog(up), /gateway MCP health \[local\.health\] UP/);
 
     assert.equal(down.ok, false);
@@ -603,7 +575,6 @@ test("gateway lists and calls a stdio upstream", async () => {
     id: "fake-stdio",
     title: "FakeStdio",
     scope: "local.stdio",
-    README_FIRST: "",
     upstream: {
       type: "stdio",
       command: process.execPath,
@@ -711,7 +682,6 @@ test("gateway automatically respawns a stdio upstream after it exits", async () 
       restart: true,
       disconnectHint: "The fake upstream lost its in-process state.",
     },
-    README_FIRST: "",
     upstream: {
       type: "stdio",
       command: process.execPath,
@@ -780,7 +750,6 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
       restart: true,
       disconnectHint: "The timed-out upstream lost its in-process state.",
     },
-    README_FIRST: "",
     upstream: {
       type: "stdio",
       command: process.execPath,
@@ -870,7 +839,6 @@ test("ensured stdio upstream retries after a temporarily occupied port", async (
     title: "RetryStdio",
     scope: "local.retry-stdio",
     ensure: { restart: true },
-    README_FIRST: "",
     upstream: {
       type: "stdio",
       command: process.execPath,
@@ -925,7 +893,6 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
     id: "js-shell",
     title: "Host Console",
     scope: "host",
-    README_FIRST: "",
     upstream: {
       type: "stdio",
       command: process.execPath,
@@ -1100,7 +1067,6 @@ test("restartGatewayMcpSessions respawns a stdio upstream without dropping the c
     id: "fake-stdio",
     title: "FakeStdio",
     scope: "local.stdio",
-    README_FIRST: "",
     upstream: {
       type: "stdio",
       command: process.execPath,

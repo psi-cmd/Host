@@ -17,20 +17,6 @@ export function gatewayMcpConfigPath({ env = process.env } = {}) {
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
-function validateNameList(value, label, { allowStar = false } = {}) {
-  if (value == null) return [];
-  if (!Array.isArray(value)) {
-    throw new Error(`${label} must be an array.`);
-  }
-  return value.map((name, index) => {
-    const text = assertNonEmptyString(name, `${label}[${index}]`);
-    if (!allowStar && text === "*") {
-      throw new Error(`${label}[${index}] must not be "*".`);
-    }
-    return text;
-  });
-}
-
 function inferUpstreamType(upstream) {
   if (typeof upstream.type === "string" && upstream.type.trim()) return upstream.type.trim();
   if (upstream.command) return "stdio";
@@ -252,20 +238,25 @@ function validateToolOverrides(rawOverrides, sourceLabel) {
   return toolOverrides;
 }
 
+// Options of the page bridge, which was removed; configs that still use them fail loudly.
+const REMOVED_EXPORT_KEYS = ["mcpDirectTools", "writeViaPageBridge", "passWriteTools", "exposedInReadme"];
+
 function validateExport(exportConfig, sourceLabel) {
   if (exportConfig == null) {
     return {
       allowTools: ["*"],
       serverInstructions: "",
       toolOverrides: {},
-      mcpDirectTools: [],
-      writeViaPageBridge: [],
-      passWriteTools: [],
-      exposedInReadme: [],
     };
   }
   if (typeof exportConfig !== "object" || Array.isArray(exportConfig)) {
     throw new Error(`${sourceLabel}: export must be an object.`);
+  }
+  const removed = REMOVED_EXPORT_KEYS.filter((key) => exportConfig[key] != null);
+  if (removed.length) {
+    throw new Error(
+      `${sourceLabel}: export.${removed.join(", export.")} belonged to the removed page bridge; use export.allowTools to choose the tools a mount exposes.`,
+    );
   }
   let allowTools = exportConfig.allowTools ?? ["*"];
   if (!Array.isArray(allowTools) || allowTools.length === 0) {
@@ -279,35 +270,12 @@ function validateExport(exportConfig, sourceLabel) {
     exportConfig.serverInstructions == null ? "" : String(exportConfig.serverInstructions);
 
   const toolOverrides = validateToolOverrides(exportConfig.toolOverrides, sourceLabel);
-  const mcpDirectTools = validateNameList(exportConfig.mcpDirectTools, `${sourceLabel}.export.mcpDirectTools`);
-  const writeViaPageBridge = validateNameList(exportConfig.writeViaPageBridge, `${sourceLabel}.export.writeViaPageBridge`, {
-    allowStar: true,
-  });
-  const passWriteTools = validateNameList(exportConfig.passWriteTools, `${sourceLabel}.export.passWriteTools`);
-  const exposedInReadme = validateNameList(
-    exportConfig.exposedInReadme,
-    `${sourceLabel}.export.exposedInReadme`,
-  );
 
   return {
     allowTools,
     serverInstructions,
     toolOverrides,
-    mcpDirectTools,
-    writeViaPageBridge,
-    passWriteTools,
-    exposedInReadme,
   };
-}
-
-function validateReadmeFirst(readmeFirst, sourceLabel, { configDir }) {
-  if (readmeFirst == null || readmeFirst === "") return "";
-  const relative = assertNonEmptyString(readmeFirst, `${sourceLabel}.README_FIRST`);
-  const resolved = path.resolve(configDir, relative);
-  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
-    throw new Error(`${sourceLabel}: README_FIRST file not found: ${resolved}`);
-  }
-  return resolved;
 }
 
 function parseGatewayMcpSource(entry, index, { filePath, configDir, seenIds, seenScopes }) {
@@ -338,11 +306,8 @@ function parseGatewayMcpSource(entry, index, { filePath, configDir, seenIds, see
     exportRaw = { ...exportRaw, toolOverrides: entry.toolOverrides };
   }
   const exportConfig = validateExport(exportRaw, sourceLabel);
-  const readmeFirstPath = validateReadmeFirst(entry.README_FIRST, sourceLabel, { configDir });
-  if (readmeFirstPath && exportConfig.writeViaPageBridge.length === 0) {
-    throw new Error(
-      `${sourceLabel}: README_FIRST requires export.writeViaPageBridge (e.g. ["*"] or an explicit write-tool list).`,
-    );
+  if (entry.README_FIRST != null) {
+    throw new Error(`${sourceLabel}: README_FIRST belonged to the removed page bridge; remove it.`);
   }
 
   const parsedUpstream = validateUpstream(entry.upstream, sourceLabel, { configDir });
@@ -388,7 +353,6 @@ function parseGatewayMcpSource(entry, index, { filePath, configDir, seenIds, see
     ensure,
     ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }),
     upstreamMeta: validateUpstreamMeta(entry.upstreamMeta, sourceLabel),
-    README_FIRST: readmeFirstPath,
     upstream: parsedUpstream,
     upstreamAuth,
     export: exportConfig,
@@ -509,44 +473,12 @@ export function toolAllowedByExport(exportConfig, toolName) {
   return allowTools.includes(toolName);
 }
 
-/** True when this write tool is explicitly passed through ChatGPT MCP (not page-bridge). */
-export function toolIsPassWrite(exportConfig, toolName) {
-  if (!toolAllowedByExport(exportConfig, toolName)) return false;
-  if (toolName === "README_FIRST" || toolName === "GET_FUNCTION_SCHEMA") return false;
-  return (exportConfig?.passWriteTools ?? []).includes(toolName);
-}
-
-/** True when this tool should stay on ChatGPT-facing MCP (not page-bridge writes). */
-export function toolExposedOnMcp(exportConfig, toolName) {
-  if (!toolAllowedByExport(exportConfig, toolName)) return false;
-  if (toolName === "README_FIRST" || toolName === "GET_FUNCTION_SCHEMA") return true;
-  if (toolIsPassWrite(exportConfig, toolName)) return true;
-  if (toolIsPageBridgeWrite(exportConfig, toolName)) return false;
-  const direct = exportConfig?.mcpDirectTools ?? [];
-  if (direct.length > 0) return direct.includes(toolName);
-  return true;
-}
-
-/** True when userscript/page-bridge may invoke this as a frontend write tool. */
-export function toolIsPageBridgeWrite(exportConfig, toolName) {
-  if (!toolAllowedByExport(exportConfig, toolName)) return false;
-  if (toolName === "README_FIRST" || toolName === "GET_FUNCTION_SCHEMA") return false;
-  if (toolIsPassWrite(exportConfig, toolName)) return false;
-  const writes = exportConfig?.writeViaPageBridge ?? [];
-  if (writes.length === 0) return false;
-  if (writes.includes("*")) {
-    const direct = exportConfig?.mcpDirectTools ?? [];
-    return !direct.includes(toolName);
-  }
-  return writes.includes(toolName);
-}
-
-/** ChatGPT-facing tool name; falls back to the upstream name. */
+/** The tool name clients see (northbound); falls back to the upstream name. */
 export function northboundToolName(source, upstreamName) {
   return source?.export?.toolOverrides?.[upstreamName]?.name || upstreamName;
 }
 
-/** Resolve a ChatGPT-facing name back to the upstream tool name for this source. */
+/** Resolve a northbound tool name back to the upstream tool name for this source. */
 export function resolveUpstreamToolName(source, northboundName) {
   const overrides = source?.export?.toolOverrides ?? {};
   if (overrides[northboundName]) return northboundName;
@@ -556,7 +488,7 @@ export function resolveUpstreamToolName(source, northboundName) {
   return northboundName;
 }
 
-/** Map ChatGPT-facing argument keys onto upstream keys (`argMap`: northbound → upstream). */
+/** Map northbound argument keys onto upstream keys (`argMap`: northbound → upstream). */
 export function remapToolArguments(source, upstreamName, args = {}) {
   const argMap = source?.export?.toolOverrides?.[upstreamName]?.argMap;
   if (!argMap || !args || typeof args !== "object" || Array.isArray(args)) return args ?? {};
@@ -568,11 +500,4 @@ export function remapToolArguments(source, upstreamName, args = {}) {
     delete out[from];
   }
   return out;
-}
-
-export function readReadmeFirstFile(source) {
-  if (!source?.README_FIRST) {
-    throw new Error(`Source "${source?.id || "?"}" has no README_FIRST file.`);
-  }
-  return fs.readFileSync(source.README_FIRST, "utf8");
 }

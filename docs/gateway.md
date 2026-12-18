@@ -6,7 +6,7 @@
 - `mcp/config.mjs` validates `gateway_mcp.json` and resolves repository-relative paths.
 - `mcp/gateway.mjs` manages southbound clients, catalog rewrites, and tool proxying.
 - `oauth/` contains provider storage and discovery helpers.
-- `logging/` contains HTTP access and page-bridge JSONL logging.
+- `logging/` contains HTTP access JSONL logging.
 - `http-forward.mjs` provides generic configured HTTP/Upgrade forwarding to loopback services. It has no HostLink-specific behavior.
 
 ## MCP icon
@@ -21,7 +21,7 @@ The Host stdio child starts its own loopback HTTP sidecar. That sidecar serves b
 
 HostLink transport does not own the target scheduler. Independent logical operations may remain in flight concurrently and are correlated by request or stream id; results may complete out of order. Serialization, main/UI-thread affinity, or other ordering constraints belong to the target runtime or to one logical stream, not to the connection.
 
-The ChatGPT Tools APP does not know the HostLink protocol. `gateway_mcp.json` contains a generic HTTP-forward mapping from the public `/host-link` prefix to the Host sidecar's loopback HTTP origin. The same config gives the stdio Host child the selected local port:
+The gateway does not know the HostLink protocol. `gateway_mcp.json` contains a generic HTTP-forward mapping from the public `/host-link` prefix to the Host sidecar's loopback HTTP origin. The same config gives the stdio Host child the selected local port:
 
 ```json
 {
@@ -106,7 +106,7 @@ Pi Web 0.16.0 is built for the origin root: its scripts, API calls and public as
 }
 ```
 
-HTTP upstreams must be loopback. Stdio upstreams accept Cursor-style `command`, `args`, `env`, and `cwd`; `${ENV_VAR}` interpolation uses the gateway environment. ChatGPT bearer tokens never pass through to an upstream. HTTP credentials use `upstreamAuth` (`none`, `bearer`, or `header`); stdio sources do not use it.
+HTTP upstreams must be loopback. Stdio upstreams accept Cursor-style `command`, `args`, `env`, and `cwd`; `${ENV_VAR}` interpolation uses the gateway environment. Client bearer tokens never pass through to an upstream. HTTP credentials use `upstreamAuth` (`none`, `bearer`, or `header`); stdio sources do not use it.
 
 Gateway-owned stdio sources may opt into supervision with
 `"ensure": { "restart": true, "disconnectHint": "..." }`. Unexpected child exits and
@@ -185,15 +185,8 @@ curl -sS -X POST "http://127.0.0.1:10820/v1/gateway-mcp/reload?scope=host"
 
 ## Export controls
 
-- `allowTools` selects upstream tools.
-- `mcpDirectTools` keeps selected read tools on MCP when writes are bridge-routed.
-- `writeViaPageBridge` hides selected writes from ChatGPT MCP and exposes them to the page bridge.
-- `passWriteTools` keeps selected writes as native ChatGPT MCP tools.
-- `README_FIRST` is a path relative to `gateway_mcp.json`; it creates a synthetic manual tool and requires `writeViaPageBridge`.
-- `exposedInReadme` embeds real upstream schemas for frequently used tools.
+- `allowTools` selects the upstream tools a mount exposes (default `["*"]`).
 - `toolOverrides` can change the northbound name, title, description, annotations, argument names, or displayed schema while calls are mapped back to the upstream contract.
-
-The gateway also provides `GET_FUNCTION_SCHEMA` for fetching real schemas on demand. A source may expose its own upstream `README_FIRST` instead of using the synthetic mechanism; Host does this.
 
 ## Retired tools
 

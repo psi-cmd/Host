@@ -50,18 +50,6 @@ export const NON_EXPIRING_TOKEN_EXPIRES_AT = 253402300799;
 export const OAUTH_STORE_FILE =
   process.env.MCP_OAUTH_STORE_FILE ?? operatorPath("data", "oauth-store.json");
 
-export const PAGE_BRIDGE_ENABLED = process.env.MCP_PAGE_BRIDGE_ENABLED !== "false";
-export const PAGE_BRIDGE_HOST = process.env.MCP_PAGE_BRIDGE_HOST ?? "127.0.0.1";
-export const PAGE_BRIDGE_PORT = Number(process.env.MCP_PAGE_BRIDGE_PORT ?? 8788);
-export const PAGE_BRIDGE_JSON_LIMIT = process.env.MCP_PAGE_BRIDGE_JSON_LIMIT ?? "5mb";
-export const PAGE_BRIDGE_ALLOWED_ORIGINS = (process.env.MCP_PAGE_BRIDGE_ALLOWED_ORIGINS ?? "https://chatgpt.com,https://chat.openai.com")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
-export const PAGE_BRIDGE_LOG_ENABLED = process.env.MCP_PAGE_BRIDGE_LOG_ENABLED !== "false";
-export const PAGE_BRIDGE_LOG_FILE =
-  process.env.MCP_PAGE_BRIDGE_LOG_FILE ?? operatorPath("data", "page-bridge.log.jsonl");
-export const PAGE_BRIDGE_LOG_PREVIEW_CHARS = Number(process.env.MCP_PAGE_BRIDGE_LOG_PREVIEW_CHARS ?? 1200);
 export const MCP_HTTP_LOG_ENABLED = process.env.MCP_HTTP_LOG_ENABLED !== "false";
 export const MCP_HTTP_LOG_CONSOLE = process.env.MCP_HTTP_LOG_CONSOLE !== "false";
 export const MCP_HTTP_LOG_FILE =

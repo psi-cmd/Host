@@ -10,7 +10,7 @@ ChatGPT / MCP client
         v
 server.mjs -- OAuth + HTTP MCP transport
         |
-        +-- gateway/        builtin tools, MCP mounts (gateway_mcp.json), page bridge
+        +-- gateway/        builtin tools, MCP mounts (gateway_mcp.json)
         +-- host/           isolated JavaScript Host console (stdio MCP)
         +-- host-elevated/  tracked project capabilities loaded by Host
 ```
@@ -77,7 +77,6 @@ The Host console is a stdio MCP mounted by the sample `gateway_mcp.json`. Call `
 
 - [Gateway and its MCP mounts](docs/gateway.md)
 - [Host console](docs/host-console.md)
-- [Local page bridge](docs/page-bridge.md)
 - [Operations, OAuth, state, and environment](docs/operations.md)
 - [Testing on a clean machine with Windows Sandbox](docs/sandbox-testing.md)
 - [Historical protocols](docs/legacy/)

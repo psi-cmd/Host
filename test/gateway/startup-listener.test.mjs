@@ -36,7 +36,7 @@ for (const launcher of launchers) {
       const env = {
         ...process.env, HOST_HOME: temp, PORT: String(port), HOST_SECRETS_FILE: path.join(temp, "no-secrets.env"),
         MCP_GATEWAY_MCP_FILE: path.join(temp, "gateway-mcp.json"), MCP_REQUIRE_AUTH: "false",
-        MCP_PAGE_BRIDGE_ENABLED: "false", MCP_LOOPBACK_ENABLED: "false",
+        MCP_LOOPBACK_ENABLED: "false",
         MCP_HTTP_LOG_ENABLED: "false", MCP_HTTP_LOG_CONSOLE: "false",
         MCP_OAUTH_STORE_FILE: path.join(temp, "oauth.json"), MCP_PUBLIC_ORIGIN: "http://localhost",
       };

@@ -25,7 +25,7 @@ All entry points default the public listener to `HOST=::` with dual-stack suppor
 accepting both IPv6 and IPv4 connections. All entry points respect explicit `HOST`
 and `PORT` settings; set `HOST=127.0.0.1` for IPv4 loopback or `HOST=0.0.0.0` for
 IPv4-only service. Run `node --run start` from the package directory (or one of its subdirectories); from another directory, use `node <path-to-Host>/server.mjs` or `npm --prefix <path-to-Host> start`.
-The page bridge and loopback MCP listeners keep their separate loopback defaults.
+The loopback MCP listener keeps its separate loopback default.
 
 ## OAuth
 
@@ -40,12 +40,11 @@ $env:MCP_REQUIRE_AUTH = "false"
 npm start
 ```
 
-ChatGPT connector testing requires a reachable HTTPS endpoint. Point `MCP_PUBLIC_ORIGIN` at a tunnel or real domain before starting the server.
+Remote MCP clients such as ChatGPT connectors require a reachable HTTPS endpoint. Point `MCP_PUBLIC_ORIGIN` at a tunnel or real domain before starting the server.
 
 ## Runtime state
 
 - `data/oauth-store.json` — persistent OAuth clients and tokens.
-- `data/page-bridge.log.jsonl` — page-bridge events and bounded previews.
 - `data/mcp-http.log.jsonl` — MCP HTTP access summaries without authorization values.
 - `.cache/host-apply/history.jsonl` — Host apply history (rotated into `history-<UTC>.jsonl` archives at `HOST_APPLY_LOG_MAX_BYTES`, default 64 MiB).
 - `.cache/host-mail/history.jsonl` — persistent Host receive-mail history.

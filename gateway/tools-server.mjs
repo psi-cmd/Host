@@ -12,7 +12,7 @@ import {
   getGatewayMcpSources,
   registerGatewayTools,
 } from "./mcp/gateway.mjs";
-import { resolveUpstreamToolName, toolExposedOnMcp } from "./mcp/config.mjs";
+import { resolveUpstreamToolName, toolAllowedByExport } from "./mcp/config.mjs";
 
 export function normalizeExposedScopes(scopes) {
   return new Set(normalizeScopeList(scopes));
@@ -25,20 +25,22 @@ export function requireToolScope(extra, scope, { enabled = authEnabled } = {}) {
   if (grantedScopes.includes(scope)) return;
 
   throw new Error(
-    `OAuth token is missing required scope "${scope}". Reconnect this ChatGPT app and enable that scope.`,
+    `OAuth token is missing required scope "${scope}". Reconnect the MCP client and grant that scope.`,
   );
 }
 
 /**
- * 挂载工具 (gateway_mcp source 暴露为 ChatGPT MCP 的) 按挂载 scope 校验。
- * 限定在当前 connector 上下文 (exposedScopes) 内, 避免不同挂载源的同名工具互相干扰。
- * @returns {{mounted: boolean, missing: string}} mounted=是否挂载工具; missing=缺失的挂载 scope ("" 表示满足)
+ * Mounted tools (gateway_mcp sources) are checked against their mount scope,
+ * limited to the scopes of the current connection (exposedScopes) so that
+ * same-named tools of different mounts do not interfere.
+ * @returns {{mounted: boolean, missing: string}} mounted: whether the tool is a
+ *   mounted one; missing: the mount scope still needed ("" when satisfied)
  */
 function mountedToolScopeInfo(toolName, grantedScopes = [], exposedScopes = []) {
   const exposingScopes = [];
   for (const source of getGatewayMcpSources()) {
     const upstreamName = resolveUpstreamToolName(source, toolName);
-    if (toolExposedOnMcp(source.export, upstreamName)) exposingScopes.push(source.scope);
+    if (toolAllowedByExport(source.export, upstreamName)) exposingScopes.push(source.scope);
   }
   if (exposingScopes.length === 0) return { mounted: false, missing: "" };
   const inContext =

@@ -22,9 +22,6 @@ import {
   MCP_PATH,
   normalizeScopeList,
   OAUTH_STORE_FILE,
-  PAGE_BRIDGE_ENABLED,
-  PAGE_BRIDGE_HOST,
-  PAGE_BRIDGE_PORT,
   port,
   registerMountScopes,
 } from "./config.mjs";
@@ -35,11 +32,10 @@ import {
   renderPasscodePage,
   safeAuthorizeReturnTo,
 } from "./gateway/oauth/provider.mjs";
-import { startPageBridgeServer } from "./gateway/page-bridge.mjs";
 import { startLoopbackMcpServer } from "./gateway/loopback-mcp.mjs";
 import { createHttpForwarder } from "./gateway/http-forward.mjs";
 import { resolvePublicOrigin } from "./public-origin.mjs";
-import { HOST_ICON_FILE, HOST_ICON_PATH } from "./host-brand.mjs";
+import { HOST_DISPLAY_NAME, HOST_ICON_FILE, HOST_ICON_PATH } from "./host-brand.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
 import { loadOptionalGatewayMcpConfigFile, describeUpstream } from "./gateway/mcp/config.mjs";
 import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/discovery.mjs";
@@ -207,7 +203,7 @@ function resourceNameForScopes(scopes) {
     const source = getSourceByScope(scopes[0]);
     if (source?.title) return source.title;
   }
-  return "ChatGPT Tools App";
+  return HOST_DISPLAY_NAME;
 }
 
 function sendAuthorizationServerMetadata(req, res) {
@@ -403,7 +399,7 @@ async function handleGatewayMcpReload(req, res) {
 
 app.get(["/", "/healthz"], (_req, res) => {
   res.type("text/plain").send(
-    `${APP_NAME} ${APP_VERSION}\nMCP endpoint: ${MCP_PATH}\nOAuth: ${authEnabled ? "enabled" : "disabled"}\nPage bridge: ${PAGE_BRIDGE_ENABLED ? `http://${PAGE_BRIDGE_HOST}:${PAGE_BRIDGE_PORT}` : "disabled"}\n`,
+    `${APP_NAME} ${APP_VERSION}\nMCP endpoint: ${MCP_PATH}\nOAuth: ${authEnabled ? "enabled" : "disabled"}\n`,
   );
 });
 
@@ -454,7 +450,7 @@ if (authEnabled) {
       issuerUrl,
       resourceServerUrl: mcpUrl,
       scopesSupported: [],
-      resourceName: "ChatGPT Tools App",
+      resourceName: HOST_DISPLAY_NAME,
       clientRegistrationOptions: {
         rateLimit: false,
       },
@@ -488,7 +484,6 @@ const httpServer = app.listen({ port, host, ipv6Only: false }, () => {
   console.log(`HTTP access log: ${MCP_HTTP_LOG_FILE}`);
 });
 httpForwarder.attach(httpServer);
-const pageBridgeServer = PAGE_BRIDGE_ENABLED ? startPageBridgeServer() : null;
 const loopbackMcpServer = MCP_LOOPBACK_ENABLED
   ? startLoopbackMcpServer({
       host: MCP_LOOPBACK_HOST,
@@ -508,7 +503,6 @@ async function shutdown(signal) {
   await closeAllGatewaySessions();
   await Promise.all([
     closeServer(httpServer),
-    closeServer(pageBridgeServer),
     closeServer(loopbackMcpServer),
   ]);
   process.exit(0);

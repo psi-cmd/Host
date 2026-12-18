@@ -57,7 +57,6 @@ test("HTTP gateway serves public image bytes and advertises HTTPS URL", { timeou
       MCP_AUTH_PASSCODE: "icon-test",
       MCP_PUBLIC_ORIGIN: "https://host.example.test",
       MCP_LOOPBACK_ENABLED: "false",
-      MCP_PAGE_BRIDGE_ENABLED: "false",
       MCP_HTTP_LOG_ENABLED: "false",
       MCP_HTTP_LOG_CONSOLE: "false",
       MCP_OAUTH_STORE_FILE: path.join(temp, "oauth.json"),
