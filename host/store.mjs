@@ -98,10 +98,16 @@ function archiveNamePattern(file) {
   return new RegExp(`^${escape(base)}-\\d{8}T\\d{6}(?:\\d{3})?Z${escape(ext)}$`);
 }
 
-function archivePathFor(file, date = new Date()) {
+// Two rotations in the same millisecond would rename onto one archive name and
+// overwrite it (losing its rows), so a taken name moves to the next free
+// millisecond, which keeps archives in time order.
+export function archivePathFor(file, date = new Date()) {
   const ext = path.extname(file);
-  const stamp = date.toISOString().replace(/[-:]/g, "").replace(".", "");
-  return path.join(path.dirname(file), `${path.basename(file, ext)}-${stamp}${ext}`);
+  for (let time = date.getTime(); ; time += 1) {
+    const stamp = new Date(time).toISOString().replace(/[-:]/g, "").replace(".", "");
+    const candidate = path.join(path.dirname(file), `${path.basename(file, ext)}-${stamp}${ext}`);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
 }
 
 function selectArchives(file, names) {

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { openDocument, openLog } from "./store.mjs";
+import { archivePathFor, openDocument, openLog } from "./store.mjs";
 
 let dir = "";
 
@@ -186,4 +186,19 @@ test("a failed append rejects without blocking later appends", async () => {
   const log = openLog(path.join(dir, "ok.jsonl"));
   await log.append({ i: 2 });
   assert.deepEqual(log.readSync(), [{ i: 2 }]);
+});
+
+test("rotations in the same millisecond get distinct archives in time order", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-store-archive-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "log.jsonl");
+  const at = new Date("2026-12-18T01:02:03.004Z");
+  const first = archivePathFor(file, at);
+  fs.writeFileSync(first, "{}\n");
+  const second = archivePathFor(file, at);
+  assert.notEqual(second, first);
+  assert.ok(path.basename(second) > path.basename(first));
+  fs.writeFileSync(second, "{}\n");
+  const log = openLog(file);
+  assert.deepEqual(await log.archives(), [first, second]);
 });
