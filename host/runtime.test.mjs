@@ -20,6 +20,7 @@ import {
   readHostFlowApplyActivity,
   runHostEdit,
 } from "./runtime.mjs";
+import { missingRequirement } from "../test/requirements.mjs";
 
 let mailStoreTestDir = "";
 let previousMailStoreFile;
@@ -231,7 +232,7 @@ return true;
   }
 });
 
-test("host.message can reach an already-running target apply before its result is wrapped", async (t) => {
+test("host.message can reach an already-running target apply before its result is wrapped", { skip: missingRequirement("pwsh") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows timing fixture uses windows-pwsh");
     return;
@@ -555,7 +556,7 @@ test("host.inbox.onMailAfterApply(null) cancels the armed hook", async () => {
   assert.deepEqual(cancelled.value, { cancelled: true });
 });
 
-test("onMailAfterApply survives later apply activity but cancels with warning when that active apply claims mail", async (t) => {
+test("onMailAfterApply survives later apply activity but cancels with warning when that active apply claims mail", { skip: missingRequirement("pwsh") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows timing fixture uses windows-pwsh");
     return;
@@ -650,7 +651,7 @@ return {
   }
 });
 
-test("Host file and process result strings can call seek directly", async (t) => {
+test("Host file and process result strings can call seek directly", { skip: missingRequirement("git-bash") }, async (t) => {
   const dir = runtimeTempDir(t, "seek-results");
   const file = path.join(dir, "long.txt");
   fs.writeFileSync(file, `${"before\n".repeat(80)}file needle\n${"after\n".repeat(80)}`, "utf8");
@@ -707,7 +708,7 @@ test("seek validation errors retain the allocated Host flow id", async () => {
   assert.match(caught.message, /must not be empty/);
 });
 
-test("host.run is one-shot: cwd does not continue to the next run", async (t) => {
+test("host.run is one-shot: cwd does not continue to the next run", { skip: missingRequirement("pwsh") }, async (t) => {
   const dir = runtimeTempDir(t, "oneshot");
   const marker = path.basename(dir);
   try {
@@ -774,7 +775,7 @@ return { normal, large, timeout, spawnError };
   }
 });
 
-test("persistent console exposes its terminal result across applies", async (t) => {
+test("persistent console exposes its terminal result across applies", { skip: missingRequirement("pwsh") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("persistent PowerShell fixture uses pwsh.exe");
     return;
@@ -833,7 +834,7 @@ test("persistent console exposes its terminal result across applies", async (t) 
   }
 });
 
-test("Windows Bash and PowerShell profiles execute their locked syntax", async (t) => {
+test("Windows Bash and PowerShell profiles execute their locked syntax", { skip: missingRequirement("git-bash", "pwsh") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
@@ -863,7 +864,7 @@ return { bash, pwsh, locked, catalog: host.environments };
   }
 });
 
-test("windows-bash raw bang preserves payloads beyond the Git Bash argv limit", async (t) => {
+test("windows-bash raw bang preserves payloads beyond the Git Bash argv limit", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Git Bash argv truncation is Windows-specific");
     return;
@@ -886,7 +887,7 @@ test("windows-bash raw bang preserves payloads beyond the Git Bash argv limit", 
   }
 });
 
-test("windows-pwsh-admin is built-in, console-only, and raw-bang-execution-only", async (t) => {
+test("windows-pwsh-admin is built-in, console-only, and raw-bang-execution-only", { skip: missingRequirement("pwsh") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
@@ -911,7 +912,7 @@ test("windows-pwsh-admin is built-in, console-only, and raw-bang-execution-only"
   }
 });
 
-test("run and console results suggest raw bang on shell parse failures, but raw bang itself does not", async (t) => {
+test("run and console results suggest raw bang on shell parse failures, but raw bang itself does not", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows Bash fixture is available only on Windows");
     return;
@@ -981,7 +982,7 @@ await new Promise(() => {});
   await closeAllHostSessions("test done");
 });
 
-test("windows-bash workspace accepts native Git Bash /c/... drive spelling", async (t) => {
+test("windows-bash workspace accepts native Git Bash /c/... drive spelling", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Git Bash drive spelling is Windows-specific");
     return;
@@ -1005,7 +1006,7 @@ return { workspace: host.workspace.get(), here: here.stdout.trim() };
   }
 });
 
-test("host.doc(\"profiles\") exposes advanced profile guidance while README keeps common built-ins inline", async () => {
+test("host.doc(\"profiles\") exposes advanced profile guidance while README keeps common built-ins inline", { skip: missingRequirement("wsl") }, async () => {
   const result = await runHostEdit(`return {
     doc: host.doc("profiles"),
     alias: typeof host.profiles.doc,
@@ -1142,7 +1143,7 @@ return await host.profiles.inject("${on}", { source });
   }
 });
 
-test("flow-local profiles route run, console, and bang through a registered execution adapter", async (t) => {
+test("flow-local profiles route run, console, and bang through a registered execution adapter", { skip: missingRequirement("pwsh") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("dynamic PowerShell fixture uses pwsh.exe");
     return;
@@ -1402,7 +1403,7 @@ return { ok, fail };
   assert.match(fail.stderr, /boom/);
 });
 
-test("bang run executes exact multiline Bash and PowerShell payloads and binds results", async (t) => {
+test("bang run executes exact multiline Bash and PowerShell payloads and binds results", { skip: missingRequirement("git-bash", "pwsh") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
@@ -1430,7 +1431,7 @@ test("bang run executes exact multiline Bash and PowerShell payloads and binds r
   }
 });
 
-test("bang run without a target returns a bounded implicit run record", async (t) => {
+test("bang run without a target returns a bounded implicit run record", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
@@ -1452,7 +1453,7 @@ test("bang run without a target returns a bounded implicit run record", async (t
   }
 });
 
-test("one unbound bang cell shares an 8k text budget across stdout and stderr", async (t) => {
+test("one unbound bang cell shares an 8k text budget across stdout and stderr", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
@@ -1481,7 +1482,7 @@ test("one unbound bang cell shares an 8k text budget across stdout and stderr", 
   }
 });
 
-test("multiple unbound bang cells share a 16k apply text budget", async (t) => {
+test("multiple unbound bang cells share a 16k apply text budget", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
@@ -1517,7 +1518,7 @@ test("multiple unbound bang cells share a 16k apply text budget", async (t) => {
   }
 });
 
-test("bang console creates, reuses, and persists only host.ns targets across applies", async (t) => {
+test("bang console creates, reuses, and persists only host.ns targets across applies", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
@@ -1569,7 +1570,7 @@ test("bang console creates, reuses, and persists only host.ns targets across app
   }
 });
 
-test("bang console rejects missing, non-console, mismatched, and closed targets", async (t) => {
+test("bang console rejects missing, non-console, mismatched, and closed targets", { skip: missingRequirement("git-bash", "pwsh") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
@@ -1604,7 +1605,7 @@ test("bang console rejects missing, non-console, mismatched, and closed targets"
   }
 });
 
-test("bang parsing is side-effect free and a failed bang call stops later JavaScript", async (t) => {
+test("bang parsing is side-effect free and a failed bang call stops later JavaScript", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
@@ -1641,7 +1642,7 @@ test("bang parsing is side-effect free and a failed bang call stops later JavaSc
   await closeAllHostSessions("test done");
 });
 
-test("windows-bash persistent session stays on its locked profile", async (t) => {
+test("windows-bash persistent session stays on its locked profile", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
@@ -1672,7 +1673,7 @@ return { profile: host.ns.gitbash.profile, status: here.status, stdout: here.std
   }
 });
 
-test("host.ns.console persists cwd; host.ns bag persists; JS locals do not", async (t) => {
+test("host.ns.console persists cwd; host.ns bag persists; JS locals do not", { skip: missingRequirement("pwsh") }, async (t) => {
   const dir = runtimeTempDir(t, "ns");
   const marker = path.basename(dir);
   try {
@@ -1710,7 +1711,7 @@ return { nType: typeof n, flag: host.ns.flag, stdout: here.stdout, output: host.
   }
 });
 
-test("host.open extras close when the apply returns; namespace console does not", async () => {
+test("host.open extras close when the apply returns; namespace console does not", { skip: missingRequirement("pwsh") }, async () => {
   try {
     const first = await runHostEdit(`
 const sh = await host.open({ on: "windows-pwsh" });
@@ -1729,7 +1730,7 @@ return { extraId: sh.id, consoleId: host.ns.console.id, listed };
   }
 });
 
-test("host.open hung on host.ns survives; unhung extra does not", async (t) => {
+test("host.open hung on host.ns survives; unhung extra does not", { skip: missingRequirement("pwsh") }, async (t) => {
   const dir = runtimeTempDir(t, "hung");
   const marker = path.basename(dir);
   try {
@@ -1793,7 +1794,7 @@ return { keptId: kept.id, droppedId: dropped.id, pid: kept.pid, once, listed: aw
   }
 });
 
-test("host.close drops hung consoles on this id", async () => {
+test("host.close drops hung consoles on this id", { skip: missingRequirement("pwsh") }, async () => {
   try {
     const first = await runHostEdit(`
 const sh = await host.open({ on: "windows-pwsh" });
@@ -1883,7 +1884,7 @@ test("host.run and host.open reject missing on and old kind/distro", async () =>
   );
 });
 
-test("normalizeSpawnProfile requires on", () => {
+test("normalizeSpawnProfile requires on", { skip: missingRequirement("git-bash") }, () => {
   assert.equal(normalizeSpawnProfile({ on: "windows-bash" }).profile, "windows-bash");
   assert.throws(() => normalizeSpawnProfile({}), /on is required/);
   assert.throws(() => normalizeSpawnProfile({ kind: "pwsh" }), /use on, not kind\/distro/);

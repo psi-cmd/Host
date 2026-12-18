@@ -50,7 +50,9 @@ test("HostLink retires a registered WebSocket profile after three unanswered Pin
   socket.write(maskedHandshake("silent-heartbeat"));
   await waitFor(() => listConnectedProfiles().some((p) => p.on === "silent-heartbeat"));
   await waitFor(() => !listConnectedProfiles().some((p) => p.on === "silent-heartbeat"));
-  assert.equal(socket.destroyed, true);
+  // The server closes the connection; the client socket is destroyed once it
+  // has processed that close, which can lag the profile retirement.
+  await waitFor(() => socket.destroyed);
 });
 
 test("HostLink keeps a healthy WebSocket profile while Pong replies arrive", async (t) => {

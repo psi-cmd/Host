@@ -18,6 +18,7 @@ import {
 } from "./apply-log.mjs";
 import { handleHostApplyTool, handleReadmeFirstTool, resolveReadmeFirst } from "./mcp.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
+import { missingRequirement } from "../test/requirements.mjs";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -273,7 +274,7 @@ test("handleHostApplyTool records a successful apply; runHostEdit does not", asy
   assert.equal(readJsonl(logFile).length, 1);
 });
 
-test("handleHostApplyTool logs the original bang source and its API category", async (t) => {
+test("handleHostApplyTool logs the original bang source and its API category", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("windows environment profile is unavailable");
     return;

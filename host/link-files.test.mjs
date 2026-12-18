@@ -13,6 +13,7 @@ import {
   detachConnectedProfile,
   runHostEdit,
 } from "./runtime.mjs";
+import { missingRequirement } from "../test/requirements.mjs";
 
 function memoryBackend(seed = {}) {
   const files = new Map(Object.entries(seed));
@@ -155,7 +156,7 @@ test("HostLink replace keeps host.replace's exact-match contract", async () => {
   assert.equal(text("/r/a.txt"), "1 two 1\n");
 });
 
-test("host.replace routes to a connected profile instead of the Host filesystem", async (t) => {
+test("host.replace routes to a connected profile instead of the Host filesystem", { skip: missingRequirement("git-bash") }, async (t) => {
   const name = "replace-files-test";
   const connectionId = "replace-files-test-connection";
   const shellExe = process.platform === "win32"
@@ -195,7 +196,7 @@ test("host.replace routes to a connected profile instead of the Host filesystem"
   assert.equal(result.value.text, "if(TQLLM_BW)\n  list(APPEND ARCH ${TQLLM_BW_ARCH})\nendif()\n");
 });
 
-test("connected profile raw bang write and patch lower through the profile shell", async (t) => {
+test("connected profile raw bang write and patch lower through the profile shell", { skip: missingRequirement("git-bash") }, async (t) => {
   const name = "bang-files-test";
   const connectionId = "bang-files-test-connection";
   const shellExe = process.platform === "win32"
@@ -240,7 +241,7 @@ test("connected profile raw bang write and patch lower through the profile shell
   assert.equal(result.value.text, "'single' \"double\" `tick` ${literal}\nnew\n");
 });
 
-test("connected pwsh profile raw bang write and patch use built-in PowerShell file primitives", { skip: process.platform !== "win32" }, async (t) => {
+test("connected pwsh profile raw bang write and patch use built-in PowerShell file primitives", { skip: process.platform !== "win32" || missingRequirement("pwsh") }, async (t) => {
   const name = "bang-files-pwsh-test";
   const connectionId = "bang-files-pwsh-test-connection";
   attachConnectedProfile(name, {

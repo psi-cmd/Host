@@ -15,6 +15,7 @@ import {
 } from "./mcp.mjs";
 import { readHostDoc } from "./docs.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
+import { missingRequirement } from "../test/requirements.mjs";
 
 function runInlineModule(source) {
   return new Promise((resolve, reject) => {
@@ -229,7 +230,7 @@ test("host apply failure traceback distinguishes a completed write from a later 
   }
 });
 
-test("raw bang patch failures return the exact hunk diagnosis and bang referent", async () => {
+test("raw bang patch failures return the exact hunk diagnosis and bang referent", { skip: missingRequirement("git-bash") }, async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "host-bang-patch-trace-"));
   const normalized = directory.replace(/\\/g, "/");
   fs.writeFileSync(path.join(directory, "a.txt"), "actual\n", "utf8");

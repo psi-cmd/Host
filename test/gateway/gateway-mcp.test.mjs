@@ -35,6 +35,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { missingRequirement } from "../requirements.mjs";
 
 test("default gateway MCP paths remain anchored at the repository root", () => {
   const expectedConfig = fileURLToPath(new URL("../../gateway_mcp.json", import.meta.url));
@@ -917,7 +918,7 @@ test("ensured stdio upstream retries after a temporarily occupied port", async (
   }
 });
 
-test("js-shell stdio mount exposes native host_apply with an edit argument", async () => {
+test("js-shell stdio mount exposes native host_apply with an edit argument", async (t) => {
   const fixture = fileURLToPath(new URL("../../host/mcp.mjs", import.meta.url));
   const mailTestDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-gateway-mail-"));
   const source = {
@@ -1052,7 +1053,11 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
     assert.match(soughtPayload.value, /gateway needle/);
     assert.ok(soughtPayload.value.length <= 300);
 
-    if (process.platform === "win32") {
+    // The raw bang cell runs on windows-bash; without Git Bash this part is
+    // reported as a diagnostic instead of failing the rest of the test.
+    const bashMissing = missingRequirement("git-bash");
+    if (bashMissing) t.diagnostic(`windows-bash raw bang skipped: ${bashMissing}`);
+    if (process.platform === "win32" && !bashMissing) {
       const rawSource = [
         "! windows-bash run shot",
         "printf '%s\\n' \"$(pwd)\" '${literal}' `printf raw`",

@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import test from "node:test";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { missingRequirement } from "../../test/requirements.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-remote-test-"));
 process.env.HOST_REMOTE_FILE = path.join(dir, "hosts.json");
@@ -107,7 +108,7 @@ function cli(args, env = {}) {
   });
 }
 
-test("remote Host login, profile discovery, raw nested bang, persistent remote flow, and traceback", async (t) => {
+test("remote Host login, profile discovery, raw nested bang, persistent remote flow, and traceback", { skip: missingRequirement("git-bash") }, async (t) => {
   const mock = await startMockRemote();
   t.after(async () => {
     await closeAllHostSessions("remote test completed");

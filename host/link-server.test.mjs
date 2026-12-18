@@ -861,8 +861,10 @@ test("Windows PowerShell bootstrap connects with ClientWebSocket", { skip: proce
 
   const treePidPath = path.join(dir, "tree-child.pid");
   const escapedTreePidPath = treePidPath.replaceAll("'", "''");
+  // Long enough for a loaded machine to start the nested powershell.exe and
+  // write its pid before the deliberate timeout (the child sleeps 30 s).
   const treeResult = await host.run(
-    { on: "win-ws", timeoutMs: 2000, maxOutputChars: 4000 },
+    { on: "win-ws", timeoutMs: 6000, maxOutputChars: 4000 },
     `$child = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoLogo','-NoProfile','-Command','Start-Sleep -Seconds 30'; Set-Content -LiteralPath '${escapedTreePidPath}' -NoNewline -Value $child.Id; Wait-Process -Id $child.Id`,
   );
   assert.equal(treeResult.error?.code, "HOST_COMMAND_TIMEOUT", childStderr);

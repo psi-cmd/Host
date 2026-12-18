@@ -14,6 +14,7 @@ import {
   renderElevatedCatalog,
 } from "./elevated.mjs";
 import { closeAllHostSessions, HostEditError, runHostEdit } from "./runtime.mjs";
+import { missingRequirement } from "../test/requirements.mjs";
 
 const SEARCH_FACTORY = `async ({ host }) => {
   const label = "alpha";
@@ -579,7 +580,7 @@ return await host.ns.ping.ping();
   assert.equal(result.value.hostId, result.id);
 });
 
-test("factory Node resolves npm -g sharp", async () => {
+test("factory Node resolves npm -g sharp", { skip: missingRequirement("npm-global-sharp") }, async () => {
   const result = await runHostEdit(`
 await host.elevated.register({
   name: "sharp-ping",

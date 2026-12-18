@@ -14,6 +14,7 @@ import {
   withPathLocks,
 } from "./fs.mjs";
 import { applyChunksToText, detectNewline, parsePatch, PatchParseError, seekSequence } from "./v4a.mjs";
+import { missingRequirement } from "../test/requirements.mjs";
 
 const UBUNTU_FILE_ENV = Object.freeze({ on: "wsl-ubuntu", platform: "wsl", distro: "Ubuntu", user: "dev" });
 const WINDOWS_FILE_ENV = Object.freeze({ on: "windows-bash", platform: "windows", distro: "Windows", user: "Windows" });
@@ -223,7 +224,7 @@ return { workspace: host.workspace.get(), once, all, uniqueErr, text: src.text, 
   });
 });
 
-test("file APIs share the leading { on } environment profile", async (t) => {
+test("file APIs share the leading { on } environment profile", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("windows environment profile is unavailable");
     return;
@@ -252,7 +253,7 @@ return { text: read.text, legacyError };
   });
 });
 
-test("bang write preserves the exact body and supports spaces in a workspace-relative path", async (t) => {
+test("bang write preserves the exact body and supports spaces in a workspace-relative path", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("windows environment profile is unavailable");
     return;
@@ -273,7 +274,7 @@ test("bang write preserves the exact body and supports spaces in a workspace-rel
   });
 });
 
-test("bang patch sends a complete V4A payload through the existing atomic patch API", async (t) => {
+test("bang patch sends a complete V4A payload through the existing atomic patch API", { skip: missingRequirement("git-bash") }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("windows environment profile is unavailable");
     return;
@@ -465,7 +466,7 @@ return 1;
   });
 });
 
-test("host.run without cwd uses workspace after set", async () => {
+test("host.run without cwd uses workspace after set", { skip: missingRequirement("git-bash") }, async () => {
   await withTempDir(async (dir) => {
     const result = await runHostEdit(`
 host.workspace.set(${JSON.stringify(dir)});

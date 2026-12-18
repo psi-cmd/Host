@@ -9,6 +9,7 @@ import {
   sniffAudioMime,
   sniffImageMime,
 } from "./observe.mjs";
+import { missingRequirement } from "../test/requirements.mjs";
 
 export const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -170,7 +171,7 @@ test("mcpContentFromHostEdit emits audio content", () => {
   assert.equal(mcp.content[1].data, WAV_EMPTY.toString("base64"));
 });
 
-test("audio observations convert FLAC once into ordered, gain-matched PCM16 channels", async () => {
+test("audio observations convert FLAC once into ordered, gain-matched PCM16 channels", { skip: missingRequirement("ffmpeg") }, async () => {
   const { execFileSync } = await import("node:child_process");
   const { prepareObservedAudio } = await import("./observe-audio.mjs");
   const input = Buffer.alloc(12);

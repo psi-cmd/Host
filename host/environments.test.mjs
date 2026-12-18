@@ -12,6 +12,7 @@ import {
   wslEnvironmentOn,
 } from "./environments.mjs";
 import { normalizeSpawnProfile, runHostEdit } from "./runtime.mjs";
+import { missingRequirement } from "../test/requirements.mjs";
 
 test("wslEnvironmentOn slugs the real distro name", () => {
   assert.equal(wslEnvironmentOn("Ubuntu"), "wsl-ubuntu");
@@ -19,7 +20,7 @@ test("wslEnvironmentOn slugs the real distro name", () => {
   assert.equal(wslEnvironmentOn("docker-desktop"), "wsl-docker-desktop");
 });
 
-test("resolveHostEnvironment maps locked Windows profiles", (t) => {
+test("resolveHostEnvironment maps locked Windows profiles", { skip: missingRequirement("git-bash", "pwsh") }, (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows profiles are available only on Windows");
     return;
@@ -71,7 +72,7 @@ test("requireProfileLine requires ({ on }, line)", () => {
   assert.equal(parsed.profile.timeoutMs, 8_000);
 });
 
-test("normalizeSpawnProfile requires on and lists the catalog on unknown", () => {
+test("normalizeSpawnProfile requires on and lists the catalog on unknown", { skip: missingRequirement("git-bash") }, () => {
   assert.throws(() => normalizeSpawnProfile({}), /on is required/);
   if (process.platform !== "win32") return;
   const win = normalizeSpawnProfile({ on: "windows-bash" });
