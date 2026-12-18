@@ -79,8 +79,9 @@ The Host console is a stdio MCP mounted by the sample `gateway_mcp.json`. Call `
 - [Host console](docs/host-console.md)
 - [Local page bridge](docs/page-bridge.md)
 - [Operations, OAuth, state, and environment](docs/operations.md)
+- [Testing on a clean machine with Windows Sandbox](docs/sandbox-testing.md)
 - [Historical protocols](docs/legacy/)
 
 ## Repository rules
 
-Disposable probes and captures belong under ignored `.scratch/` and must not be committed. Runtime capability data belongs under ignored `.cache/host-elevated/`; credentials remain in ignored `secrets.env`. Retained historical material belongs under `docs/legacy/` and must be marked non-current.
+Disposable probes and captures belong under ignored `.scratch/` and must not be committed; a helper worth reusing becomes a tracked tool under `scripts/`. Runtime capability data belongs under ignored `.cache/host-elevated/`; credentials remain in ignored `secrets.env`. Retained historical material belongs under `docs/legacy/` and must be marked non-current.
