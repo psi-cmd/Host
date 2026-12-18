@@ -73,6 +73,10 @@ The gateway has no builtin tools or builtin OAuth scopes; every scope is a `gate
 
 No `scope` query means no tools are exposed. Repeated and comma-separated values are accepted. Tool descriptors retain action-specific security metadata, and calls are checked independently of catalog exposure.
 
+## Loopback listener for local agents
+
+For coding agents on the same machine, the gateway also serves MCP on a loopback-only listener, `http://127.0.0.1:8790/mcp?scope=<scope>` by default. The `scope` query is mandatory there: `/mcp` without it is rejected instead of exposing an aggregate catalog, and several scopes are served only when requested explicitly (`?scope=host,figma`). The listener uses the same in-process gateway and per-scope upstream sessions as the public endpoint, so `?scope=host` reaches the same Host upstream rather than starting another Host. Configure it with `MCP_LOOPBACK_ENABLED`, `MCP_LOOPBACK_HOST` and `MCP_LOOPBACK_PORT`.
+
 ## `gateway_mcp.json`
 
 Each source declares a unique `scope` and either a loopback HTTP upstream or a stdio command. Top-level `httpForwards` optionally maps public path prefixes to loopback HTTP origins; request paths are preserved by default and standard WebSocket Upgrade traffic is proxied transparently. Set `stripPrefix: true` on a route to remove its public prefix for both HTTP and Upgrade requests (`/pi-web` and `/pi-web/` become `/`, `/pi-web/api/x?q=1` becomes `/api/x?q=1`). This does not rewrite response bodies, redirects, or cookies. The default file is `gateway_mcp.json` in the operator root; override it with `MCP_GATEWAY_MCP_FILE`.
