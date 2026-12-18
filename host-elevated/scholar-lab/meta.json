@@ -12,6 +12,15 @@
       "kind": "npm",
       "name": "playwright-core",
       "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "file",
+      "name": [
+        "~/.cache/camoufox/version.json",
+        "%CAMOUFOX_INSTALL_DIR%/version.json"
+      ],
+      "hint": "Download the Camoufox browser with npm run browser:camoufox.",
+      "doc": "host/bootstrap/browser.md"
     }
   ]
 }

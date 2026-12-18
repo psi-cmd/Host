@@ -587,3 +587,19 @@ test("camoufox Myuri input preserves locator clicks and switches on retained pag
   assert.equal(second.value.filter(e => e.type === "mousemove").length, 1);
   assert.deepEqual(second.value.at(-1), { type: "mousemove", x: 40, y: 40 });
 });
+
+test("a missing Camoufox browser fails with HOST_BROWSER_UNAVAILABLE and the fetch command", async (t) => {
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "host-camoufox-missing-"));
+  const previous = process.env.CAMOUFOX_INSTALL_DIR;
+  process.env.CAMOUFOX_INSTALL_DIR = empty;
+  t.after(async () => {
+    await closeAllHostSessions("test done");
+    if (previous === undefined) delete process.env.CAMOUFOX_INSTALL_DIR;
+    else process.env.CAMOUFOX_INSTALL_DIR = previous;
+    fs.rmSync(empty, { recursive: true, force: true });
+  });
+  await assert.rejects(
+    () => runHostEdit(`return await host.browser.launch({ engine: "camoufox", userDataDir: ${JSON.stringify(path.join(empty, "profile"))} });`),
+    (error) => error.code === "HOST_BROWSER_UNAVAILABLE" && /npm run browser:camoufox/.test(error.message),
+  );
+});

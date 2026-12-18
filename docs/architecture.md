@@ -17,6 +17,7 @@ says which one is wrong.
 | Capabilities | `host-elevated/<name>/` | One capability per directory: its factory, runtime, doc and tests | root, `host/`, its own directory, `host-elevated/shared/` |
 | Shared capability helpers | `host-elevated/shared/` | Helpers used by two or more capabilities | root, `host/`, `host-elevated/shared/` |
 | Tools | `scripts/` | Operator and developer commands | anything |
+| Vendored stand-ins | `vendor/<package>/` | Local replacements for a third-party dependency, installed through `overrides` in `package.json`; each says why it exists and when it can be removed | Node built-ins only |
 
 Tests may import across layers. Capabilities never import each other; move
 the shared part to `host-elevated/shared/` instead.

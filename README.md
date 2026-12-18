@@ -39,6 +39,8 @@ Copy-Item secrets.env.example secrets.env
 npm start
 ```
 
+`npm run browser:camoufox` downloads the Camoufox browser used by `host.browser`, `doi-article` and `scholar-lab`.
+
 The development endpoint is `http://localhost:8787/mcp`. OAuth is enabled by default. For local unauthenticated debugging only:
 
 ```powershell

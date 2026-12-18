@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { registerErrorMessageCode } from "./errors.mjs";
+import { HostError, registerErrorMessageCode } from "./errors.mjs";
 import { installPlaywrightHumanizer } from "./humanizer.mjs";
 
 // Close reason given to the old context and browser when Host restarts a
@@ -163,7 +163,11 @@ function applyPlaywrightTimeouts(target, timeoutMs) {
 
 async function defaultLaunchFirefox(launchOpts, pwTimeout) {
   if (!isCamoufoxInstalled()) {
-    throw new Error("Camoufox browser payload is missing; see host/bootstrap/browser.md for the required local browser installation.");
+    throw new HostError(
+      "HOST_BROWSER_UNAVAILABLE",
+      `The Camoufox browser is not installed in ${ensureCamoufoxInstallDir()}. Run npm run browser:camoufox in the Host repository to download it (see host/bootstrap/browser.md), or launch with { engine: "chrome" } to use an installed Google Chrome.`,
+      { details: { engine: "camoufox", installDir: ensureCamoufoxInstallDir() } },
+    );
   }
   ensureCamoufoxInstallDir();
   const { launchOptions } = await import("camoufox-js");

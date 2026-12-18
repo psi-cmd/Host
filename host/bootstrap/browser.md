@@ -30,7 +30,8 @@ Required browser payload:
 
 - A fetched Camoufox browser installation. The JavaScript package alone is not sufficient.
 - By default Host expects it under the Camoufox cache rooted at `~/.cache/camoufox`; `CAMOUFOX_INSTALL_DIR` may override the install directory.
-- `camoufox-js` provides the browser-fetch operation. Host does not fetch the browser automatically.
+- Download it with `npm run browser:camoufox`, which runs `camoufox-js`'s fetch into the directory Host checks. Running `npx camoufox-js fetch` directly installs into a different per-user cache directory unless `CAMOUFOX_INSTALL_DIR` is set. Host does not fetch the browser automatically.
+- Until it is installed, `host.browser.launch({ engine: "camoufox" })` fails with `HOST_BROWSER_UNAVAILABLE`, and the `doi-article` and `scholar-lab` capabilities are listed with `ready: false`.
 
 ## Runtime behavior
 
