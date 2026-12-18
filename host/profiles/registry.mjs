@@ -65,12 +65,14 @@ export function resolveProfile(opts = {}, flowProfiles = null) {
  * profiles; built-ins this machine lacks come last with available: false.
  */
 export function listProfileInfos(flowProfiles = null) {
+  // Built-ins first (available, then those this machine cannot provide), then
+  // HostLink, remote Hosts and flow-local profiles.
   return [
     ...listHostEnvironments().map(localProfileInfo),
+    ...listUnavailableHostEnvironments().map((item) => ({ ...item, dynamic: false, capabilities: [] })),
     ...listConnectedProfiles(),
     ...listRemoteHostProfiles(),
     ...[...(flowProfiles?.values?.() ?? [])].map((profile) => adapterProfileDriver(profile).info),
-    ...listUnavailableHostEnvironments().map((item) => ({ ...item, dynamic: false, capabilities: [] })),
   ];
 }
 
@@ -82,7 +84,10 @@ export function profileInfo(name, flowProfiles = null) {
   const remote = remoteHostProfileDriver(on);
   if (remote) return remote.info;
   const builtin = listHostEnvironments().find((item) => item.on === on);
-  return builtin ? localProfileInfo(builtin) : null;
+  if (builtin) return localProfileInfo(builtin);
+  // A built-in this machine cannot provide answers with the same row list() shows.
+  const unavailable = listUnavailableHostEnvironments().find((item) => item.on === on);
+  return unavailable ? { ...unavailable, dynamic: false, capabilities: [] } : null;
 }
 
 /** A flow-local profile may not replace a built-in or shadow a HostLink profile. */

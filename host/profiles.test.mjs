@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { listHostEnvironments } from "./environments.mjs";
+import { listHostEnvironments, listUnavailableHostEnvironments } from "./environments.mjs";
 import { attachConnectedProfile, closeAllHostSessions, detachConnectedProfile, runHostEdit } from "./runtime.mjs";
 
 // These tests pin the observable profile surface (listing rows, resolution
@@ -69,11 +69,15 @@ return {
   environments: host.environments.filter((row) => names.includes(row.on) || !row.dynamic && !row.connected),
   get: Object.fromEntries([...names, "windows-pwsh", "tp-missing"].map((name) => [name, host.profiles.get(name)])),
 };`);
-    const builtins = listHostEnvironments().map((item) => ({
-      ...item,
-      dynamic: false,
-      capabilities: item.on === "windows-pwsh-admin" ? ["console"] : ["run", "console", "files", "workspace"],
-    }));
+    const builtins = [
+      ...listHostEnvironments().map((item) => ({
+        ...item,
+        dynamic: false,
+        capabilities: item.on === "windows-pwsh-admin" ? ["console"] : ["run", "console", "files", "workspace"],
+      })),
+      // Built-ins this machine cannot provide follow the available ones.
+      ...listUnavailableHostEnvironments().map((item) => ({ ...item, dynamic: false, capabilities: [] })),
+    ];
     const expected = [
       ...builtins,
       {
