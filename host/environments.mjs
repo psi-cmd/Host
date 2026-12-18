@@ -31,9 +31,11 @@ function decodeWslList(stdout) {
 export function listWslDistros() {
   if (listedDistros) return listedDistros;
   try {
+    // stderr is dropped: without WSL, wsl.exe prints an install notice there.
     const result = execFileSync("wsl.exe", ["-l", "-q"], {
       encoding: "buffer",
       windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
     });
     listedDistros = decodeWslList(result)
       .split(/\r?\n/)
@@ -116,7 +118,7 @@ export function resolveGitBashExe() {
 
   const candidates = [];
   try {
-    const output = execFileSync("where.exe", ["git"], { encoding: "utf8", windowsHide: true });
+    const output = execFileSync("where.exe", ["git"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     for (const gitExe of output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)) {
       candidates.push(...gitBashCandidatesFromGitExe(gitExe));
     }
