@@ -20,7 +20,7 @@
         "%CAMOUFOX_INSTALL_DIR%/version.json"
       ],
       "hint": "Download the Camoufox browser with npm run browser:camoufox.",
-      "doc": "host/bootstrap/browser.md"
+      "doc": "docs/setup/browser.md"
     }
   ]
 }

@@ -78,4 +78,4 @@ desktop.process(...).window(...), desktop.windows(selector), and window.matches(
 
 ## Diagnostics
 
-host.gui.status() checks the worker. Optional local prerequisites are documented under host/bootstrap/. For the GUI worker, run bun install under host/gui-worker/; HOST_BUN_BIN selects a non-PATH Bun executable.
+host.gui.status() checks the worker. Optional local prerequisites are documented under docs/setup/. For the GUI worker, run bun install under host/gui-worker/; HOST_BUN_BIN selects a non-PATH Bun executable.

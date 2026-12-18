@@ -41,7 +41,7 @@ async function fetchJson(url, { timeoutMs = DEFAULT_CDP_HTTP_TIMEOUT_MS, method 
     // Nothing listens on the port: no browser was started with remote debugging.
     if (error instanceof TypeError && /fetch failed/i.test(error.message)) {
       const origin = new URL(url).origin;
-      throw new HostError("HOST_CDP_UNAVAILABLE", `No browser is listening for DevTools at ${origin}. host.cdp attaches only to a Chrome or Edge started with --remote-debugging-port and its own --user-data-dir (see host/bootstrap/cdp.md); host.browser.launch({ engine: "chrome" }) needs no setup.`, { cause: error, details: { url: origin } });
+      throw new HostError("HOST_CDP_UNAVAILABLE", `No browser is listening for DevTools at ${origin}. host.cdp attaches only to a Chrome or Edge started with --remote-debugging-port and its own --user-data-dir (see docs/setup/cdp.md); host.browser.launch({ engine: "chrome" }) needs no setup.`, { cause: error, details: { url: origin } });
     }
     throw error;
   } finally {

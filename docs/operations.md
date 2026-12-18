@@ -61,7 +61,7 @@ Remote MCP clients such as ChatGPT connectors require a reachable HTTPS endpoint
 - `.cache/host-apply/history.jsonl` — Host apply history (rotated into `history-<UTC>.jsonl` archives at `HOST_APPLY_LOG_MAX_BYTES`, default 64 MiB).
 - `.cache/host-mail/history.jsonl` — persistent Host receive-mail history.
 - `.cache/host-elevated/<name>/` — ignored project capability runtime data.
-- `.cache/browser-profiles/<engine>/<name>/` — `host.browser` profiles (cookies, logins); `main` is the default. See [host/bootstrap/browser.md](../host/bootstrap/browser.md).
+- `.cache/browser-profiles/<engine>/<name>/` — `host.browser` profiles (cookies, logins); `main` is the default. See [docs/setup/browser.md](setup/browser.md).
 - `secrets.env` — ignored credentials and local tokens.
 
 Gateway data (`data/oauth-store.json`, `data/mcp-http.log.jsonl`) is anchored to the operator root too; the paths are set in `gateway/config.mjs`.

@@ -198,7 +198,7 @@ test("load checks meta.json requires and list reports readiness", async (t) => {
   };
   withRequires("needs-tool", [
     "free-text note, never checked",
-    { kind: "exe", name: "host-test-missing-tool-7f3a", hint: "Install the tool.", doc: "host/bootstrap/tool.md" },
+    { kind: "exe", name: "host-test-missing-tool-7f3a", hint: "Install the tool.", doc: "docs/setup/tool.md" },
     { kind: "secret", name: ["HOST_TEST_ABSENT_KEY", "HOST_TEST_REQUIRES_SECRET"] },
     { kind: "platform", name: [process.platform] },
     { kind: "npm", name: "host-test-missing-package-7f3a", optional: true },
@@ -216,7 +216,7 @@ test("load checks meta.json requires and list reports readiness", async (t) => {
     () => runHostEdit(`return await host.elevated.load("needs-tool");`),
     (error) => error.code === "HOST_CAPABILITY_UNAVAILABLE"
       && /Install the tool\./.test(error.message)
-      && /host\/bootstrap\/tool\.md/.test(error.message),
+      && /docs\/setup\/tool\.md/.test(error.message),
   );
   const ok = await runHostEdit(`return (await (await host.elevated.load("has-all")).search("q")).label;`);
   assert.equal(ok.value, "alpha");

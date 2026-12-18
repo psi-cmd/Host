@@ -205,7 +205,7 @@ async function defaultLaunchFirefox(launchOpts, pwTimeout) {
   if (!isCamoufoxInstalled()) {
     throw new HostError(
       "HOST_BROWSER_UNAVAILABLE",
-      `The Camoufox browser is not installed in ${ensureCamoufoxInstallDir()}. Run npm run browser:camoufox in the Host repository to download it (see host/bootstrap/browser.md), or launch with { engine: "chrome" } to use an installed Google Chrome.`,
+      `The Camoufox browser is not installed in ${ensureCamoufoxInstallDir()}. Run npm run browser:camoufox in the Host repository to download it (see docs/setup/browser.md), or launch with { engine: "chrome" } to use an installed Google Chrome.`,
       { details: { engine: "camoufox", installDir: ensureCamoufoxInstallDir() } },
     );
   }
