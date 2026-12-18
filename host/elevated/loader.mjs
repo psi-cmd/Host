@@ -167,7 +167,8 @@ export function storedSourceToRegisterable(source) {
 }
 
 function factoryModuleHref(file, instance = "") {
-  const resolved = path.resolve(file);
+  // Match Node's resolved child URLs even through aliases such as macOS /var.
+  const resolved = instance ? fs.realpathSync.native(file) : path.resolve(file);
   const stat = fs.statSync(resolved);
   const url = pathToFileURL(resolved);
   url.searchParams.set("v", stat.mtimeMs + "-" + stat.size);

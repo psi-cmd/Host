@@ -122,12 +122,15 @@ test("importElevatedFactory refreshes the full transitive capability module grap
   fs.writeFileSync(value, `export const value = "one";
 `);
 
-  const firstFactory = await importElevatedFactory(entry, { instance: "graph-one" });
+  const alias = path.join(libraryDir, "graph-alias");
+  fs.symlinkSync(dir, alias, process.platform === "win32" ? "junction" : "dir");
+  const linkedEntry = path.join(alias, "create.mjs");
+  const firstFactory = await importElevatedFactory(linkedEntry, { instance: "graph-one" });
   assert.equal((await firstFactory({})).value, "one");
 
   fs.writeFileSync(value, `export const value = "two";
 `);
-  const secondFactory = await importElevatedFactory(entry, { instance: "graph-two" });
+  const secondFactory = await importElevatedFactory(linkedEntry, { instance: "graph-two" });
   assert.equal((await secondFactory({})).value, "two");
 });
 

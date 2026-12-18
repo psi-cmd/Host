@@ -42,7 +42,7 @@ For a detailed discussion of the architectural trade-offs and design motivations
 
 The primary Host implementation is developed and tested on Windows 10/11 with Node.js 22, Git for Windows, and PowerShell 7. WSL is optional.
 
-[Native Bash profiles](docs/setup/profiles.md#native-linux-and-macos) support commands, persistent consoles and files. Linux has been tested in WSL. macOS support is experimental.
+[Native Bash profiles](docs/setup/profiles.md#native-linux-and-macos) support commands, persistent consoles and files. These profiles have been tested on Linux in WSL and on Apple silicon with macOS 15.
 
 The architecture is intended to be portable through execution profiles and platform adapters. Native support for other platforms (Linux and Mac) is not yet validated through the author's daily workflows; contributions are welcome. Other platforms can already participate as connected execution targets.
 

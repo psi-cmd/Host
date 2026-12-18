@@ -16,7 +16,9 @@ Restart Host after adding a WSL distribution so it discovers the new profile. Se
 
 Run Node.js 22+ and install dependencies on the target system. In WSL, use Linux Node and a separate Linux checkout. Run `npm ci` and `node --run start` there. Verify `/bin/bash --version` or set `HOST_BASH_EXE` to an absolute executable path in the service environment. Restart after changing the setting.
 
-Look for `linux-bash` or `macos-bash` in `host.profiles.list()`. Check `pwd` with that profile. These shells inherit the service environment and skip login files. They support commands, persistent consoles and local files. Windows desktop automation is platform-specific. macOS verification is pending.
+Look for `linux-bash` or `macos-bash` in `host.profiles.list()`. Check `pwd` with that profile. These shells inherit the service environment and skip login files. They support commands, persistent consoles and local files. Windows desktop automation is platform-specific.
+
+On macOS, the system Bash 3.2 works for this profile. Run `node -v` and `npm -v` from the shell that starts Host. If you start it through HostLink, that shell may have a different `PATH` from your interactive terminal. Include the Node installation's `bin` directory before running setup or starting the gateway.
 
 ## Remote execution
 
