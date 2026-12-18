@@ -14,7 +14,7 @@ host/native/build-darwin.sh all
 
 This writes `host/native-bin/darwin-arm64.v4` and `host/native-bin/darwin-x86_64.v4`.
 
-Through a Cloudflare-proxied origin the helper is slow: each message takes a second or more and file transfers can stall, although the HostLink logic is the same one that answers in tens of milliseconds over a LAN `ws://` origin. The Python bridge does not show this on the same path. Use a LAN or direct origin for the native macOS client.
+Through a Cloudflare-proxied origin every HostLink client is slow (about a second per short command, and from some networks stalled file transfers); the Python bridge measured the same, on IPv4 and IPv6. Over a LAN `ws://` origin the helper answers in tens of milliseconds. Prefer a LAN or direct origin.
 
 ## Windows / WinPE / WinRE
 

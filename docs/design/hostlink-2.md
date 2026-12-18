@@ -83,9 +83,10 @@ All of them change in one step:
 **macOS without Python.** The `darwin-*.v3` binaries spoke HostLink/1 and are
 deleted; `darwin-*.v4` replace them and are built on a Mac. A server without
 them makes `connect.sh` on a Mac without a working `python3` stop with a
-message. Through Cloudflare the native helper's NSURLSession WebSocket is slow
-(a second or more per message, stalled transfers) where the Python bridge is
-not, so native macOS clients should use a LAN or direct origin.
+message. Through the Cloudflare-proxied origin every client is slow (Python
+and native alike, IPv4 and IPv6: about a second per short command, and from
+some networks stalled transfers), so clients should use a LAN or direct origin
+where they can.
 
 **Figma.** The Figma bridge borrows HostLink/1's newline-delimited codec
 (`#host/link-message.mjs`) for its plugin connection. It moves to one JSON
