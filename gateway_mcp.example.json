@@ -8,7 +8,7 @@
       "upstreamMeta": {
         "host/realm": {
           "name": "project",
-          "README_FIRST": "skills/host-console.md",
+          "README_FIRST": "skills/host/README.md",
           "workspace": { "on": "windows-bash", "cwd": "C:/src/project" }
         }
       },

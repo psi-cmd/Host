@@ -133,7 +133,7 @@ under its own scope:
   "upstreamMeta": {
     "host/realm": {
       "name": "project",
-      "README_FIRST": "skills/host-realms/project.md",
+      "README_FIRST": "skills/realms/project.md",
       "workspace": { "on": "windows-bash", "cwd": "C:/src/project" }
     }
   },

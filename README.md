@@ -237,7 +237,7 @@ Potential uses include browser JavaScript, scientific application sessions such 
 
 Host-to-Host connections are a separate mechanism: authenticated remote Hosts accept complete applies and maintain their own flow contexts.
 
-See [Profiles and Host Link](skills/host-profiles.md).
+See [Profiles and Host Link](skills/host/profiles.md).
 
 ### Mail & Tasks
 
@@ -329,8 +329,8 @@ Coming soon: a binary-analysis case study with StrataRE Embedded.
 
 ## Documentation
 
-- [Runtime manual](skills/host-console.md) — distributed through `README_FIRST()`.
-- [Execution profiles](skills/host-profiles.md)
+- [Runtime manual](skills/host/README.md) — distributed through `README_FIRST()`.
+- [Execution profiles](skills/host/profiles.md)
 - [Architecture](docs/architecture.md)
 - [Gateway](docs/gateway.md) and [Operations](docs/operations.md)
 - [Subsystem reference](skills/host/)

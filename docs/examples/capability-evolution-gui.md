@@ -83,7 +83,7 @@ const r = await host.run({
    "host/docs.test.mjs host/export-readme-first.test.mjs; " +
    "git diff --check -- host/gui.mjs host/desktop.mjs " +
    "host/gui-worker/worker.mjs host/gui.test.mjs host/apply-log.mjs " +
-   "host/apply-log.test.mjs skills/host-console.md skills/host/automation.md");
+   "host/apply-log.test.mjs skills/host/README.md skills/host/automation.md");
 return {status:r.status,stdout:r.stdout,stderr:r.stderr};
 
 /* Output (selected stdout)

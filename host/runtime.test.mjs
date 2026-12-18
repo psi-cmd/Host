@@ -1022,7 +1022,7 @@ test("host.doc(\"profiles\") exposes advanced profile guidance while README keep
   assert.ok(result.value.profiles.some((profile) => profile.on === "windows-pwsh"));
   assert.ok(result.value.profiles.some((profile) => profile.on.startsWith("wsl-")));
 
-  const readme = fs.readFileSync(new URL("../skills/host-console.md", import.meta.url), "utf8");
+  const readme = fs.readFileSync(new URL("../skills/host/README.md", import.meta.url), "utf8");
   assert.match(readme, /`windows-bash`/);
   assert.match(readme, /`windows-pwsh`/);
   assert.match(readme, /`wsl-<distro>`/);

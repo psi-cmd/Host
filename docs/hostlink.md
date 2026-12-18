@@ -1,6 +1,6 @@
 # HostLink internals
 
-How HostLink and the profile helpers are implemented. Agents get the behavior they rely on from `skills/host-profiles.md` (`host.doc("profiles")`); this document is for people changing the code. Bootstrap endpoints and how the gateway forwards them are in [gateway.md](gateway.md).
+How HostLink and the profile helpers are implemented. Agents get the behavior they rely on from `skills/host/profiles.md` (`host.doc("profiles")`); this document is for people changing the code. Bootstrap endpoints and how the gateway forwards them are in [gateway.md](gateway.md).
 
 ## Transport
 

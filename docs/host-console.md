@@ -4,10 +4,10 @@ The Host console is an independent stdio MCP implemented in `host/`, commonly mo
 
 ## Documentation ownership
 
-[Startup instructions](../skills/host-console.md) contain flow setup, the complete basics (running commands, consoles, files, results), behavior-critical rules, the topic index generated from `host/docs.mjs`, and the generated capability catalog. `README_FIRST()` exposes these rules and indexes directly; `host.doc()` also lists the core topics. `host.doc(topic)` synchronously reads one topic; unknown names fail with `HOST_DOC_TOPIC_UNKNOWN` and the available names. There is no filesystem-path input.
+[Startup instructions](../skills/host/README.md) contain flow setup, the complete basics (running commands, consoles, files, results), behavior-critical rules, the topic index generated from `host/docs.mjs`, and the generated capability catalog. `README_FIRST()` exposes these rules and indexes directly; `host.doc()` also lists the core topics. `host.doc(topic)` synchronously reads one topic; unknown names fail with `HOST_DOC_TOPIC_UNKNOWN` and the available names. There is no filesystem-path input.
 
 - [Runtime](../skills/host/runtime.md): reserved namespace keys, failure details, seek options.
-- [Profiles](../skills/host-profiles.md): `host.doc("profiles")` returns this document: admin/UAC consoles, adapters and SSH, remote Hosts, HostLink, and profile helpers.
+- [Profiles](../skills/host/profiles.md): `host.doc("profiles")` returns this document: admin/UAC consoles, adapters and SSH, remote Hosts, HostLink, and profile helpers.
 - [Bang grammar](../skills/host/bang.md), [files](../skills/host/files.md), [messaging/Self](../skills/host/messaging.md), and [tasks](../skills/host/tasks.md).
 - [Observations](../skills/host/observe.md), [browser/desktop](../skills/host/automation.md), and [Frida](../skills/host/frida.md).
 - [Nested MCP](../skills/host/mcp.md), [capability authoring](../skills/host/elevated.md), and [operator REPL](../skills/host/attach.md).

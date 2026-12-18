@@ -30,7 +30,7 @@ import { bindFlowRealm, parseHostRealm, readFlowRealm, resolveCallRealm } from "
 
 export const HOST_APPLY_TOOL_NAME = "host_apply";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
-const HOST_SKILL_PATH = fileURLToPath(new URL("../skills/host-console.md", import.meta.url));
+const HOST_SKILL_PATH = fileURLToPath(new URL("../skills/host/README.md", import.meta.url));
 const README_PINNED_HEADING = "## Pinned invariants";
 
 const BANG_ESCAPING_HINT =
