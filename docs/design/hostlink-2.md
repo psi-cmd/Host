@@ -88,15 +88,9 @@ and native alike, IPv4 and IPv6: about a second per short command, and from
 some networks stalled transfers), so clients should use a LAN or direct origin
 where they can.
 
-**Figma.** The Figma bridge borrows HostLink/1's newline-delimited codec
-(`#host/link-message.mjs`) for its plugin connection. It moves to one JSON
-message per WebSocket message as well (`host-elevated/figma/bridge.mjs` and
-`plugin/ui.html`), so `link-message.mjs` can be deleted. Its messages stay its
-own; it does not adopt JSON-RPC.
-
-The Host-internal open (`Upgrade: hostlink` at `/__host-link/open`,
-`host/link/proxy.mjs`, the `HOSTLINK/1 READY <shell>` line) never leaves the
-machine. It keeps its shape; only its prefix becomes `HOSTLINK/2`.
+The internal connection opened by [the local proxy](../../host/link/proxy.mjs)
+uses `Upgrade: hostlink` at `/__host-link/open` and a
+`HOSTLINK/2 READY <shell>` line. This handshake stays on the local machine.
 
 ## Connection
 
@@ -371,8 +365,6 @@ The HTTP transport carries no binary data; execution results are JSON.
   lanes, interruption and cancellation on the Host side, and
   `host/testing/fake-hostlink-remote.mjs` is the scriptable remote the server
   tests use.
-- The Figma bridge tests check that each WebSocket message is one JSON object
-  and that newline-joined objects are rejected, not split.
 - The macOS native helper and the POSIX bridge's shells were checked by hand
   on a Mac (macOS 15, arm64): runs, concurrent runs, consoles, exact-byte and
   empty files, patch, and missing files, over a LAN origin. The Wolfram bootstrap was checked by hand
