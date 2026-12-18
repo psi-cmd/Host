@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import crypto from "node:crypto";
 import net from "node:net";
-import { frameHostLinkCommand, normalizeHostLinkShell } from "./link-profile.mjs";
+import { frameHostLinkCommand, normalizeHostLinkShell } from "./profile.mjs";
 
 const HOST_LINK_INTERNAL_OPEN_PATH = "/__host-link/open";
 

@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createHostLinkFileOps } from "../link-files.mjs";
+import { createRemoteFileOps } from "./file-ops.mjs";
 import { buildPowerShellStdinOneShotCommand, PROFILE_PROTOCOLS } from "./protocols.mjs";
 
 // SSH helpers (host.profiles.helpers.ssh) build flow-local profile adapters:
@@ -166,7 +166,7 @@ function createSshScpFileOps(ssh, { shell, remoteExe }) {
       if (result.status !== 0) throw sshTransferError("SSH remove failed for " + remotePath, result);
     },
   });
-  return createHostLinkFileOps({ fileOps: raw });
+  return createRemoteFileOps({ fileOps: raw });
 }
 
 function createSshBashProfile(input = {}) {

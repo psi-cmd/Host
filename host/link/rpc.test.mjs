@@ -7,7 +7,7 @@ import {
   encodeBinaryMessage,
   HOST_LINK_BINARY,
   HostLinkRpcError,
-} from "./link-rpc.mjs";
+} from "./rpc.mjs";
 
 // A WebSocket stand-in whose sends complete only when the test flushes them,
 // the way ws reports a send once its bytes reach the socket.

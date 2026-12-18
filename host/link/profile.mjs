@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
-import { psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
+import { psSingleQuote, shSingleQuote } from "../shell-quote.mjs";
 
-const LINK_PROXY = fileURLToPath(new URL("./link-proxy.mjs", import.meta.url));
+const LINK_PROXY = fileURLToPath(new URL("./proxy.mjs", import.meta.url));
 
 function defaultEnd(marker) {
   return new RegExp(`\\n?${marker}:(\\d+)\\r?\\n?`);

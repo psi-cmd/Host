@@ -7,8 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { startHostLinkServer } from "./link-server.mjs";
-import { createHostApi, listConnectedProfiles } from "./runtime.mjs";
+import { startHostLinkServer } from "./server.mjs";
+import { createHostApi, listConnectedProfiles } from "../runtime.mjs";
 
 // Bootstrap URLs must come from the test's own listener, not the operator's
 // deployment origin that secrets.env may set.

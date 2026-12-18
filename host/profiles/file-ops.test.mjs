@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  applyHostLinkPatch,
-  createHostLinkFileOps,
-} from "./link-files.mjs";
+  applyRemotePatch,
+  createRemoteFileOps,
+} from "./file-ops.mjs";
 import {
   attachConnectedProfile,
   detachConnectedProfile,
   runHostEdit,
-} from "./runtime.mjs";
+} from "../runtime.mjs";
 
 function memoryBackend(seed = {}) {
   const files = new Map(Object.entries(seed));
@@ -32,7 +32,7 @@ function memoryBackend(seed = {}) {
   };
 }
 
-test("HostLink V4A patch preflights then applies add update delete and move", async () => {
+test("Remote V4A patch preflights then applies add update delete and move", async () => {
   const backend = memoryBackend({
     "keep.txt": "old\n",
     "gone.txt": "bye\n",
@@ -54,7 +54,7 @@ test("HostLink V4A patch preflights then applies add update delete and move", as
     "+added",
     "*** End Patch",
   ].join("\n");
-  const result = await applyHostLinkPatch(patch, backend);
+  const result = await applyRemotePatch(patch, backend);
   assert.equal(backend.files.get("keep.txt"), "new\n");
   assert.equal(backend.files.get("add.txt"), "added\n");
   assert.equal(backend.files.get("moved.txt"), "moved\n");
@@ -66,7 +66,7 @@ test("HostLink V4A patch preflights then applies add update delete and move", as
   assert.deepEqual(result.deleted, [{ path: "gone.txt" }]);
 });
 
-test("HostLink V4A patch hunk mismatch performs no remote mutations", async () => {
+test("Remote V4A patch hunk mismatch performs no remote mutations", async () => {
   const backend = memoryBackend({ "a.txt": "actual\n", "b.txt": "stable\n" });
   const patch = [
     "*** Begin Patch",
@@ -80,7 +80,7 @@ test("HostLink V4A patch hunk mismatch performs no remote mutations", async () =
     "+nope",
     "*** End Patch",
   ].join("\n");
-  await assert.rejects(() => applyHostLinkPatch(patch, backend), /Failed to find expected lines/i);
+  await assert.rejects(() => applyRemotePatch(patch, backend), /Failed to find expected lines/i);
   assert.equal(backend.files.get("a.txt"), "actual\n");
   assert.equal(backend.files.get("b.txt"), "stable\n");
   assert.deepEqual(backend.writes, []);
@@ -108,9 +108,9 @@ function memoryFileOps(seed = {}) {
   };
 }
 
-test("HostLink replace keeps host.replace's exact-match contract", async () => {
+test("Remote replace keeps host.replace's exact-match contract", async () => {
   const fileOps = memoryFileOps({ "/r/a.txt": "one two one\n", "/r/b.txt": "alpha\n" });
-  const ops = createHostLinkFileOps({ fileOps });
+  const ops = createRemoteFileOps({ fileOps });
   const text = (path) => fileOps.files.get(path).toString("utf8");
 
   assert.deepEqual(await ops.replace("/r/b.txt", "alpha", "beta"), { path: "/r/b.txt", bytes: 5, replaced: 1 });

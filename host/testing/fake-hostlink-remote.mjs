@@ -2,7 +2,7 @@
 // subprotocol, sends hostlink.hello, and hands every request, notification
 // and binary message to the test.
 import WebSocket from "ws";
-import { decodeBinaryMessage, encodeBinaryMessage, HOST_LINK_SUBPROTOCOL } from "../link-rpc.mjs";
+import { decodeBinaryMessage, encodeBinaryMessage, HOST_LINK_SUBPROTOCOL } from "../link/rpc.mjs";
 
 /**
  * @param {object} options

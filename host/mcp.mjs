@@ -10,7 +10,7 @@ import { z } from "zod";
 import { HOST_DOC_INDEX_TOKEN, renderHostDocIndex } from "./docs.mjs";
 import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated.mjs";
 import { startHostAttachServer } from "./attach-server.mjs";
-import { startHostLinkServer } from "./link-server.mjs";
+import { startHostLinkServer } from "./link/server.mjs";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
 import { logHostApply, logHostReadme } from "./apply-log.mjs";
 import { runCapabilityStartupHooks } from "./capability-startup.mjs";

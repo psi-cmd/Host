@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
-import { executionOutcome, executionTimeoutError, newConnectionId } from "./link-endpoint.mjs";
-import { HOST_LINK_ERROR, HostLinkRpcError, rpcError, rpcRequest, rpcResult } from "./link-rpc.mjs";
+import { executionOutcome, executionTimeoutError, newConnectionId } from "./endpoint.mjs";
+import { HOST_LINK_ERROR, HostLinkRpcError, rpcError, rpcRequest, rpcResult } from "./rpc.mjs";
 
 // HTTPS long-poll transport for execution worlds that cannot hold a WebSocket
 // (Wolfram). Bodies are HostLink/2 JSON-RPC messages; the session travels in

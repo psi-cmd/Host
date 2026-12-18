@@ -6,10 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import test from "node:test";
-import { startHostLinkServer } from "./link-server.mjs";
-import { createHostApi, listConnectedProfiles } from "./runtime.mjs";
-import { describeActiveHostLinkTransfers } from "./profiles/hostlink.mjs";
-import { connectFakeHostLinkRemote, fakeFileStore } from "./testing/fake-hostlink-remote.mjs";
+import { startHostLinkServer } from "./server.mjs";
+import { createHostApi, listConnectedProfiles } from "../runtime.mjs";
+import { describeActiveHostLinkTransfers } from "../profiles/hostlink.mjs";
+import { connectFakeHostLinkRemote, fakeFileStore } from "../testing/fake-hostlink-remote.mjs";
 
 // Bootstrap URLs must come from the test's own listener, not the operator's
 // deployment origin that secrets.env may set.

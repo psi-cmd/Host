@@ -5,7 +5,7 @@ import {
   createHostLinkProfileAdapter,
   frameHostLinkCommand,
   normalizeHostLinkShell,
-} from "./link-profile.mjs";
+} from "./profile.mjs";
 
 test("HostLink accepts cmd as a Windows shell", () => {
   assert.equal(normalizeHostLinkShell("cmd"), "cmd");

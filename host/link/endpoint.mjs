@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { HOST_LINK_ERROR, HostLinkRpcError } from "./link-rpc.mjs";
+import { HOST_LINK_ERROR, HostLinkRpcError } from "./rpc.mjs";
 
 // Primitives shared by every HostLink endpoint kind (message shells,
 // WebSocket execution worlds and HTTP-poll execution worlds).

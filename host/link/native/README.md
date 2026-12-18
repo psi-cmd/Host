@@ -9,10 +9,10 @@ HostLink has native zero-runtime helpers for clean recovery/minimal environments
 Build the Darwin artifacts on macOS with Xcode Command Line Tools:
 
 ```sh
-host/native/build-darwin.sh all
+host/link/native/build-darwin.sh all
 ```
 
-This writes `host/native-bin/darwin-arm64.v4` and `host/native-bin/darwin-x86_64.v4`.
+This writes `host/link/native-bin/darwin-arm64.v4` and `host/link/native-bin/darwin-x86_64.v4`.
 
 Through a Cloudflare-proxied origin every HostLink client is slow (about a second per short command, and from some networks stalled file transfers); the Python bridge measured the same, on IPv4 and IPv6. Over a LAN `ws://` origin the helper answers in tens of milliseconds. Prefer a LAN or direct origin.
 
@@ -28,12 +28,12 @@ With MinGW-w64 GCC available, build it from cmd with:
 host\native\build-windows.cmd
 ```
 
-This writes `host/native-bin/windows-x86_64.v4.exe`. Set `CC` or `HOST_LINK_NATIVE_OUT` to override the compiler or output directory.
+This writes `host/link/native-bin/windows-x86_64.v4.exe`. Set `CC` or `HOST_LINK_NATIVE_OUT` to override the compiler or output directory.
 
 ## Serving and bootstrap behavior
 
-`host/native-bin/` is the default helper directory; `HOST_LINK_NATIVE_DIR` may point elsewhere. Host scans that directory on each helper/bootstrap request and hashes the current artifact at request time. Adding or replacing a protocol-versioned helper therefore does not require restarting the Host sidecar.
+`host/link/native-bin/` is the default helper directory; `HOST_LINK_NATIVE_DIR` may point elsewhere. Host scans that directory on each helper/bootstrap request and hashes the current artifact at request time. Adding or replacing a protocol-versioned helper therefore does not require restarting the Host sidecar.
 
-Bootstrap templates under `host/link-scripts/` are also read on demand, so changes to `connect.sh`, `connect.ps1`, `connect.cmd`, or the embedded Python bridge take effect on the next HTTP request without a Host restart.
+Bootstrap templates under `host/link/scripts/` are also read on demand, so changes to `connect.sh`, `connect.ps1`, `connect.cmd`, or the embedded Python bridge take effect on the next HTTP request without a Host restart.
 
 The public bootstrap does not install helpers system-wide. POSIX bootstrap downloads to a temporary directory and verifies the advertised SHA-256. `connect.cmd` first accepts `HOSTLINK_EXE` or a helper placed next to the script, otherwise downloads the current `windows-x86_64` helper using `curl.exe` or `certutil.exe` and verifies SHA-256 when `certutil.exe` is available.

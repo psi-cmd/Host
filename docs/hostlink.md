@@ -4,7 +4,7 @@ How HostLink and the profile helpers are implemented. Agents get the behavior th
 
 ## Transport
 
-The wire protocol is HostLink/2, specified in [design/hostlink-2.md](design/hostlink-2.md): a WebSocket with the `hostlink.v2` subprotocol, one JSON-RPC 2.0 message per text message, and bytes (shell I/O, file contents) in binary messages that start with a kind byte and a 32-bit channel. The first message is a `hostlink.hello` request naming the profile and its kind. A connection without the subprotocol is refused with HTTP 426; HostLink/1 clients are not accepted. The Host side is `host/link-rpc.mjs` (one request table per connection) and `host/link-server.mjs`.
+The wire protocol is HostLink/2, specified in [design/hostlink-2.md](design/hostlink-2.md): a WebSocket with the `hostlink.v2` subprotocol, one JSON-RPC 2.0 message per text message, and bytes (shell I/O, file contents) in binary messages that start with a kind byte and a 32-bit channel. The first message is a `hostlink.hello` request naming the profile and its kind. A connection without the subprotocol is refused with HTTP 426; HostLink/1 clients are not accepted. The Host side is `host/link/rpc.mjs` (one request table per connection) and `host/link/server.mjs`.
 
 HostLink is multiplexed, not scheduler-owning. Independent logical operations stay in flight concurrently on one connection; the link correlates messages by request id or channel and imposes no global execution queue. Ordering is preserved only where the logical operation needs it, such as the bytes of one shell stream. A target runtime may still serialize work through its own event loop, UI-thread rule, kernel scheduler or explicit dispatcher.
 
@@ -32,7 +32,7 @@ The bootstrap creates its evaluator closure in the realm where it is pasted. Inc
 
 The bootstrap captures the paste site's `globals()`/`locals()`. One daemon thread receives network messages, and each execute message is dispatched to its own worker thread by default (`execution_mode: "concurrent-worker-threads"`). stdout/stderr capture is thread-local, so concurrent runs do not take each other's output. A `__hostlink_dispatch__` callable, defined before the bootstrap or installed later, receives a zero-argument callback and becomes the execution world's scheduler boundary.
 
-Final expression values are serialized by the bootstrap (`host/link-exec-python-bootstrap.mjs`); `__hostlink__.register_serializer(type, callable)` adds type-specific conversions that run in the same execution context as the expression. Results travel in one HostLink JSON message limited to 8 MiB, including the base64 overhead of image values, which leaves roughly 6 MiB of encoded image bytes.
+Final expression values are serialized by the bootstrap (`host/link/exec-python-bootstrap.mjs`); `__hostlink__.register_serializer(type, callable)` adds type-specific conversions that run in the same execution context as the expression. Results travel in one HostLink JSON message limited to 8 MiB, including the base64 overhead of image values, which leaves roughly 6 MiB of encoded image bytes.
 
 ### Wolfram Language
 

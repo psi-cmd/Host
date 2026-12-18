@@ -4,17 +4,17 @@ import fsp from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { attachConnectedProfile, detachConnectedProfile } from "./runtime.mjs";
+import { attachConnectedProfile, detachConnectedProfile } from "../runtime.mjs";
 import {
   renderHostLinkCmdScript,
   renderHostLinkPowerShellScript,
   renderHostLinkShellScript,
-} from "./link-bootstrap.mjs";
-import { renderHostLinkJavaScriptExecBootstrap } from "./link-exec-bootstrap.mjs";
-import { renderHostLinkPythonExecBootstrap } from "./link-exec-python-bootstrap.mjs";
-import { renderHostLinkWolframExecBootstrap } from "./link-exec-wolfram-bootstrap.mjs";
-import { resolvePublicOrigin } from "../public-origin.mjs";
-import { createHostLinkProfileAdapter, normalizeHostLinkShell } from "./link-profile.mjs";
+} from "./bootstrap.mjs";
+import { renderHostLinkJavaScriptExecBootstrap } from "./exec-bootstrap.mjs";
+import { renderHostLinkPythonExecBootstrap } from "./exec-python-bootstrap.mjs";
+import { renderHostLinkWolframExecBootstrap } from "./exec-wolfram-bootstrap.mjs";
+import { resolvePublicOrigin } from "../../public-origin.mjs";
+import { createHostLinkProfileAdapter, normalizeHostLinkShell } from "./profile.mjs";
 import { WebSocketServer } from "ws";
 import {
   HOST_LINK_BINARY,
@@ -24,9 +24,9 @@ import {
   HOST_LINK_SUBPROTOCOL,
   HostLinkRpcError,
   createHostLinkConnection,
-} from "./link-rpc.mjs";
-import { executionOutcome, executionTimeoutError, newConnectionId } from "./link-endpoint.mjs";
-import { createHttpPollExecutionEndpoint, handleHttpExecutionRequest as handleHttpExecution } from "./link-http-exec.mjs";
+} from "./rpc.mjs";
+import { executionOutcome, executionTimeoutError, newConnectionId } from "./endpoint.mjs";
+import { createHttpPollExecutionEndpoint, handleHttpExecutionRequest as handleHttpExecution } from "./http-exec.mjs";
 
 export const HOST_LINK_PROTOCOL_VERSION = 2;
 export const HOST_LINK_PUBLIC_PREFIX = "/host-link";

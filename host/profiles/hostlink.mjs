@@ -1,5 +1,5 @@
 import { listHostEnvironments } from "../environments.mjs";
-import { createHostLinkFileOps } from "../link-files.mjs";
+import { createRemoteFileOps } from "./file-ops.mjs";
 import { cachedProfileHelperExists, injectCachedProfileHelper, profileHelperRepairError } from "../profile-helper-inject.mjs";
 import { adapterProfileDriver, executeDirectProfileRaw, normalizeDynamicProfile } from "./adapter.mjs";
 
@@ -119,7 +119,7 @@ function connectedProfileDriver(profile) {
     info: connectedProfileInfo(profile),
     files() {
       if (!profile.fileOps) return null;
-      return createHostLinkFileOps({ fileOps: profile.fileOps });
+      return createRemoteFileOps({ fileOps: profile.fileOps });
     },
     ...(base.inject
       ? {

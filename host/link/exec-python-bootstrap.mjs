@@ -1,5 +1,5 @@
-import { PYTHON_VALUE_SERIALIZER } from "./python-value-serializer.mjs";
-import { HOST_LINK_MAX_MESSAGE_BYTES, HOST_LINK_SUBPROTOCOL } from "./link-rpc.mjs";
+import { PYTHON_VALUE_SERIALIZER } from "../python-value-serializer.mjs";
+import { HOST_LINK_MAX_MESSAGE_BYTES, HOST_LINK_SUBPROTOCOL } from "./rpc.mjs";
 
 function pythonString(value) {
   return JSON.stringify(String(value));

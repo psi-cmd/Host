@@ -5,7 +5,7 @@ import {
   renderHostLinkCmdScript,
   renderHostLinkPowerShellScript,
   renderHostLinkShellScript,
-} from "./link-bootstrap.mjs";
+} from "./bootstrap.mjs";
 
 const URL_TEXT = "https://h.example/host-link/connect";
 

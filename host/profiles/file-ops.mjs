@@ -1,5 +1,5 @@
-import { applyChunksToText, parsePatch } from "./v4a.mjs";
-import { assertReplaceArgs, replaceExactText } from "./text-replace.mjs";
+import { applyChunksToText, parsePatch } from "../v4a.mjs";
+import { assertReplaceArgs, replaceExactText } from "../text-replace.mjs";
 
 function byteLength(text) {
   return Buffer.byteLength(String(text), "utf8");
@@ -9,17 +9,17 @@ function normalizeBytes(value) {
   if (Buffer.isBuffer(value)) return Buffer.from(value);
   if (value instanceof ArrayBuffer) return Buffer.from(value);
   if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-  throw new TypeError("HostLink byte body must be a Buffer, ArrayBuffer, or ArrayBuffer view");
+  throw new TypeError("Remote file byte body must be a Buffer, ArrayBuffer, or ArrayBuffer view");
 }
 
 function normalizePath(filePath) {
   const value = String(filePath ?? "");
-  if (!value) throw new Error("HostLink file path must be non-empty");
-  if (value.includes("\0")) throw new Error("HostLink file path must not contain NUL");
+  if (!value) throw new Error("Remote file path must be non-empty");
+  if (value.includes("\0")) throw new Error("Remote file path must not contain NUL");
   return value;
 }
 
-export async function applyHostLinkPatch(v4aText, backend) {
+export async function applyRemotePatch(v4aText, backend) {
   const parsed = parsePatch(v4aText);
   if (parsed.hunks.length === 0) throw new Error("No files were modified.");
   const files = new Map();
@@ -88,8 +88,8 @@ export async function applyHostLinkPatch(v4aText, backend) {
 }
 
 /** Host file operations over a remote's file RPC (`fileOps`: readBytes, writeBytes, remove). */
-export function createHostLinkFileOps({ fileOps }) {
-  if (!fileOps) throw new TypeError("HostLink file ops require the remote's file RPC");
+export function createRemoteFileOps({ fileOps }) {
+  if (!fileOps) throw new TypeError("Remote file ops require a fileOps backend");
   const backend = {
     async readBytesOptional(filePath) {
       const value = await fileOps.readBytes(normalizePath(filePath), { missingOk: true });
@@ -149,7 +149,7 @@ export function createHostLinkFileOps({ fileOps }) {
       return { path, bytes: byteLength(next), replaced };
     },
     patch(v4aText) {
-      return applyHostLinkPatch(v4aText, backend);
+      return applyRemotePatch(v4aText, backend);
     },
   });
 }

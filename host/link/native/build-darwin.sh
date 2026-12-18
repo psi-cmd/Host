@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-SOURCE="$ROOT/host/native/hostlink-darwin.m"
-OUTDIR=${HOST_LINK_NATIVE_OUT:-"$ROOT/host/native-bin"}
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+SOURCE="$ROOT/host/link/native/hostlink-darwin.m"
+OUTDIR=${HOST_LINK_NATIVE_OUT:-"$ROOT/host/link/native-bin"}
 ARCH=${1:-all}
 
 if [ "$(uname -s)" != Darwin ]; then

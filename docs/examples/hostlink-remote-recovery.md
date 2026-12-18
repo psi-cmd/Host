@@ -34,7 +34,7 @@ return {
 const r = await host.run({
   on: 'windows-bash', cwd: repository,
   timeoutMs: 24000, maxOutputChars: 14000
-}, 'node --test host/link-heartbeat.test.mjs host/link-server.test.mjs');
+}, 'node --test host/link/heartbeat.test.mjs host/link/server.test.mjs');
 return {status:r.status,stdout:r.stdout,stderr:r.stderr,error:r.error};
 
 /* Output (selected output)
@@ -56,7 +56,7 @@ The initial test failure shows why heartbeat handling also needs to interrupt a 
 const r = await host.run({
   on: 'windows-bash', cwd: repository,
   timeoutMs: 23000, maxOutputChars: 12000
-}, 'node --test host/link-heartbeat.test.mjs host/link-server.test.mjs');
+}, 'node --test host/link/heartbeat.test.mjs host/link/server.test.mjs');
 return {status:r.status,stdout:r.stdout,stderr:r.stderr,error:r.error};
 
 /* Output (selected output)

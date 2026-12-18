@@ -71,14 +71,14 @@ All of them change in one step:
 
 | Client | File | WebSocket | Notes |
 |---|---|---|---|
-| Host server | `host/link-rpc.mjs`, `host/link-server.mjs`, `host/link-files.mjs`, `host/link-endpoint.mjs` | `ws` message API | `websocket-stream.mjs` is deleted |
-| PowerShell shell | `host/link-scripts/connect.ps1.tmpl` | .NET `ClientWebSocket` | `Options.AddSubProtocol`, binary messages |
+| Host server | `host/link/rpc.mjs`, `host/link/server.mjs`, `host/profiles/file-ops.mjs`, `host/link/endpoint.mjs` | `ws` message API | `websocket-stream.mjs` is deleted |
+| PowerShell shell | `host/link/scripts/connect.ps1.tmpl` | .NET `ClientWebSocket` | `Options.AddSubProtocol`, binary messages |
 | POSIX shell | `connect.sh.tmpl` + `websocket-bridge.py` | hand-written, Python stdlib only | subprotocol header, opcode 2 |
-| Windows native (cmd, WinPE/WinRE) | `host/native/hostlink-windows.c` | WinHTTP | rebuilt here with MinGW as `windows-x86_64.v4.exe` |
-| macOS native | `host/native/hostlink-darwin.m` | `NSURLSessionWebSocketTask` | built on a Mac as `darwin-arm64.v4` and `darwin-x86_64.v4` |
-| JavaScript execution | `host/link-exec-bootstrap.mjs` | built-in `WebSocket` | `new WebSocket(url, ["hostlink.v2"])` |
-| Python execution | `host/link-exec-python-bootstrap.mjs` | hand-written, Python stdlib only | as the POSIX bridge |
-| Wolfram execution | `host/link-exec-wolfram-bootstrap.mjs`, `host/link-http-exec.mjs` | none: HTTPS long-poll | see Wolfram |
+| Windows native (cmd, WinPE/WinRE) | `host/link/native/hostlink-windows.c` | WinHTTP | rebuilt here with MinGW as `windows-x86_64.v4.exe` |
+| macOS native | `host/link/native/hostlink-darwin.m` | `NSURLSessionWebSocketTask` | built on a Mac as `darwin-arm64.v4` and `darwin-x86_64.v4` |
+| JavaScript execution | `host/link/exec-bootstrap.mjs` | built-in `WebSocket` | `new WebSocket(url, ["hostlink.v2"])` |
+| Python execution | `host/link/exec-python-bootstrap.mjs` | hand-written, Python stdlib only | as the POSIX bridge |
+| Wolfram execution | `host/link/exec-wolfram-bootstrap.mjs`, `host/link/http-exec.mjs` | none: HTTPS long-poll | see Wolfram |
 
 **macOS without Python.** The `darwin-*.v3` binaries spoke HostLink/1 and are
 deleted; `darwin-*.v4` replace them and are built on a Mac. A server without
@@ -95,7 +95,7 @@ message per WebSocket message as well (`host-elevated/figma/bridge.mjs` and
 own; it does not adopt JSON-RPC.
 
 The Host-internal open (`Upgrade: hostlink` at `/__host-link/open`,
-`host/link-proxy.mjs`, the `HOSTLINK/1 READY <shell>` line) never leaves the
+`host/link/proxy.mjs`, the `HOSTLINK/1 READY <shell>` line) never leaves the
 machine. It keeps its shape; only its prefix becomes `HOSTLINK/2`.
 
 ## Connection
@@ -336,7 +336,7 @@ The HTTP transport carries no binary data; execution results are JSON.
 
 ## Host side
 
-- `link-server.mjs` accepts upgrades through `ws` (`WebSocketServer` with
+- `link/server.mjs` accepts upgrades through `ws` (`WebSocketServer` with
   `handleProtocols` selecting `hostlink.v2`) and works with messages, not a
   byte stream. It checks for `hostlink.v2` itself before `handleUpgrade()`,
   because `ws` does not call `handleProtocols` when no subprotocol is offered.
@@ -359,15 +359,15 @@ The HTTP transport carries no binary data; execution results are JSON.
 
 ## Tests
 
-- The current `host/link-server.test.mjs` scenarios run on v2: several streams
+- The current `host/link/server.test.mjs` scenarios run on v2: several streams
   on one connection, replacement ownership, exact-byte file transfer,
   in-flight transfers named in deadline errors, concurrent executions, Python
   image results.
-- `host/link-clients.test.mjs` drives the shell clients this machine can run
+- `host/link/clients.test.mjs` drives the shell clients this machine can run
   against a scripted Host: the PowerShell bootstrap, the Windows native helper
   and the POSIX Python bridge (its file RPC everywhere, its shells only on
   POSIX). The JavaScript and Python execution bootstraps run in
-  `host/link-server.test.mjs`. `host/link-rpc.test.mjs` covers backpressure,
+  `host/link/server.test.mjs`. `host/link/rpc.test.mjs` covers backpressure,
   lanes, interruption and cancellation on the Host side, and
   `host/testing/fake-hostlink-remote.mjs` is the scriptable remote the server
   tests use.

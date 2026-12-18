@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
+import { psSingleQuote, shSingleQuote } from "../shell-quote.mjs";
 
 function normalizeWebSocketUrl(value) {
   const url = new URL(String(value));
@@ -13,7 +13,7 @@ function normalizeWebSocketUrl(value) {
 
 // Read templates on demand so bootstrap/script changes become visible without
 // restarting the Host sidecar.
-const SCRIPT_DIR = new URL("./link-scripts/", import.meta.url);
+const SCRIPT_DIR = new URL("./scripts/", import.meta.url);
 
 function readScript(name) {
   return fs.readFileSync(new URL(name, SCRIPT_DIR), "utf8");

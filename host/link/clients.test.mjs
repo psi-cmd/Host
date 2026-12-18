@@ -11,11 +11,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
-import { renderHostLinkPowerShellScript } from "./link-bootstrap.mjs";
-import { decodeBinaryMessage, encodeBinaryMessage, HOST_LINK_SUBPROTOCOL } from "./link-rpc.mjs";
+import { renderHostLinkPowerShellScript } from "./bootstrap.mjs";
+import { decodeBinaryMessage, encodeBinaryMessage, HOST_LINK_SUBPROTOCOL } from "./rpc.mjs";
 
 const NATIVE_WINDOWS = fileURLToPath(new URL("./native-bin/windows-x86_64.v4.exe", import.meta.url));
-const PYTHON_BRIDGE = fileURLToPath(new URL("./link-scripts/websocket-bridge.py", import.meta.url));
+const PYTHON_BRIDGE = fileURLToPath(new URL("./scripts/websocket-bridge.py", import.meta.url));
 
 function availablePython() {
   const candidates = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];

@@ -5,9 +5,9 @@ import http from "node:http";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { startHostLinkServer } from "./link-server.mjs";
-import { listConnectedProfiles } from "./runtime.mjs";
-import { connectFakeHostLinkRemote } from "./testing/fake-hostlink-remote.mjs";
+import { startHostLinkServer } from "./server.mjs";
+import { listConnectedProfiles } from "../runtime.mjs";
+import { connectFakeHostLinkRemote } from "../testing/fake-hostlink-remote.mjs";
 
 async function waitFor(predicate, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;
@@ -94,7 +94,7 @@ test("Python HostLink client detects unanswered Pong and exits for shell retry",
     for (const socket of sockets) socket.destroy();
     await new Promise((resolve) => server.close(resolve));
   });
-  const clientPath = fileURLToPath(new URL("./link-scripts/websocket-bridge.py", import.meta.url));
+  const clientPath = fileURLToPath(new URL("./scripts/websocket-bridge.py", import.meta.url));
   const child = spawn(python, [clientPath, `ws://127.0.0.1:${server.address().port}/host-link/connect`, "ping-timeout"], {
     env: { ...process.env, HOSTLINK_HEARTBEAT_SECONDS: "0.06" },
     stdio: ["ignore", "ignore", "pipe"],
