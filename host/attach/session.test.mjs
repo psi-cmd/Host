@@ -5,10 +5,10 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import test from "node:test";
-import { createHostAttachSession } from "./attach-session.mjs";
-import { startHostAttachServer } from "./attach-server.mjs";
-import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
-import { getReadmeReceipt } from "./readme-receipts.mjs";
+import { createHostAttachSession } from "./session.mjs";
+import { startHostAttachServer } from "./server.mjs";
+import { closeAllHostSessions, runHostEdit } from "../runtime.mjs";
+import { getReadmeReceipt } from "../readme-receipts.mjs";
 
 async function json(baseUrl, pathname, { method = "GET", body } = {}) {
   const response = await fetch(new URL(pathname, baseUrl), {

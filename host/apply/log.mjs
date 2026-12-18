@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import { listBangApis } from "./bang.mjs";
-import { hostCachePath } from "./cache-paths.mjs";
-import { openLog } from "./store.mjs";
+import { listBangApis } from "../bang.mjs";
+import { hostCachePath } from "../cache-paths.mjs";
+import { openLog } from "../store.mjs";
 
 export const DEFAULT_HOST_APPLY_LOG_FILE = hostCachePath("host-apply", "history.jsonl");
 export const DEFAULT_HOST_APPLY_LOG_VALUE_CHARS = 8_000;

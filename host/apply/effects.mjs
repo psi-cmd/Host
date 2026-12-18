@@ -1,4 +1,4 @@
-import { applyDeadlineGate } from './apply-gate.mjs';
+import { applyDeadlineGate } from './gate.mjs';
 
 // Capability-specific work stays in the capability. The execution boundary only
 // joins registered work and materializes deferred values before JSON projection.

@@ -15,10 +15,10 @@ import {
   previewText,
   readLastHostApplyAt,
   sourceSha256,
-} from "./apply-log.mjs";
-import { handleHostApplyTool, handleReadmeFirstTool, resolveReadmeFirst } from "./mcp.mjs";
-import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
-import { missingRequirement } from "./testing/requirements.mjs";
+} from "./log.mjs";
+import { handleHostApplyTool, handleReadmeFirstTool, resolveReadmeFirst } from "../mcp.mjs";
+import { closeAllHostSessions, runHostEdit } from "../runtime.mjs";
+import { missingRequirement } from "../testing/requirements.mjs";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",

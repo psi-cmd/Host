@@ -1,6 +1,6 @@
 import { listHostEnvironments } from "../environments.mjs";
 import { createRemoteFileOps } from "./file-ops.mjs";
-import { cachedProfileHelperExists, injectCachedProfileHelper, profileHelperRepairError } from "../profile-helper-inject.mjs";
+import { cachedProfileHelperExists, injectCachedProfileHelper, profileHelperRepairError } from "./helper-inject.mjs";
 import { adapterProfileDriver, executeDirectProfileRaw, normalizeDynamicProfile } from "./adapter.mjs";
 
 // The HostLink driver: machines and interactive worlds connected through

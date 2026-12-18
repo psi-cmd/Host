@@ -8,7 +8,7 @@ import {
   MAX_EDIT_TIMEOUT_MS,
   normalizeFlowId,
   runHostEdit,
-} from "./runtime.mjs";
+} from "../runtime.mjs";
 
 function replEval(server, code) {
   const source = String(code ?? "");

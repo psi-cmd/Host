@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 
-import { DEFAULT_HOST_APPLY_LOG_FILE } from "./apply-log.mjs";
+import { DEFAULT_HOST_APPLY_LOG_FILE } from "./apply/log.mjs";
 import { DEFAULT_HOST_CACHE_DIR, HOST_PROJECT_ROOT, hostCachePath } from "./cache-paths.mjs";
 import { DEFAULT_HOST_MAIL_STORE_FILE } from "./mail-store.mjs";
 

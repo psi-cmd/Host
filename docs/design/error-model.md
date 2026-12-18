@@ -31,5 +31,5 @@ the original cause, code and details.
   `isError: true`. The JSON text includes the flow ID, the message in
   `error`, and the code in `code`. It can also include safe details,
   a traceback, a hint or mail.
-- The [apply log](../../host/apply-log.mjs) records `errorCode` for failures
+- The [apply log](../../host/apply/log.mjs) records `errorCode` for failures
   and `null` for successes.

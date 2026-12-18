@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { listHostEnvironments, resolveHostEnvironment } from "../environments.mjs";
 import { encodePowerShellCommand } from "../shell-quote.mjs";
-import { spawnElevatedPowerShellHost } from "../windows-elevated-pwsh.mjs";
+import { spawnElevatedPowerShellHost } from "./windows-admin-pwsh.mjs";
 import {
   buildBashInitCwdCommand,
   buildBashRunScript,

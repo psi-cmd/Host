@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { makeRng, generateRandomSeed, planMove, planClick, planWheel, planType } from "@jwriter20/myuri";
-import { applyDeadlineGate } from "./apply-gate.mjs";
+import { applyDeadlineGate } from "./apply/gate.mjs";
 
 export function humanizeEnabled(override) {
   return override ?? (applyDeadlineGate.getStore()?.hostApi?.humanize !== false);

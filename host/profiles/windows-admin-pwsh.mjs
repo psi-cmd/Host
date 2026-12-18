@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import net from "node:net";
 import { PassThrough } from "node:stream";
-import { encodePowerShellCommand, psSingleQuote } from "./shell-quote.mjs";
+import { encodePowerShellCommand, psSingleQuote } from "../shell-quote.mjs";
 
 function pipePath(token, channel) {
   return "\\\\.\\pipe\\host-admin-" + token + "-" + channel;

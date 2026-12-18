@@ -74,6 +74,14 @@ file access through the driver. A missing capability produces
 `PROFILE_CAPABILITY_MISSING`. Add a driver or adapter for a new transport
 and keep transport-specific decisions out of the runtime.
 
+### Apply and attach
+
+`host/apply/` owns the deadline context, deferred effects, tracing and apply
+history. `host/runtime.mjs` coordinates these operations for each edit.
+
+`host/attach/` owns the local attach server and its REPL sessions. The
+operator starts the client through `host/attach.mjs` or `npm run host:attach`.
+
 ## Conventions
 
 - **Errors.** Throw errors that carry a stable `code`, keep the original as

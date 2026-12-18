@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { applyDeadlineGate } from './apply-gate.mjs';
-import { finishApplyEffects, abortApplyEffects, registerApplyEffect, registerApplyValue } from './apply-effects.mjs';
+import { applyDeadlineGate } from './gate.mjs';
+import { finishApplyEffects, abortApplyEffects, registerApplyEffect, registerApplyValue } from './effects.mjs';
 
 test('successful apply joins participants and recursively resolves deferred return fields',async()=>{
   const gate={active:true};let flushed=0;

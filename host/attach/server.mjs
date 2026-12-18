@@ -2,9 +2,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
-import { createHostAttachSession } from "./attach-session.mjs";
-import { allocateFlowId, hasHostFlow } from "./runtime.mjs";
-import { hostCachePath } from "./cache-paths.mjs";
+import { createHostAttachSession } from "./session.mjs";
+import { allocateFlowId, hasHostFlow } from "../runtime.mjs";
+import { hostCachePath } from "../cache-paths.mjs";
 
 export const HOST_ATTACH_PROTOCOL_VERSION = 1;
 export const DEFAULT_HOST_ATTACH_REGISTRY_DIR =

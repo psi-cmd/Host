@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { injectCachedProfileHelper } from "../profile-helper-inject.mjs";
+import { injectCachedProfileHelper } from "./helper-inject.mjs";
 import { defaultEndRegex } from "./protocols.mjs";
 import {
   commandTimeoutError,

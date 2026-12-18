@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi, summarizeTraceValue } from "./apply-trace.mjs";
+import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi, summarizeTraceValue } from "./trace.mjs";
 
 test("trace value summary omits long strings but keeps ordinary call structure", () => {
   assert.equal(summarizeTraceValue("short"), '"short"');

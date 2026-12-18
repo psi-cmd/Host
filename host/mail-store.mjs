@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { hostApplyLogFile } from "./apply-log.mjs";
+import { hostApplyLogFile } from "./apply/log.mjs";
 import { writeFileAtomicSync } from "./atomic-file.mjs";
 import { hostCachePath } from "./cache-paths.mjs";
 import { openLog } from "./store.mjs";

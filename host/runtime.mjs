@@ -1,4 +1,4 @@
-import { finishApplyEffects, abortApplyEffects } from './apply-effects.mjs';
+import { finishApplyEffects, abortApplyEffects } from './apply/effects.mjs';
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -11,7 +11,7 @@ import {
   isHostBrowserSession,
   launchHostBrowser,
 } from "./browser.mjs";
-import { applyDeadlineGate } from "./apply-gate.mjs";
+import { applyDeadlineGate } from "./apply/gate.mjs";
 import { recognizeOcr } from "./ocr.mjs";
 import {
   attachHostCdp,
@@ -61,10 +61,10 @@ import {
   bangTraceLabel,
   createApplyTrace,
   createTracedHostApi,
-} from "./apply-trace.mjs";
+} from "./apply/trace.mjs";
 import { seekText } from "./seek.mjs";
 import { appendHostMail, readHostMailHistory } from "./mail-store.mjs";
-import { readLastHostApplyAt } from "./apply-log.mjs";
+import { readLastHostApplyAt } from "./apply/log.mjs";
 import { processServices } from "./services.mjs";
 import { selfBindingStore } from "./self-binding-store.mjs";
 import {
