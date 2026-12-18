@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { registerMountScopes } from "../../config.mjs";
+import { registerMountScopes } from "../config.mjs";
 import { formatHttpAccessLine, summarizeHttpAccess } from "./http-access-log.mjs";
 
 test("summarizeHttpAccess captures probe fields without Authorization value", () => {

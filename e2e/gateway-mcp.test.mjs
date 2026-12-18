@@ -16,7 +16,7 @@ import {
   parseGatewayMcpConfig,
   toolAllowedByExport,
 } from "../gateway/mcp/config.mjs";
-import { normalizeScopeList, registerMountScopes } from "../config.mjs";
+import { normalizeScopeList, registerMountScopes } from "../gateway/config.mjs";
 import {
   callGatewayTool,
   closeAllGatewaySessions,

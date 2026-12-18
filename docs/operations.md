@@ -64,7 +64,7 @@ Remote MCP clients such as ChatGPT connectors require a reachable HTTPS endpoint
 - `.cache/browser-profiles/<engine>/<name>/` — `host.browser` profiles (cookies, logins); `main` is the default. See [host/bootstrap/browser.md](../host/bootstrap/browser.md).
 - `secrets.env` — ignored credentials and local tokens.
 
-Gateway data remains anchored by root `config.mjs`; Host cache paths above are anchored to the operator root.
+Gateway data (`data/oauth-store.json`, `data/mcp-http.log.jsonl`) is anchored to the operator root too; the paths are set in `gateway/config.mjs`.
 
 Logins and other state in `.cache/` are lost when the operator root is deleted: re-cloning the checkout, or `git clean -fdX`, which removes ignored files. For a long-lived deployment, set `HOST_HOME` to a stable folder outside the checkout (for example `%LOCALAPPDATA%\Host`) and move `secrets.env`, the MCP configuration files, `data/` and `.cache/` there. Do not keep the operator root in a OneDrive-synced folder: browser profiles are large, change constantly and are locked while a browser runs.
 

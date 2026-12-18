@@ -8,7 +8,7 @@ import {
   AUTH_PASSCODE,
   normalizeScopeList,
   NON_EXPIRING_TOKEN_EXPIRES_AT,
-} from "../../config.mjs";
+} from "../config.mjs";
 
 export class PersistentOAuthStore {
   constructor(file) {

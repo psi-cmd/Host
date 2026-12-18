@@ -87,7 +87,7 @@ test("gateway defaults and secrets precedence are independent of the launcher", 
   const env = { ...process.env, HOST_HOME: temp, HOST_SECRETS_FILE: file };
   delete env.PORT;
   delete env.HOST;
-  const probe = 'import {port,host} from "./config.mjs"; console.log(JSON.stringify({port,host}));';
+  const probe = 'import {port,host} from "./gateway/config.mjs"; console.log(JSON.stringify({port,host}));';
   function read(overrides = {}) {
     const run = spawnSync(process.execPath, ["--input-type=module", "-e", probe], {
       cwd: root, env: { ...env, ...overrides }, encoding: "utf8", windowsHide: true,

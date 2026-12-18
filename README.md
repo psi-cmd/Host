@@ -18,7 +18,7 @@ server.mjs -- OAuth + HTTP MCP transport
 The repository root is intentionally limited to entrypoints, operator configuration, package metadata, and top-level documentation:
 
 - `server.mjs` — HTTP server startup, shutdown, OAuth routes, and MCP transport.
-- `config.mjs` — environment-backed gateway constants and scope helpers.
+- `gateway/config.mjs` — environment-backed gateway constants and scope helpers.
 - `load-secrets.mjs` — shared `secrets.env` loader.
 - `gateway_mcp.json` — loopback HTTP/stdio MCP mounts exposed by scope.
 - `host_mcp.json` — optional MCP servers mounted inside `host.ns.mcp`.

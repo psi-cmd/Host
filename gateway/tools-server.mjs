@@ -5,7 +5,7 @@ import {
   APP_VERSION,
   authEnabled,
   normalizeScopeList,
-} from "../config.mjs";
+} from "./config.mjs";
 import {
   gatewayToolRequiresScope,
   getInstructionsForExposedScopes,

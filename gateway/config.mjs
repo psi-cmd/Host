@@ -1,10 +1,10 @@
 import fs from "node:fs";
-import { loadLocalSecrets } from "./load-secrets.mjs";
-import { operatorPath } from "./operator-root.mjs";
+import { loadLocalSecrets } from "../load-secrets.mjs";
+import { operatorPath } from "../operator-root.mjs";
 
 loadLocalSecrets();
 
-const PACKAGE = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+const PACKAGE = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 export const APP_NAME = PACKAGE.name;
 export const APP_VERSION = PACKAGE.version;
 export const MCP_PATH = "/mcp";
@@ -66,10 +66,6 @@ export function describeError(error) {
   if (!(error instanceof Error)) return String(error);
   const cause = error.cause instanceof Error ? ` Cause: ${error.cause.message}` : "";
   return `${error.message}${cause}`;
-}
-
-export function envFlagEnabled(name) {
-  return ["1", "true", "yes", "on"].includes(String(process.env[name] ?? "").trim().toLowerCase());
 }
 
 export function oauthSecuritySchemes(scopes) {

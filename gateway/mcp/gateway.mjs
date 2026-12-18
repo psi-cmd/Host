@@ -13,7 +13,7 @@ import {
   registerMountScopes,
   splitScopeValues,
   toolMetaForScopes,
-} from "../../config.mjs";
+} from "../config.mjs";
 import {
   describeUpstream,
   loadGatewayMcpConfigFile,

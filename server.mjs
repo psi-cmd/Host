@@ -27,7 +27,7 @@ import {
   OAUTH_STORE_FILE,
   port,
   registerMountScopes,
-} from "./config.mjs";
+} from "./gateway/config.mjs";
 import {
   LocalOAuthProvider,
   passcodeCookieValue,

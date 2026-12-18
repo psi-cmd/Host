@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { registerMountScopes } from "../../config.mjs";
+import { registerMountScopes } from "../config.mjs";
 import { formatBearerChallenge, scopesFromOAuthQuery } from "./discovery.mjs";
 
 test("scopesFromOAuthQuery reads ?scope= and recovers from ?resource=", () => {
