@@ -293,13 +293,13 @@ export function createJsShellMcpServer() {
     {
       title: "Host apply",
       description:
-        "JavaScript host-console edit with access to the 'host' global and bounded String.prototype.seek(patterns, { maxChars? }) context projection. Before the first normal use of a Host flow, call README_FIRST once for the startup guide; do not repeat it between host_apply calls. Use host.doc(topic) for detailed contracts. First-column bang cells support run, console, write, patch, and remote readme/host_apply; same-depth exclamation marks delimit literal payloads. Example: 'const r = await host.run({ on: \"windows-bash\" }, \"pwd\"); return r;'",
+        "JavaScript host-console edit with access to the 'host' global and bounded String.prototype.seek(patterns, { maxChars? }) context projection. Before the first normal use of a Host flow, call README_FIRST once for the startup guide; do not repeat it between host_apply calls. Use host.doc(topic) for detailed contracts. First-column bang cells support run, console, write, patch, and remote readme/host_apply; same-depth exclamation marks delimit literal payloads. Example: 'return host.profiles.list();'",
       inputSchema: {
         edit: z
           .string()
           .min(1)
           .describe(
-            "JavaScript host-console edit. host is in scope and every string has seek(patterns, { maxChars? }) for bounded relevant context. Before the first normal use of a Host flow, call README_FIRST once to start the flow; do not repeat it between host_apply calls. Read host.doc('bang') for full raw-cell grammar. First-column bang cells support run|console|write|patch and remote readme|host_apply; opening !, !!, !!! markers require matching same-depth EOF, and their payload stays literal. Profiles are windows-bash, windows-pwsh, or wsl-<distro>.",
+            "JavaScript host-console edit. host is in scope and every string has seek(patterns, { maxChars? }) for bounded relevant context. Before the first normal use of a Host flow, call README_FIRST once to start the flow; do not repeat it between host_apply calls. Read host.doc('bang') for full raw-cell grammar. First-column bang cells support run|console|write|patch and remote readme|host_apply; opening !, !!, !!! markers require matching same-depth EOF, and their payload stays literal. Use host.profiles.list() to discover local and remote targets on this machine.",
           ),
         timeout: z
           .number()

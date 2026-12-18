@@ -31,6 +31,22 @@ The loopback MCP listener keeps its separate loopback default.
 
 OAuth is enabled by default. Discovery, dynamic registration, authorization, token, and revocation routes are served by the gateway. `/authorize` displays a passcode form; the passcode belongs in `secrets.env`, not in the public issuer URL. It is the one secret on the public endpoint that a person could guess, so make it long and random, for example `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`. Wrong passcodes are limited to 5 per client address in 15 minutes; successful sign-ins do not count.
 
+### Client tokens
+
+For a client that cannot open a browser, issue one token per client on the **receiving gateway**. Use the same operator account, `HOST_HOME`, `MCP_PUBLIC_ORIGIN`, and OAuth store settings as the running service. Keep authentication enabled and set a strong `MCP_AUTH_PASSCODE` before exposing the gateway. Issuing a token leaves web OAuth available. An empty passcode allows OAuth authorization without a password.
+
+```sh
+node --run host:token -- issue --name build-worker --scope host --ttl 7d
+node --run host:token -- list
+node --run host:token -- revoke <id>
+```
+
+`issue` prints the secret once to stdout. Capture it in the client's secret store. Send it as `Authorization: Bearer <token>` on requests to `https://your-host.example/mcp?scope=host`. Use HTTPS outside loopback and keep secrets out of URLs, command arguments and logs. See [remote Host setup](setup/profiles.md#remote-execution) to connect another Host.
+
+Each token grants access to one configured mount (default `host`) at the configured MCP URL. **The Host mount allows code execution as the Host account.** Duration defaults to 30 days. Use positive whole minutes, hours or days (`30m`, `12h`, `7d`) up to 365 days. Tokens have no refresh token. To rotate, issue a replacement, update the client, then revoke the old ID.
+
+`list` shows IDs and grant metadata including expiry. The gateway stores a digest and metadata in `<MCP_OAUTH_STORE_FILE>.tokens/` (default `data/oauth-store.json.tokens/`). Restrict write access to the operator. Issuance and revocation take effect on the next request without a restart. Revocation does not stop work already running.
+
 ### Reverse proxies
 
 The gateway sees the address that connected to it. When it sits behind a reverse proxy, every request comes from the proxy, so name the proxy in `MCP_TRUST_PROXY` and the client address is taken from `X-Forwarded-For` instead (this is Express's `trust proxy`). The value is a comma-separated list:

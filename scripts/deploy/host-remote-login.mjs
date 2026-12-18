@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
@@ -11,7 +12,8 @@ const usage = `Usage:
   npm run host:remote -- list
   npm run host:remote -- remove <host-profile>
 
-Without --token, add performs interactive OAuth login via a temporary localhost callback.`;
+Use --token - to read a bearer token from stdin.
+Without --token or HOST_REMOTE_TOKEN, add uses interactive OAuth login via a temporary localhost callback.`;
 
 function argumentsOf(args) {
   const options = {};
@@ -124,7 +126,9 @@ async function main(argv) {
   if (command !== "add" || !name) throw new Error(usage);
   const options = argumentsOf(rest);
   if (!options.url) throw new Error(`Missing --url\n${usage}`);
-  const token = options.token || process.env.HOST_REMOTE_TOKEN || await loginOAuth(options.url);
+  const token = options.token === "-" ? readFileSync(0, "utf8").trim()
+    : options.token || process.env.HOST_REMOTE_TOKEN || await loginOAuth(options.url);
+  if (!token || /\s/.test(token)) throw new Error("Expected one non-empty bearer token.");
   const profiles = await inspectHost(options.url, token);
   const saved = saveRemoteHost(name, { url: options.url, token });
   console.log(`Logged in: ${saved.on} -> ${saved.url}`);

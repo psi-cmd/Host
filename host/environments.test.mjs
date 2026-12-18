@@ -96,12 +96,22 @@ test("WSL catalog maps wsl-<slug> to a listed distro", () => {
 
 test("requireProfileLine accepts the swapped (line, { on }) order and explains bad calls", () => {
   assert.deepEqual(requireProfileLine("ls", { on: "windows-bash" }, "host.run"), { profile: { on: "windows-bash" }, line: "ls" });
-  assert.throws(() => requireProfileLine("ls", undefined, "host.run"), /got a string then nothing.*host\.run\(\{ on: "windows-bash" \}, "git status"\)/);
+  assert.throws(() => requireProfileLine("ls", undefined, "host.run"), /got a string then nothing.*host\.run\(\{ on: "(?:windows|linux|macos)-bash" \}, "git status"\)/);
   assert.throws(() => requireProfileLine({ on: "windows-bash" }, "  ", "host.run"), /got an empty string.*raw bang cell/);
 });
 
 test("an unknown profile names the live HostLink/flow-local profiles", () => {
   assert.throws(() => normalizeSpawnProfile({ on: "my-mac" }), /Connected HostLink and flow-local profiles right now: .*host\.profiles\.list\(\)/);
+});
+
+test("native Bash discovery respects an unavailable explicit override", { skip: !["linux", "darwin"].includes(process.platform) }, (t) => {
+  const on = process.platform === "darwin" ? "macos-bash" : "linux-bash";
+  const previous = process.env.HOST_BASH_EXE;
+  t.after(() => { if (previous === undefined) delete process.env.HOST_BASH_EXE; else process.env.HOST_BASH_EXE = previous; });
+  process.env.HOST_BASH_EXE = path.join(os.tmpdir(), "missing-bash-" + process.pid);
+  assert.deepEqual(listHostEnvironments(), []);
+  assert.equal(listUnavailableHostEnvironments()[0].on, on);
+  assert.throws(() => resolveHostEnvironment({ on }), { code: "PROFILE_UNAVAILABLE", message: /HOST_BASH_EXE/ });
 });
 
 test("missing PowerShell 7 and Git Bash are listed as unavailable with a reason", { skip: process.platform !== "win32" }, async (t) => {

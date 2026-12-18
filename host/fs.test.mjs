@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { listHostEnvironments } from "./environments.mjs";
 import { closeAllHostSessions, HostEditError, runHostEdit } from "./runtime.mjs";
 import {
   classifyHostPath,
@@ -41,8 +42,13 @@ test("classifyHostPath splits Windows, POSIX, UNC, and relative", () => {
 
 test("resolveHostPath has no implicit WSL distro", () => {
   const mnt = resolveHostPath("/mnt/c/Users/foo");
-  assert.equal(mnt.kind, "windows");
-  assert.equal(mnt.native, "C:\\Users\\foo");
+  if (process.platform === "win32") {
+    assert.equal(mnt.kind, "windows");
+    assert.equal(mnt.native, "C:\\Users\\foo");
+  } else {
+    assert.equal(mnt.kind, "posix");
+    assert.equal(mnt.native, "/mnt/c/Users/foo");
+  }
 
   if (process.platform === "win32") {
     assert.throws(() => resolveHostPath("/home/dev/work"), /has no environment/);
@@ -60,6 +66,20 @@ test("resolveHostPath has no implicit WSL distro", () => {
 
   const home = resolveHostPath("~/app", { environment: UBUNTU_FILE_ENV });
   assert.equal(home.posix, "/home/dev/app");
+});
+
+test("native Bash resolves home, mounts and profile-less workspaces", { skip: process.platform === "win32" }, () => {
+  const platform = process.platform === "darwin" ? "macos" : "linux";
+  const environment = { on: platform + "-bash", platform, cwdStyle: "posix" };
+  const home = resolveHostPath("~", { environment });
+  assert.equal(home.native, os.homedir());
+  assert.equal(home.on, environment.on);
+  assert.equal(resolveHostPath("~/a").native, path.join(os.homedir(), "a"));
+  const workspace = resolveHostPath("/mnt/c/my project");
+  assert.equal(cwdForProfile(workspace, environment), workspace.native);
+  assert.equal(resolveHostPath("a", { environment, workspace }).native, "/mnt/c/my project/a");
+  assert.equal(resolveHostPath("/mnt/c/a", { environment }).native, "/mnt/c/a");
+  assert.throws(() => resolveHostPath("C:/a", { environment }), /belongs to windows/);
 });
 
 test("explicit environment fences self-describing paths", () => {
@@ -224,16 +244,14 @@ return { workspace: host.workspace.get(), once, all, uniqueErr, text: src.text, 
   });
 });
 
-test("file APIs share the leading { on } environment profile", { skip: missingRequirement("git-bash") }, async (t) => {
-  if (process.platform !== "win32") {
-    t.skip("windows environment profile is unavailable");
-    return;
-  }
+const localBash = listHostEnvironments().find(row => row.via === "native" && row.shell === "bash")?.on;
+test("file APIs share the leading { on } environment profile", { skip: !localBash }, async () => {
   await withTempDir(async (dir) => {
     const result = await runHostEdit(`
-host.workspace.set({ on: "windows-bash", cwd: ${JSON.stringify(dir)} });
-await host.write({ on: "windows-bash" }, "profile.txt", "alpha\\n");
-await host.replace({ on: "windows-bash" }, "profile.txt", "alpha", "beta");
+const on = ${JSON.stringify(localBash)};
+host.workspace.set({ on, cwd: ${JSON.stringify(dir)} });
+await host.write({ on }, "profile.txt", "alpha\\n");
+await host.replace({ on }, "profile.txt", "alpha", "beta");
 const patch = [
   "*** Begin Patch",
   "*** Update File: profile.txt",
@@ -242,8 +260,8 @@ const patch = [
   "+gamma",
   "*** End Patch",
 ].join("\\n");
-await host.patch({ on: "windows-bash" }, patch);
-const read = await host.read({ on: "windows-bash" }, "profile.txt");
+await host.patch({ on }, patch);
+const read = await host.read({ on }, "profile.txt");
 let legacyError = "";
 try { await host.read("profile.txt", { distro: "Ubuntu" }); } catch (error) { legacyError = error.message; }
 return { text: read.text, legacyError };
@@ -466,11 +484,11 @@ return 1;
   });
 });
 
-test("host.run without cwd uses workspace after set", { skip: missingRequirement("git-bash") }, async () => {
+test("host.run without cwd uses workspace after set", { skip: !localBash }, async () => {
   await withTempDir(async (dir) => {
     const result = await runHostEdit(`
 host.workspace.set(${JSON.stringify(dir)});
-const here = await host.run({ on: "windows-bash" }, "pwd");
+const here = await host.run({ on: ${JSON.stringify(localBash)} }, "pwd");
 return { stdout: here.stdout, status: here.status };
 `);
     assert.equal(result.value.status, 0);

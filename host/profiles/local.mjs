@@ -14,8 +14,7 @@ import {
 } from "./protocols.mjs";
 import { HostShellSession, runSpawnedLine } from "./session.mjs";
 
-// The local driver: built-in Windows shells (Git Bash, PowerShell, elevated
-// PowerShell) and WSL distributions on this machine.
+// The local driver covers native Bash, Windows shells and WSL distributions.
 
 function spawnWindowsPowerShellHost(exe) {
   return spawn(
@@ -44,8 +43,12 @@ const PROCESS_OPTIONS = Object.freeze({
   windowsHide: true,
 });
 
-function spawnGitBashHost(profile) {
-  return spawn(profile.exe, ["--login"], {
+function spawnBashHost(profile, oneShot = false) {
+  // Native shells inherit the service environment. A login shell can reset
+  // PATH or emit profile output before the first console frame.
+  const flags = profile.runtime === "posix-bash" ? ["--noprofile", "--norc"] : ["--login"];
+  if (oneShot) flags.push("-s");
+  return spawn(profile.exe, flags, {
     ...PROCESS_OPTIONS,
     env: { ...process.env, AGENT_HARNESS: "host" },
   });
@@ -70,12 +73,8 @@ function spawnPowerShellOneShot(profile, command) {
   });
 }
 
-function spawnGitBashOneShot(profile, command) {
-  const proc = spawn(profile.exe, ["--login", "-s"], {
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-    env: { ...process.env, AGENT_HARNESS: "host" },
-  });
+function spawnBashOneShot(profile, command) {
+  const proc = spawnBashHost(profile, true);
   // Git for Windows truncates a sufficiently large `bash -c <command>` argv
   // near 8 KiB while still allowing bash to exit successfully (for example,
   // with an unterminated heredoc warning). Raw bang cells are specifically
@@ -94,14 +93,17 @@ function spawnWslBashOneShot(profile, command) {
   );
 }
 
+const nativeBashStrategy = Object.freeze({
+  wrapCommandWithCwd: wrapBashCommandWithCwd,
+  buildInitCwdCommand: buildBashInitCwdCommand,
+  buildRunScript: buildBashRunScript,
+  spawnPersistent: spawnBashHost,
+  spawnOneShot: spawnBashOneShot,
+});
+
 const RUNTIME_PROFILE_STRATEGIES = Object.freeze({
-  "windows-bash": Object.freeze({
-    wrapCommandWithCwd: wrapBashCommandWithCwd,
-    buildInitCwdCommand: buildBashInitCwdCommand,
-    buildRunScript: buildBashRunScript,
-    spawnPersistent: spawnGitBashHost,
-    spawnOneShot: spawnGitBashOneShot,
-  }),
+  "posix-bash": nativeBashStrategy,
+  "windows-bash": nativeBashStrategy,
   "windows-pwsh": Object.freeze({
     wrapCommandWithCwd: wrapPowerShellCommandWithCwd,
     buildInitCwdCommand: buildPowerShellInitCwdCommand,
@@ -161,7 +163,7 @@ export function localProfileInfo(item) {
   };
 }
 
-// Built-in Windows and WSL shells. windows-pwsh-admin is console-only, runs
+// windows-pwsh-admin is console-only, runs
 // commands only from raw bang cells, and keeps one console per flow so a
 // pending UAC prompt can be reclaimed.
 export function localProfileDriver(on) {

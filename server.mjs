@@ -36,6 +36,7 @@ import {
   safeAuthorizeReturnTo,
 } from "./gateway/oauth/provider.mjs";
 import { startLoopbackMcpServer } from "./gateway/loopback-mcp.mjs";
+import { ClientTokens } from "./gateway/oauth/client-tokens.mjs";
 import { createHttpForwarder } from "./gateway/http-forward.mjs";
 import { resolvePublicOrigin } from "./shared/public-origin.mjs";
 import { HOST_DISPLAY_NAME, HOST_ICON_FILE, HOST_ICON_PATH } from "./shared/host-brand.mjs";
@@ -283,7 +284,16 @@ async function authMiddleware(req, res, next) {
       return;
     }
 
-    const authInfo = await oauthProvider.verifyAccessToken(token);
+    const manual = token.startsWith("host_");
+    const authInfo = manual ? await clientTokens.verify(token) : await oauthProvider.verifyAccessToken(token);
+    if (manual) {
+      const [scope] = authInfo.scopes;
+      const requested = scopesFromOAuthQuery(req.query, { knownOnly: false });
+      const outside = requested.find(value => value !== scope);
+      if (!getSourceByScope(scope) || outside) {
+        return sendInsufficientScope(req, res, outside && getSourceByScope(outside) ? outside : scope);
+      }
+    }
     if (typeof authInfo.expiresAt !== "number" || Number.isNaN(authInfo.expiresAt)) {
       sendAuthError(req, res, 401, "invalid_token", "Token has no expiration time");
       return;
@@ -333,6 +343,7 @@ const publicOrigin = resolvePublicOrigin({ fallbackOrigin: `http://localhost:${p
 const mcpUrl = new URL(MCP_PATH, publicOrigin);
 const issuerUrl = new URL(publicOrigin);
 const oauthStore = new PersistentOAuthStore(OAUTH_STORE_FILE);
+const clientTokens = new ClientTokens(OAUTH_STORE_FILE, mcpUrl);
 const oauthProvider = new LocalOAuthProvider(mcpUrl, oauthStore, { issuerUrl, authPasscode: AUTH_PASSCODE });
 // The SDK's createMcpExpressApp({ host }) with its body parsing kept off forwarded routes: its express.json() (100 kb)
 // ran first on every request, so a pasted screenshot sent to /pi-web got 413 before the forwarder saw it. The
@@ -426,7 +437,8 @@ app.get(["/", "/healthz"], (_req, res) => {
   );
 });
 
-app.get(HOST_ICON_PATH, (_req, res) => res.sendFile(HOST_ICON_FILE));
+// The fixed package asset may live under a hidden installation directory.
+app.get(HOST_ICON_PATH, (_req, res) => res.sendFile(HOST_ICON_FILE, { dotfiles: "allow" }));
 
 app.get("/v1/gateway-mcp/reload", requireLoopback, handleGatewayMcpReload);
 app.post("/v1/gateway-mcp/reload", requireLoopback, express.json({ limit: "32kb" }), handleGatewayMcpReload);

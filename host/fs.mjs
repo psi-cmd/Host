@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { HOST_DEFAULT_WSL_USER } from "./defaults.mjs";
 import { resolveHostEnvironment, wslEnvironmentOn } from "./environments.mjs";
@@ -124,9 +125,9 @@ function recordFromWsl(posixPath, distro, user = DEFAULT_FILE_WSL_USER, on = wsl
   return { native, posix, windows: native, kind: "wsl", distro, user, on };
 }
 
-function recordFromNativePosix(posixPath) {
+function recordFromNativePosix(posixPath, environment) {
   const posix = posixPath.startsWith("/") ? posixPath : `/${posixPath}`;
-  return { native: posix, posix, windows: posix, kind: "posix", distro: "", user: process.env.USER || "", on: "host" };
+  return { native: posix, posix, windows: posix, kind: "posix", distro: "", user: environment?.user || process.env.USER || "", on: environment?.on || "host" };
 }
 
 function parseWslUnc(text, user = DEFAULT_FILE_WSL_USER) {
@@ -164,6 +165,14 @@ export function resolveHostPath(input, opts = {}) {
   const kind = classifyHostPath(text);
   const environment = opts.environment || null;
   const explicitUser = opts.user != null && String(opts.user).trim() ? String(opts.user).trim() : "";
+
+  // A Linux Host inside WSL accesses /mnt/c directly through its own filesystem.
+  const nativePosix = environment
+    ? environment.platform === "linux" || environment.platform === "macos"
+    : process.platform !== "win32";
+  if (nativePosix && (text.startsWith("/") || kind === "home")) {
+    return recordFromNativePosix(kind === "home" ? path.posix.join(os.homedir(), text.slice(1)) : text, environment);
+  }
 
   // `/c/...` is a native Git Bash spelling for `C:/...`. Interpret it as a
   // Windows path only when the caller explicitly selected windows-bash; in a
@@ -212,21 +221,15 @@ export function resolveHostPath(input, opts = {}) {
         : text;
       return recordFromWsl(posix, environment.distro, environment.user, environment.on);
     }
-    if (process.platform === "win32") {
-      throw fileError(`POSIX path ${JSON.stringify(text)} has no environment; pass { on: "wsl-<distro>" } or use a \\\\wsl$\\<distro>\\ path`);
-    }
-    if (kind === "home") {
-      const user = process.env.USER || DEFAULT_FILE_WSL_USER;
-      return recordFromNativePosix(text === "~" ? `/home/${user}` : `/home/${user}/${text.slice(2).replace(/^\/+/, "")}`);
-    }
-    return recordFromNativePosix(text);
+    throw fileError(`POSIX path ${JSON.stringify(text)} has no environment; pass { on: "wsl-<distro>" } or use a \\\\wsl$\\<distro>\\ path`);
   }
 
   const workspace = opts.workspace;
   if (!workspace?.native) {
     throw fileError(`relative path ${JSON.stringify(text)} needs host.workspace.set(...) first`);
   }
-  if (environment && workspace.on && !sameEnvironment(environment.on, workspace.on)) {
+  if (environment && workspace.on && !sameEnvironment(environment.on, workspace.on)
+      && !(nativePosix && workspace.kind === "posix" && workspace.on === "host")) {
     throw fileError(`relative path ${JSON.stringify(text)} inherits workspace ${workspace.on}, not ${environment.on}`);
   }
   const native = joinNative(workspace.native, text);
@@ -250,6 +253,10 @@ function windowsPathToGitBash(native) {
 
 export function cwdForProfile(record, profile) {
   if (!record) return "";
+  if (profile?.cwdStyle === "posix") {
+    if (record.kind !== "posix") throw fileError(`workspace ${record.on} is not available in ${profile.on}`);
+    return record.native;
+  }
   if (profile?.cwdStyle === "windows") return record.windows || record.native;
   if (profile?.cwdStyle === "git-bash") return windowsPathToGitBash(record.windows || record.native);
   if (profile?.cwdStyle === "wsl") return record.posix || windowsPathToPosix(record.native);

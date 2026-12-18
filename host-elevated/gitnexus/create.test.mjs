@@ -182,7 +182,7 @@ test('Windows repository paths route query directly to a persistent windows back
   assert.equal(backendCalls[0].params.repo, 'C:/repo/atlas');
 });
 
-test('Windows repo binding discovers an existing Git root and exclude path without spawning Git', async t => {
+test('Windows repo binding discovers an existing Git root and exclude path without spawning Git', { skip: process.platform !== 'win32' }, async t => {
   const scratchRoot = fileURLToPath(new URL('../../.scratch/', import.meta.url));
   mkdirSync(scratchRoot, { recursive: true });
   const root = mkdtempSync(path.join(scratchRoot, 'gitnexus-fast-bind-'));
@@ -198,7 +198,7 @@ test('Windows repo binding discovers an existing Git root and exclude path witho
   assert.equal(calls.filter(call => call.line.includes("'git' 'rev-parse'")).length, 0);
 });
 
-test('Windows worktree binding honors gitdir and commondir indirection', async t => {
+test('Windows worktree binding honors gitdir and commondir indirection', { skip: process.platform !== 'win32' }, async t => {
   const scratchRoot = fileURLToPath(new URL('../../.scratch/', import.meta.url));
   mkdirSync(scratchRoot, { recursive: true });
   const base = mkdtempSync(path.join(scratchRoot, 'gitnexus-worktree-bind-'));

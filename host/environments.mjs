@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { HOST_DEFAULT_WSL_USER } from "./defaults.mjs";
 import { HostError } from "./errors.mjs";
@@ -9,6 +10,24 @@ const WSL_ON_RE = /^wsl-(.+)$/;
 const LOCKED_PROFILE_FIELDS = ["profile", "platform", "via", "shell", "exe", "runtime", "cwdStyle"];
 
 let listedDistros = null;
+const nativePosix = process.platform === "darwin" ? "macos" : process.platform === "linux" ? "linux" : null;
+const nativeBash = nativePosix && `${nativePosix}-bash`;
+const bashMissing = { reason: "No executable Bash found", hint: "Install Bash or set HOST_BASH_EXE to its absolute path." };
+
+function findNativeBash() {
+  const override = process.env.HOST_BASH_EXE?.trim();
+  const candidates = override ? [override] : ["/bin/bash", ...(process.env.PATH || "").split(":").map(dir => path.join(dir, "bash"))];
+  for (const exe of candidates) {
+    if (!path.isAbsolute(exe)) continue;
+    try {
+      fs.accessSync(exe, fs.constants.X_OK);
+      if (fs.statSync(exe).isFile()) return exe;
+    } catch {
+      // Missing or not executable by the Host account.
+    }
+  }
+  return "";
+}
 
 export function wslEnvironmentOn(distro) {
   const slug = String(distro || "")
@@ -29,6 +48,7 @@ function decodeWslList(stdout) {
 }
 
 export function listWslDistros() {
+  if (process.platform !== "win32") return [];
   if (listedDistros) return listedDistros;
   try {
     // stderr is dropped: without WSL, wsl.exe prints an install notice there.
@@ -151,6 +171,7 @@ function rejectProfileOverrides(bag, on) {
 
 export function listHostEnvironments() {
   const out = [];
+  if (nativeBash && findNativeBash()) out.push({ on: nativeBash, via: "native", shell: "bash" });
   if (process.platform === "win32") {
     try {
       resolveGitBashExe();
@@ -175,6 +196,7 @@ export function listHostEnvironments() {
  * without distributions simply lists no wsl-* profiles.
  */
 export function listUnavailableHostEnvironments() {
+  if (nativeBash && !findNativeBash()) return [{ on: nativeBash, available: false, ...bashMissing }];
   if (process.platform !== "win32") return [];
   const out = [];
   try {
@@ -197,11 +219,11 @@ function availableOnText() {
 export function resolveHostEnvironment(input = {}) {
   const bag = input && typeof input === "object" && !Array.isArray(input) ? input : {};
   if (Object.hasOwn(bag, "kind") || Object.hasOwn(bag, "distro")) {
-    throw new Error('use on, not kind/distro. Examples: { on: "windows-bash" }, { on: "windows-pwsh" }, { on: "wsl-ubuntu" }.');
+    throw new Error(`use on, not kind/distro. Example: { on: "${nativeBash || "windows-bash"}" }.`);
   }
   const on = String(bag.on ?? "").trim().toLowerCase();
   if (!on) {
-    throw new Error(`on is required (windows-bash, windows-pwsh, or wsl-<distro>). Available: ${availableOnText()}`);
+    throw new Error(`on is required (${nativeBash || "windows-bash, windows-pwsh, or wsl-<distro>"}). Available: ${availableOnText()}`);
   }
   if (!ON_RE.test(on)) {
     throw new Error(`on must be lowercase letters, digits, and hyphen; got ${JSON.stringify(bag.on)}`);
@@ -213,6 +235,17 @@ export function resolveHostEnvironment(input = {}) {
   const userRaw = bag.user;
   const user =
     userRaw != null && String(userRaw).trim() !== "" ? String(userRaw).trim() : "";
+
+  if (on === nativeBash) {
+    const exe = findNativeBash();
+    if (!exe) throw profileUnavailable(on, bashMissing.reason, bashMissing.hint);
+    const account = process.env.USER || os.userInfo().username;
+    if (user && user !== account) throw new Error(`${on} runs as the Host account and cannot switch users.`);
+    return lockedProfile(on, {
+      via: "native", platform: nativePosix, user: account, shell: "bash",
+      exe, runtime: "posix-bash", cwdStyle: "posix",
+    });
+  }
 
   if (on === "windows") {
     throw new Error('on "windows" is ambiguous. Choose the locked profile windows-bash or windows-pwsh.');
@@ -282,7 +315,7 @@ export function requireProfileLine(first, second, label) {
   if (typeof first === "string" && isProfileOptions(second) && Object.hasOwn(second, "on")) {
     [first, second] = [second, first];
   }
-  const example = `${label}({ on: "windows-bash" }, "git status")`;
+  const example = `${label}({ on: "${nativeBash || "windows-bash"}" }, "git status")`;
   if (!isProfileOptions(first)) {
     throw new Error(
       `${label} requires ({ on }, line); got ${describeArgument(first)} then ${describeArgument(second)}. on names an execution profile, e.g. ${example}.`,

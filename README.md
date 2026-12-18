@@ -42,6 +42,8 @@ For a detailed discussion of the architectural trade-offs and design motivations
 
 The primary Host implementation is developed and tested on Windows 10/11 with Node.js 22, Git for Windows, and PowerShell 7. WSL is optional.
 
+[Native Bash profiles](docs/setup/profiles.md#native-linux-and-macos) support commands, persistent consoles and files. Linux has been tested in WSL. macOS support is experimental.
+
 The architecture is intended to be portable through execution profiles and platform adapters. Native support for other platforms (Linux and Mac) is not yet validated through the author's daily workflows; contributions are welcome. Other platforms can already participate as connected execution targets.
 
 ```bash
@@ -237,7 +239,7 @@ Host Link makes an existing execution environment accessible to Host over an out
 
 Potential uses include browser JavaScript, scientific application sessions such as PyMOL, Blender and Houdini, remote system recovery under complex network conditions, embedded Linux, and Android Termux. Some targets require application-specific dispatchers or platform adapters.
 
-Host-to-Host connections are a separate mechanism: authenticated remote Hosts accept complete applies and maintain their own flow contexts.
+Authenticated remote Hosts accept complete applies and maintain their own flow contexts. Connect with [interactive OAuth or a client token](docs/setup/profiles.md#remote-execution).
 
 See [Profiles and Host Link](skills/host/profiles.md).
 

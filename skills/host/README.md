@@ -44,8 +44,9 @@ Use host.desktop for goal-oriented interaction, or host.gui for explicit UIA, po
 
 ## Run a command
 
-Built-in profiles:
+Check `host.profiles.list()` for the built-ins available on this machine.
 
+- `linux-bash`, `macos-bash` — native Bash on Linux or macOS. Use POSIX paths.
 - `windows-bash` — Git Bash; ordinary Windows repository and CLI work.
 - `windows-pwsh` — PowerShell 7; Windows-native administration and PowerShell syntax.
 - `wsl-<distro>` — Bash in that WSL guest (e.g. `wsl-ubuntu`) when Linux command or filesystem semantics are wanted.

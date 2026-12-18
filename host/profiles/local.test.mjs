@@ -5,6 +5,24 @@ import { localProfileDriver, localProfileInfo } from "./local.mjs";
 
 const available = new Set(listHostEnvironments().map((item) => item.on));
 
+const nativeBash = process.platform === "darwin" ? "macos-bash" : "linux-bash";
+test("native Bash runs scripts and keeps console state in the selected cwd", { skip: !available.has(nativeBash) }, async () => {
+  const driver = localProfileDriver(nativeBash);
+  const target = driver.bind({ on: nativeBash, cwd: "/tmp" });
+  const run = await driver.run(target, 'printf "%s:%s" "$PWD" "$AGENT_HARNESS"; exit 3');
+  assert.equal(run.stdout, "/tmp:host");
+  assert.equal(run.exitCode, 3);
+  const session = driver.open("native-bash-test", target);
+  try {
+    await session.ready;
+    await session.run("x=41");
+    const result = await session.run('printf "%s:%s" "$PWD" "$((x+1))"');
+    assert.equal(result.stdout.trim(), "/tmp:42");
+  } finally {
+    await session.close();
+  }
+});
+
 test("local listing rows add dynamic:false and the public capabilities", () => {
   assert.deepEqual(localProfileInfo({ on: "windows-pwsh", via: "native", shell: "pwsh" }), {
     on: "windows-pwsh",

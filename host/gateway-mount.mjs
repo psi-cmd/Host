@@ -66,7 +66,11 @@ export function hostGatewayMount({ env = process.env, nodePath = process.execPat
           command: nodePath,
           args: [path.join(PACKAGE_ROOT, "host", "mcp.mjs")],
           cwd: OPERATOR_ROOT,
-          env: { HOST_LINK_HTTP_PORT: String(port) },
+          env: {
+            HOST_HOME: OPERATOR_ROOT,
+            HOST_LINK_HTTP_PORT: String(port),
+            ...(env.HOST_BASH_EXE ? { HOST_BASH_EXE: env.HOST_BASH_EXE } : {}),
+          },
         },
         export: {
           allowTools: ["README_FIRST", "host_apply"],

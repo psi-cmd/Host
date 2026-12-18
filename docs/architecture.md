@@ -66,7 +66,7 @@ in the following order.
 1. Flow-local adapters in `adapter.mjs`, including adapters created by `ssh.mjs`.
 2. Connected HostLink profiles in `hostlink.mjs`.
 3. Remote Host profiles in `remote.mjs`.
-4. Built-in Windows and WSL shells in `local.mjs`.
+4. Built-in Windows and WSL shells and native Bash on Linux and macOS in `local.mjs`.
 
 Drivers declare capabilities and implement the operations they support.
 The runtime binds a target with `bind` and dispatches commands, consoles and

@@ -106,6 +106,10 @@ test("stdio Channel sends its one-time pairing event after MCP initialization", 
     assert.match(channelId, /^cc_/);
     assert.match(pairing.params.content, new RegExp(channelId));
     assert.equal(readClaudeChannelRegistration(channelId, { registryDir })?.pid, transport.pid);
+    // The sender persists the marker after the notification has been delivered.
+    for (let i = 0; i < 30 && !hasClaudeChannelPairingSent("session-one-time-pairing", { registryDir }); i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
     assert.equal(hasClaudeChannelPairingSent("session-one-time-pairing", { registryDir }), true);
   } finally {
     await client.close().catch(() => {});
