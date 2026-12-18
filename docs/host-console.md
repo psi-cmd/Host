@@ -1,6 +1,6 @@
 # Host console
 
-The Host console is an independent stdio MCP implemented in `host/`, commonly mounted as the `host` scope through `gateway_mcp.json`. It does not share console state with the gateway's builtin WSL tools.
+The Host console is an independent stdio MCP implemented in `host/`, commonly mounted as the `host` scope through `gateway_mcp.json`.
 
 ## Documentation ownership
 
