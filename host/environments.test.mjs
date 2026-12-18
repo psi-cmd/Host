@@ -11,7 +11,7 @@ import {
   resolveHostEnvironment,
   wslEnvironmentOn,
 } from "./environments.mjs";
-import { normalizeSpawnProfile } from "./runtime.mjs";
+import { normalizeSpawnProfile, runHostEdit } from "./runtime.mjs";
 
 test("wslEnvironmentOn slugs the real distro name", () => {
   assert.equal(wslEnvironmentOn("Ubuntu"), "wsl-ubuntu");
@@ -103,7 +103,7 @@ test("an unknown profile names the live HostLink/flow-local profiles", () => {
   assert.throws(() => normalizeSpawnProfile({ on: "my-mac" }), /Connected HostLink and flow-local profiles right now: .*host\.profiles\.list\(\)/);
 });
 
-test("missing PowerShell 7 and Git Bash are listed as unavailable with a reason", { skip: process.platform !== "win32" }, (t) => {
+test("missing PowerShell 7 and Git Bash are listed as unavailable with a reason", { skip: process.platform !== "win32" }, async (t) => {
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), "host-no-tools-"));
   const keys = ["PATH", "Path", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "HOST_PWSH_EXE", "HOST_GIT_BASH_EXE"];
   const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
@@ -132,5 +132,12 @@ test("missing PowerShell 7 and Git Bash are listed as unavailable with a reason"
   ]);
   assert.throws(() => resolveHostEnvironment({ on: "windows-pwsh" }), (error) => error.code === "PROFILE_UNAVAILABLE" && /PowerShell 7/.test(error.message));
   assert.throws(() => resolveHostEnvironment({ on: "windows-bash" }), (error) => error.code === "PROFILE_UNAVAILABLE" && error.details.on === "windows-bash");
+  // The code survives the run and file APIs, not only the resolver.
+  for (const edit of [
+    'return await host.run({ on: "windows-pwsh" }, "1");',
+    'return await host.read({ on: "windows-bash" }, "C:/Windows/win.ini");',
+  ]) {
+    await assert.rejects(() => runHostEdit(edit), (error) => error.code === "PROFILE_UNAVAILABLE");
+  }
 });
 

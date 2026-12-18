@@ -100,6 +100,8 @@ function normalizeFileEnvironment(profile, resolveProfile = null) {
     const env = resolveProfile ? resolveProfile({ on, user }) : resolveHostEnvironment({ on, user });
     return { on: env.on, profile: env.profile, platform: env.platform, distro: env.distro, user: env.user };
   } catch (error) {
+    // A profile error with its own code (PROFILE_UNAVAILABLE) keeps it.
+    if (error instanceof HostError && error.code !== "HOST_ERROR") throw error;
     environmentError(error instanceof Error ? error.message : String(error));
   }
 }

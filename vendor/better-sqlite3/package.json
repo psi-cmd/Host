@@ -1,0 +1,10 @@
+{
+  "name": "better-sqlite3",
+  "version": "13.2.0",
+  "description": "Stand-in for better-sqlite3 built on node:sqlite, so installing Host compiles nothing. Covers what camoufox-js uses.",
+  "private": true,
+  "type": "module",
+  "main": "index.mjs",
+  "exports": "./index.mjs",
+  "engines": { "node": ">=22.13" }
+}

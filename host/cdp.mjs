@@ -106,7 +106,7 @@ function matchTarget(targets, opts = {}) {
     }
     return pool[0];
   }
-  throw new Error("host.cdp.attach requires index, pageId, or url.");
+  throw new Error(SELECTOR_REQUIRED);
 }
 
 export async function listHostCdpTargets(opts = {}) {
@@ -328,7 +328,18 @@ function createCdpHandle(session) {
   return handle;
 }
 
+const SELECTOR_REQUIRED = "host.cdp.attach requires index, pageId, or url.";
+
+function hasTargetSelector(opts) {
+  if (!opts || typeof opts !== "object") return false;
+  const filled = (value) => value != null && String(value).trim() !== "";
+  return filled(opts.pageId ?? opts.id) || filled(opts.url) || filled(opts.index);
+}
+
 export async function attachHostCdp(opts = {}) {
+  // Checked before contacting the browser, so the answer does not depend on
+  // whether one is listening.
+  if (!hasTargetSelector(opts)) throw new Error(SELECTOR_REQUIRED);
   const httpUrl = resolveHttpUrl(opts);
   const targets = await fetchJson(`${httpUrl}/json/list`);
   if (!Array.isArray(targets)) throw new Error("Unexpected /json/list response (not an array).");
