@@ -1,16 +1,18 @@
 import http from "node:http";
 import {randomUUID} from "node:crypto";
-import {acceptWebSocketUpgrade} from "#host/websocket-stream.mjs";
+import {WebSocketServer,createWebSocketStream} from "ws";
 import {createHostLinkMessageDecoder,encodeHostLinkMessage} from "#host/link-message.mjs";
 
 export function createBridge({port=9243,host="localhost"}={}){
   const clients=new Map(), sockets=new Set();
+  const wss=new WebSocketServer({noServer:true,clientTracking:false,maxPayload:16*1024*1024});
   const server=http.createServer((req,res)=>{res.writeHead(404);res.end();});
   let starting;
   server.on("upgrade",(req,socket,head)=>{
     if(req.url!=="/host-figma"){socket.destroy();return;}
-    let stream;
-    try{stream=acceptWebSocketUpgrade(req,socket,head);}catch{socket.destroy();return;}
+    wss.handleUpgrade(req,socket,head,ws=>attach(createWebSocketStream(ws)));
+  });
+  function attach(stream){
     sockets.add(stream);
     let client;
     const pending=new Map();
@@ -28,13 +30,14 @@ export function createBridge({port=9243,host="localhost"}={}){
     });
     stream.on("data",b=>{try{decoder.push(b);}catch(e){stream.destroy(e);}});
     stream.on("error",()=>{});
+    stream.once("end",()=>stream.destroy());
     stream.on("close",()=>{
       sockets.delete(stream);
       if(client&&clients.get(client.session)===client)clients.delete(client.session);
       for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error("Figma plugin disconnected"));}
       pending.clear();
     });
-  });
+  }
   return {
     async start(){
       if(server.listening)return server.address().port;

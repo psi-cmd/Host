@@ -660,7 +660,7 @@ export async function startHostLinkServer({
       }
       let stream;
       try {
-        stream = acceptWebSocketUpgrade(req, socket, head);
+        stream = await acceptWebSocketUpgrade(req, socket, head);
         const { line, rest } = await readHandshakeLine(stream);
         const handshake = parseRemoteHandshake(line);
         if (handshake.kind === "execution") acceptExecutionRemote(handshake, stream, rest);
