@@ -1,5 +1,5 @@
 import { createHostApi } from "./runtime.mjs";
-import { loadElevatedCapability } from "./elevated.mjs";
+import { loadElevatedCapability } from "./elevated/loader.mjs";
 import { selfBindingStore } from "./self-binding-store.mjs";
 
 // Mail authority belongs to the Host Self. Rebuild the provider's *callback*

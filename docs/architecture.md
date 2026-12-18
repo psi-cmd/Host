@@ -74,6 +74,17 @@ file access through the driver. A missing capability produces
 `PROFILE_CAPABILITY_MISSING`. Add a driver or adapter for a new transport
 and keep transport-specific decisions out of the runtime.
 
+### Automation and capability loading
+
+`host/automation/` contains the browser, CDP, GUI and desktop implementations.
+The [GUI worker](setup/gui.md) runs in a separate Bun process and keeps its
+own dependencies under `host/automation/gui-worker/`. The CDP profile adapter
+in `host/profiles/cdp.mjs` uses the CDP transport from this directory.
+
+`host/elevated/` discovers capabilities, checks requirements, resolves factory
+imports and runs startup hooks. Each capability owns its implementation,
+metadata, manual and tests in `host-elevated/<name>/`.
+
 ### Apply and attach
 
 `host/apply/` owns the deadline context, deferred effects, tracing and apply

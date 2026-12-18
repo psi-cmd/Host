@@ -23,7 +23,7 @@ test("HOST_HOME moves deployment files out of the package", () => {
       const config = await url("gateway/config.mjs");
       const gatewayMcp = await url("gateway/mcp/config.mjs");
       const hostMcp = await url("host/ns-mcp.mjs");
-      const elevated = await url("host/elevated.mjs");
+      const elevated = await url("host/elevated/loader.mjs");
       console.log(JSON.stringify({
         secrets: secrets.DEFAULT_SECRETS_FILE,
         cache: cache.DEFAULT_HOST_CACHE_DIR,

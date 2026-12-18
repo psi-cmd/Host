@@ -6,7 +6,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { types } from "node:util";
 import { fileURLToPath } from "node:url";
-import { HostError } from "./errors.mjs";
+import { HostError } from "../errors.mjs";
 
 export const DEFAULT_GUI_REQUEST_TIMEOUT_MS = 15_000;
 export const MAX_GUI_REQUEST_TIMEOUT_MS = 30_000;

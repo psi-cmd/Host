@@ -10,7 +10,7 @@ import {
   closeHostBrowserSession,
   isHostBrowserSession,
   launchHostBrowser,
-} from "./browser.mjs";
+} from "./automation/browser.mjs";
 import { applyDeadlineGate } from "./apply/gate.mjs";
 import { recognizeOcr } from "./ocr.mjs";
 import {
@@ -20,7 +20,7 @@ import {
   isHostCdpHandle,
   listHostCdpTargets,
   openHostCdpPage,
-} from "./cdp.mjs";
+} from "./automation/cdp.mjs";
 import {
   attachHostFrida,
   closeAllHostFridaSessions,
@@ -28,8 +28,8 @@ import {
   isHostFridaHandle,
   listHostFridaProcesses,
 } from "./frida.mjs";
-import { closeHostGuiWorker, createHostGuiApi } from "./gui.mjs";
-import { createHostDesktopApi } from "./desktop.mjs";
+import { closeHostGuiWorker, createHostGuiApi } from "./automation/gui.mjs";
+import { createHostDesktopApi } from "./automation/desktop.mjs";
 import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { prepareObservedAudio } from "./observe-audio.mjs";
@@ -83,7 +83,7 @@ import {
   readElevatedDoc,
   readElevatedSource,
   registerElevatedCapability,
-} from "./elevated.mjs";
+} from "./elevated/loader.mjs";
 import {
   failedRunRecord,
   truncateText,

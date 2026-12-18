@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
-import { startFakeCdpServer } from "./testing/fake-cdp-server.mjs";
+import { closeAllHostSessions, runHostEdit } from "../runtime.mjs";
+import { startFakeCdpServer } from "../testing/fake-cdp-server.mjs";
 
 test("CDP humanizer is on by default and can be switched per flow or dispatch", async () => {
   const messages = [];

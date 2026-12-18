@@ -21,10 +21,10 @@ import {
   BROWSER_RESTARTED_CODE,
   BROWSER_RESTARTED_MESSAGE,
 } from "./browser.mjs";
-import { hostCachePath } from "./cache-paths.mjs";
-import { errorCodeOf } from "./errors.mjs";
-import { freezeJsonValue } from "./observe.mjs";
-import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
+import { hostCachePath } from "../cache-paths.mjs";
+import { errorCodeOf } from "../errors.mjs";
+import { freezeJsonValue } from "../observe.mjs";
+import { closeAllHostSessions, runHostEdit } from "../runtime.mjs";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",

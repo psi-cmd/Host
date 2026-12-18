@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { setHostFridaForTest } from "./frida.mjs";
+import { setHostFridaForTest } from "../frida.mjs";
 import {
   applyElevatedCatalogToSkill,
   ELEVATED_CATALOG_TOKEN,
@@ -12,9 +12,9 @@ import {
   MAX_USAGE_LINE_CHARS,
   normalizeUsageLine,
   renderElevatedCatalog,
-} from "./elevated.mjs";
-import { closeAllHostSessions, HostEditError, runHostEdit } from "./runtime.mjs";
-import { missingRequirement } from "./testing/requirements.mjs";
+} from "./loader.mjs";
+import { closeAllHostSessions, HostEditError, runHostEdit } from "../runtime.mjs";
+import { missingRequirement } from "../testing/requirements.mjs";
 
 const SEARCH_FACTORY = `async ({ host }) => {
   const label = "alpha";

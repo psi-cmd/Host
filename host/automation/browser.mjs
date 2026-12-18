@@ -2,8 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { hostCachePath } from "./cache-paths.mjs";
-import { HostError, registerErrorMessageCode } from "./errors.mjs";
+import { hostCachePath } from "../cache-paths.mjs";
+import { HostError, registerErrorMessageCode } from "../errors.mjs";
 import { installPlaywrightHumanizer } from "./humanizer.mjs";
 
 // Close reason given to the old context and browser when Host restarts a

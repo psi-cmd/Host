@@ -1,4 +1,4 @@
-import { isHostCdpHandle } from "../cdp.mjs";
+import { isHostCdpHandle } from "../automation/cdp.mjs";
 
 function formatEvaluatedValue(value) {
   if (typeof value === "string") return value;

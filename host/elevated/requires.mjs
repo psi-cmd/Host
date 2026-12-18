@@ -15,8 +15,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { HostError } from "./errors.mjs";
-import { listProfileInfos } from "./profiles/registry.mjs";
+import { HostError } from "../errors.mjs";
+import { listProfileInfos } from "../profiles/registry.mjs";
 
 export const REQUIREMENT_KINDS = Object.freeze(["exe", "npm", "secret", "profile", "file", "platform"]);
 

@@ -5,7 +5,7 @@ Applies to:
 - `host.gui`
 - `host.desktop`
 
-These APIs use the worker in `host/gui-worker/`. They are optional and must not prevent the base Host runtime from starting.
+These APIs use the worker in `host/automation/gui-worker/`. They are optional and must not prevent the base Host runtime from starting.
 
 Required local runtime:
 
@@ -13,10 +13,10 @@ Required local runtime:
 
 Required worker packages:
 
-- `@bun-win32/user32` at the version declared by `host/gui-worker/package.json`.
-- `umbriel` at the version declared by `host/gui-worker/package.json`.
+- `@bun-win32/user32` at the version declared by `host/automation/gui-worker/package.json`.
+- `umbriel` at the version declared by `host/automation/gui-worker/package.json`.
 
-The worker dependencies belong under `host/gui-worker/node_modules/`. Host currently uses `host/gui-worker/node_modules/umbriel/package.json` as the dependency-presence marker before launching the worker.
+The worker dependencies belong under `host/automation/gui-worker/node_modules/`. Host currently uses `host/automation/gui-worker/node_modules/umbriel/package.json` as the dependency-presence marker before launching the worker.
 
 Platform expectation:
 

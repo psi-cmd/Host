@@ -3,8 +3,8 @@ import fs from "node:fs";
 import { isBuiltin } from "node:module";
 import path from "node:path";
 import test from "node:test";
-import { DEFAULT_HOST_ELEVATED_DIR, importElevatedFactory } from "#host/elevated.mjs";
-import { normalizeRequirement } from "#host/elevated-requires.mjs";
+import { DEFAULT_HOST_ELEVATED_DIR, importElevatedFactory } from "#host/elevated/loader.mjs";
+import { normalizeRequirement } from "#host/elevated/requires.mjs";
 
 const REPO_ROOT = path.resolve(DEFAULT_HOST_ELEVATED_DIR, "..");
 const ROOT_PACKAGE = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));

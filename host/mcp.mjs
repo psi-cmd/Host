@@ -8,12 +8,12 @@ import { hostIcons } from "../shared/host-brand.mjs";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { HOST_DOC_INDEX_TOKEN, renderHostDocIndex } from "./docs.mjs";
-import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated.mjs";
+import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated/loader.mjs";
 import { startHostAttachServer } from "./attach/server.mjs";
 import { startHostLinkServer } from "./link/server.mjs";
 import { closeAllHostMcpClients } from "./ns-mcp.mjs";
 import { logHostApply, logHostReadme } from "./apply/log.mjs";
-import { runCapabilityStartupHooks } from "./capability-startup.mjs";
+import { runCapabilityStartupHooks } from "./elevated/startup.mjs";
 import { restoreSelfBindingsAtStartup } from "./self-startup.mjs";
 import {
   allocateFlowId,

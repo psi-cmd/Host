@@ -3,12 +3,12 @@ import fs from "node:fs";
 import { register } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { readLocalSecrets } from "../shared/load-secrets.mjs";
-import { HOST_PROJECT_ROOT, hostCachePath } from "./cache-paths.mjs";
-import { attachHostCdp, listHostCdpTargets, openHostCdpPage } from "./cdp.mjs";
-import { createApplyBackground } from "./apply/effects.mjs";
-import { applyDeadlineGate } from "./apply/gate.mjs";
-import { capabilityUnavailableError, checkRequirements, normalizeRequirement } from "./elevated-requires.mjs";
+import { readLocalSecrets } from "../../shared/load-secrets.mjs";
+import { HOST_PROJECT_ROOT, hostCachePath } from "../cache-paths.mjs";
+import { attachHostCdp, listHostCdpTargets, openHostCdpPage } from "../automation/cdp.mjs";
+import { createApplyBackground } from "../apply/effects.mjs";
+import { applyDeadlineGate } from "../apply/gate.mjs";
+import { capabilityUnavailableError, checkRequirements, normalizeRequirement } from "./requires.mjs";
 
 export { HOST_PROJECT_ROOT };
 export const DEFAULT_HOST_ELEVATED_DIR = path.join(HOST_PROJECT_ROOT, "host-elevated");

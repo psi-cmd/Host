@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
-import { listElevatedStartupHooks, loadElevatedCapability } from "./elevated.mjs";
-import { createHostApi } from "./runtime.mjs";
+import { listElevatedStartupHooks, loadElevatedCapability } from "./loader.mjs";
+import { createHostApi } from "../runtime.mjs";
 
 // Run each capability's declared startup module once after Host starts, e.g.
 // to re-arm durable mail subscriptions without waiting for a flow to load it.

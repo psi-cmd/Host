@@ -1,4 +1,4 @@
-import { HostError } from "./errors.mjs";
+import { HostError } from "../errors.mjs";
 import crypto from "node:crypto";
 import { createCdpHumanizer } from "./humanizer.mjs";
 

@@ -8,7 +8,7 @@ import {
   HostGuiTargetError,
   setHostGuiRequestForTest,
 } from "./gui.mjs";
-import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
+import { closeAllHostSessions, runHostEdit } from "../runtime.mjs";
 
 function withFakeRequest(t, fn) {
   setHostGuiRequestForTest(fn);

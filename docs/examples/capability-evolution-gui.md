@@ -79,10 +79,10 @@ The internal RPC representation is a diagnostic control, not a recommended publi
 const r = await host.run({
   on:"windows-bash", cwd:repository,
   timeoutMs:24000, maxOutputChars:5000
-}, "node --test host/gui.test.mjs host/apply/log.test.mjs " +
+}, "node --test host/automation/gui.test.mjs host/apply/log.test.mjs " +
    "host/docs.test.mjs host/export-readme-first.test.mjs; " +
-   "git diff --check -- host/gui.mjs host/desktop.mjs " +
-   "host/gui-worker/worker.mjs host/gui.test.mjs host/apply/log.mjs " +
+   "git diff --check -- host/automation/gui.mjs host/automation/desktop.mjs " +
+   "host/automation/gui-worker/worker.mjs host/automation/gui.test.mjs host/apply/log.mjs " +
    "host/apply/log.test.mjs skills/host/README.md skills/host/automation.md");
 return {status:r.status,stdout:r.stdout,stderr:r.stderr};
 

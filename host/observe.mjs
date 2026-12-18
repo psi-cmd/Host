@@ -1,4 +1,4 @@
-import { playwrightJsonStub } from "./browser.mjs";
+import { playwrightJsonStub } from "./automation/browser.mjs";
 
 export function sniffImageMime(bytes) {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
