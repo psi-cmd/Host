@@ -64,13 +64,11 @@ Current startup procedure:
 
 ```powershell
 Copy-Item secrets.env.example secrets.env
-Copy-Item gateway_mcp.example.json gateway_mcp.json
-Copy-Item host_mcp.example.json host_mcp.json
 # Configure secrets.env before starting.
 node --run start
 ```
 
-Set `MCP_AUTH_PASSCODE` and `MCP_PUBLIC_ORIGIN`. The server defaults to port 10820 and the MCP endpoint is `/mcp`. Remote clients such as ChatGPT require a reachable HTTPS endpoint. See [Operations](docs/operations.md).
+Set `MCP_AUTH_PASSCODE` and `MCP_PUBLIC_ORIGIN`. The server defaults to port 10820 and the MCP endpoint is `/mcp`. Host is mounted at scope `host` without further configuration; `gateway_mcp.json` and `host_mcp.json` are only needed to add mounts or MCP servers. Remote clients such as ChatGPT require a reachable HTTPS endpoint. See [Operations](docs/operations.md).
 
 A direct stdio server (`node host/mcp.mjs`) is also available for development or isolated use, but launching one independent Host process per agent is not the recommended shared-service topology.
 

@@ -43,7 +43,7 @@ test("direct Host MCP advertises the embedded icon", async (t) => {
 test("HTTP gateway serves public image bytes and advertises HTTPS URL", { timeout: 15000 }, async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "host-icon-test-"));
   const config = path.join(temp, "gateway_mcp.json");
-  fs.writeFileSync(config, '{"sources":[]}');
+  fs.writeFileSync(config, '{"builtinMounts":false,"sources":[]}');
   const child = spawn(process.execPath, [fileURLToPath(new URL("../server.mjs", import.meta.url))], {
     cwd: temp,
     env: {

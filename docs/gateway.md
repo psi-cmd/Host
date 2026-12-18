@@ -21,25 +21,7 @@ The Host stdio child starts its own loopback HTTP sidecar. That sidecar serves b
 
 HostLink transport does not own the target scheduler. Independent logical operations may remain in flight concurrently and are correlated by request id or channel; results may complete out of order. Serialization, main/UI-thread affinity, or other ordering constraints belong to the target runtime or to one logical stream, not to the connection.
 
-The gateway does not know the HostLink protocol. `gateway_mcp.json` contains a generic HTTP-forward mapping from the public `/host-link` prefix to the Host sidecar's loopback HTTP origin. The same config gives the stdio Host child the selected local port:
-
-```json
-{
-  "httpForwards": [
-    { "path": "/host-link", "upstream": "http://127.0.0.1:8792" }
-  ],
-  "sources": [
-    {
-      "id": "js-shell",
-      "upstream": {
-        "command": "node",
-        "args": ["host/mcp.mjs"],
-        "env": { "HOST_LINK_HTTP_PORT": "8792" }
-      }
-    }
-  ]
-}
-```
+The gateway does not know the HostLink protocol. The built-in Host mount (`host/gateway-mount.mjs`, which `server.mjs` hands to the gateway as config defaults) adds a generic HTTP forward from the public `/host-link` prefix to the Host sidecar's loopback origin and starts the stdio Host child with the same port: 8792, or `HOST_LINK_HTTP_PORT` when set. A `gateway_mcp.json` that defines the `/host-link` forward or the `host` scope replaces that entry.
 
 Bootstrap files are served without MCP/OAuth protocol involvement:
 
@@ -69,7 +51,7 @@ The bootstrap scripts derive their HostLink URLs inside Host from the incoming r
 
 ## Scopes
 
-The gateway has no builtin tools or builtin OAuth scopes; every scope is a `gateway_mcp.json` mount scope.
+The gateway has no builtin tools or builtin OAuth scopes; every scope is a mount scope from `gateway_mcp.json` or the built-in Host mount.
 
 No `scope` query means no tools are exposed. Repeated and comma-separated values are accepted. Tool descriptors retain action-specific security metadata, and calls are checked independently of catalog exposure.
 
@@ -93,7 +75,7 @@ Include any other public proxy hostnames in `PI_WEB_ALLOWED_HOSTS` (comma-separa
 
 Pi Web 0.16.0 is built for the origin root: its scripts, API calls and public assets use absolute paths. The config therefore also forwards `/_next`, `/api`, `/login`, `/icons`, `/favicon.ico`, `/provider-icons.svg`, `/manifest.webmanifest`, `/sw.js`, and `/offline.html` to the same port. Reserve those paths for Pi Web. The gateway root remains its health page; upstream links that navigate to `/` (including PWA launch and default post-login destinations) reach that page. Use `/login?next=/pi-web` for password login. A fully isolated subpath, including PWA links, requires upstream base-path support.
 
-`gateway_mcp.json` is optional. A source that fails validation is skipped with a warning while valid sources remain mounted. If the file itself or its top-level configuration is invalid, the gateway warns and starts without gateway MCP mounts or HTTP forwards.
+`gateway_mcp.json` is optional. Without it the gateway serves only the built-in Host mount; the file's sources and forwards are added next to it, and `"builtinMounts": false` at the top of the file leaves it out. A source that fails validation is skipped with a warning while valid sources remain mounted. If the file itself or its top-level configuration is invalid, the gateway warns and starts with the built-in mount only.
 
 ```json
 {
@@ -132,8 +114,8 @@ or change the deadline of the client calling the gateway. Zero/null/Infinity do 
 disable the SDK timer and are rejected; no progress-reset or retry loop is added.
 
 A source with `"shareUpstreamWith": "<owner scope>"` reuses the owner's upstream session
-instead of starting its own; it must repeat the owner's `upstream`/`upstreamAuth` and exposes
-only its own `export` selection. Because the process is shared, a sharing source cannot change
+instead of starting its own. It omits `upstream`/`upstreamAuth` and takes the owner's (if it states
+them, they must match the owner's), and it exposes only its own `export` selection. Because the process is shared, a sharing source cannot change
 how the upstream starts. It can instead declare `upstreamMeta`, an object the gateway attaches
 unchanged as `_meta` on every `tools/call` it forwards for that mount. The gateway does not
 interpret it; the upstream uses it to tell which mount a call came through.
@@ -145,7 +127,7 @@ under its own scope:
 
 ```json
 {
-  "id": "js-shell-project",
+  "id": "host-project",
   "scope": "host.project",
   "shareUpstreamWith": "host",
   "upstreamMeta": {
@@ -155,7 +137,6 @@ under its own scope:
       "workspace": { "on": "windows-bash", "cwd": "C:/src/project" }
     }
   },
-  "upstream": { "...": "same as host" },
   "export": { "allowTools": ["README_FIRST", "host_apply"] }
 }
 ```

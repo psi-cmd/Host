@@ -40,7 +40,12 @@ import { createHttpForwarder } from "./gateway/http-forward.mjs";
 import { resolvePublicOrigin } from "./shared/public-origin.mjs";
 import { HOST_DISPLAY_NAME, HOST_ICON_FILE, HOST_ICON_PATH } from "./shared/host-brand.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
-import { loadOptionalGatewayMcpConfigFile, describeUpstream } from "./gateway/mcp/config.mjs";
+import {
+  describeUpstream,
+  loadOptionalGatewayMcpConfigFile,
+  setGatewayMcpConfigDefaults,
+} from "./gateway/mcp/config.mjs";
+import { hostGatewayMount } from "./host/gateway-mount.mjs";
 import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/discovery.mjs";
 import { httpAccessLog, MCP_HTTP_LOG_FILE } from "./gateway/logging/http-access-log.mjs";
 import { rateLimit } from "express-rate-limit";
@@ -54,13 +59,16 @@ import {
   setGatewayMcpSources,
 } from "./gateway/mcp/gateway.mjs";
 
+// Host is mounted unless gateway_mcp.json defines its scope or forward itself.
+setGatewayMcpConfigDefaults(hostGatewayMount());
 const gatewayMcpConfig = loadOptionalGatewayMcpConfigFile();
 const httpForwarder = createHttpForwarder(gatewayMcpConfig.httpForwards);
 registerMountScopes(gatewayMcpConfig.sources.map((source) => source.scope));
 setGatewayMcpSources(gatewayMcpConfig.sources);
 if (gatewayMcpConfig.missing) {
-  console.log(`gateway MCP config not found at ${gatewayMcpConfig.filePath}; continuing without mounts.`);
-} else if (gatewayMcpConfig.sources.length === 0) {
+  console.log(`gateway MCP config not found at ${gatewayMcpConfig.filePath}; using the built-in mounts.`);
+}
+if (gatewayMcpConfig.sources.length === 0) {
   console.log(`gateway MCP config loaded from ${gatewayMcpConfig.filePath} with 0 sources.`);
 } else {
   console.log(
@@ -538,7 +546,7 @@ process.on("SIGHUP", () => {
         console.log(formatGatewayMcpHealthLog(row));
       }
       if (result.missing) {
-        console.log(`gateway MCP config not found at ${result.filePath}; mounts cleared.`);
+        console.log(`gateway MCP config not found at ${result.filePath}; using the built-in mounts.`);
       }
     } catch (error) {
       console.error(`gateway MCP reload failed: ${error instanceof Error ? error.message : String(error)}`);

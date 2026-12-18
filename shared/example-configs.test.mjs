@@ -2,19 +2,23 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { parseGatewayMcpConfig } from "../gateway/mcp/config.mjs";
+import { hostGatewayMount } from "../host/gateway-mount.mjs";
 import { parseHostMcpConfig } from "../host/ns-mcp.mjs";
 
 const read = (name) => JSON.parse(fs.readFileSync(new URL(`../${name}`, import.meta.url), "utf8"));
 
-test("gateway_mcp.example.json is a valid gateway config", () => {
+test("gateway_mcp.example.json is a valid gateway config on top of the built-in Host mount", () => {
   const errors = [];
   const config = parseGatewayMcpConfig(read("gateway_mcp.example.json"), {
     filePath: "gateway_mcp.example.json",
     onSourceError: (error) => errors.push(error),
+    defaults: hostGatewayMount({ env: {} }),
   });
   assert.deepEqual(errors, []);
-  assert.deepEqual(config.sources.map((source) => source.scope), ["host", "host.project"]);
+  assert.deepEqual(config.sources.map((source) => source.scope), ["host", "host.project", "notes"]);
   assert.deepEqual(config.httpForwards.map((forward) => forward.path), ["/host-link"]);
+  const [host, project] = config.sources;
+  assert.deepEqual(project.upstream, host.upstream, "the realm shares the Host process");
 });
 
 test("host_mcp.example.json is a valid Host MCP config", () => {

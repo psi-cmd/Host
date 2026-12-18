@@ -31,7 +31,7 @@ for (const launcher of launchers) {
       const temp = fs.mkdtempSync(path.join(scratch, "listener-test-"));
       const cwd = path.join(temp, "outside");
       fs.mkdirSync(cwd);
-      fs.writeFileSync(path.join(temp, "gateway-mcp.json"), '{"sources":[]}');
+      fs.writeFileSync(path.join(temp, "gateway-mcp.json"), '{"builtinMounts":false,"sources":[]}');
       const port = await reservePort();
       const env = {
         ...process.env, HOST_HOME: temp, PORT: String(port), HOST_SECRETS_FILE: path.join(temp, "no-secrets.env"),

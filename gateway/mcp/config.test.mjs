@@ -169,3 +169,44 @@ test("options of the removed page bridge are rejected with a pointer to allowToo
   );
   assert.throws(() => parseGatewayMcpConfig(source({ README_FIRST: "skills/x.md" })), /README_FIRST belonged to the removed page bridge/);
 });
+
+const defaults = {
+  sources: [{ id: "base", scope: "base", upstream: { type: "http", url: "http://127.0.0.1:9/mcp" } }],
+  httpForwards: [{ path: "/base", upstream: "http://127.0.0.1:9" }],
+};
+
+test("config defaults apply unless the file defines the same scope, id or forward path", () => {
+  const empty = parseGatewayMcpConfig({ sources: [] }, { defaults });
+  assert.deepEqual(empty.sources.map((source) => source.scope), ["base"]);
+  assert.deepEqual(empty.httpForwards.map((forward) => forward.path), ["/base"]);
+
+  const own = parseGatewayMcpConfig({
+    sources: [{ id: "mine", scope: "base", upstream: { type: "http", url: "http://127.0.0.1:8/mcp" } }],
+    httpForwards: [{ path: "/base/", upstream: "http://127.0.0.1:8" }],
+  }, { defaults });
+  assert.deepEqual(own.sources.map((source) => source.id), ["mine"]);
+  assert.equal(own.httpForwards.length, 1);
+  assert.match(own.httpForwards[0].upstream, /:8\/?$/);
+});
+
+test("a sharing source inherits the owner's upstream when it omits one", () => {
+  const config = parseGatewayMcpConfig({
+    sources: [{ id: "view", scope: "base.view", shareUpstreamWith: "base", upstreamMeta: { realm: "view" } }],
+  }, { defaults });
+  const [owner, view] = config.sources;
+  assert.deepEqual(view.upstream, owner.upstream);
+  assert.deepEqual(view.upstreamAuth, owner.upstreamAuth);
+  assert.throws(
+    () => parseGatewayMcpConfig({
+      sources: [{ id: "view", scope: "base.view", shareUpstreamWith: "base", upstream: { type: "http", url: "http://127.0.0.1:7/mcp" } }],
+    }, { defaults }),
+    /same upstream/,
+  );
+});
+
+test("builtinMounts: false turns the config defaults off", () => {
+  const config = parseGatewayMcpConfig({ builtinMounts: false, sources: [] }, { defaults });
+  assert.deepEqual(config.sources, []);
+  assert.deepEqual(config.httpForwards, []);
+  assert.throws(() => parseGatewayMcpConfig({ builtinMounts: "no", sources: [] }, { defaults }), /builtinMounts/);
+});

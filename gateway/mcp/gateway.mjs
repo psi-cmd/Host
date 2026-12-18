@@ -260,7 +260,7 @@ async function reloadGatewayMcpConfigUnlocked({ scopes, probe = true, filePath }
   }
   registerMountScopes(config.sources.map((source) => source.scope));
   setGatewayMcpSources(config.sources);
-  const selected = config.missing ? [] : selectSourcesForReload(config.sources, scopes);
+  const selected = config.sources.length === 0 ? [] : selectSourcesForReload(config.sources, scopes);
   await Promise.all(selected.map((source) => closeSession(source.scope)));
   const health = probe === false ? [] : await Promise.all(selected.map((source) => probeGatewayMcpSourceHealth(source)));
   return {

@@ -6,7 +6,7 @@ Copy `secrets.env.example` to ignored `secrets.env`. The HTTP server and Host MC
 
 Deployment files (`secrets.env`, `gateway_mcp.json`, `host_mcp.json`, `data/`, `.cache/`, the default `host-elevated/` capability directory) live in the operator root, which is this checkout unless `HOST_HOME` points elsewhere. `HOST_ELEVATED_PATH` adds further read-only capability directories (separated by `;` on Windows, `:` elsewhere). See "Package root and operator root" in [architecture.md](architecture.md).
 
-`gateway_mcp.example.json` and `host_mcp.example.json` are starting points for a new deployment: copy them to `gateway_mcp.json` and `host_mcp.json` in the operator root and adjust paths, scopes, and servers. A test keeps both examples valid.
+`gateway_mcp.json` and `host_mcp.json` are optional. Without them the gateway mounts Host at scope `host` and forwards `/host-link` to its sidecar on port 8792 (`HOST_LINK_HTTP_PORT` changes the port). `gateway_mcp.example.json` adds a project realm and another MCP server to that; `host_mcp.example.json` shows the MCP servers Host code can call. A test keeps both examples valid.
 
 ```powershell
 npm install

@@ -310,13 +310,18 @@ function parseGatewayMcpSource(entry, index, { filePath, configDir, seenIds, see
     throw new Error(`${sourceLabel}: README_FIRST belonged to the removed page bridge; remove it.`);
   }
 
-  const parsedUpstream = validateUpstream(entry.upstream, sourceLabel, { configDir });
+  // A sharing source may omit upstream and upstreamAuth; parseGatewayMcpConfig
+  // fills them from the owner once every source is parsed.
+  const inheritsUpstream = entry.shareUpstreamWith != null && entry.upstream == null;
+  const parsedUpstream = inheritsUpstream ? null : validateUpstream(entry.upstream, sourceLabel, { configDir });
   const requestTimeoutMs = entry.requestTimeoutMs;
   if (requestTimeoutMs !== undefined &&
       (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0 || requestTimeoutMs > 2_147_483_647)) {
     throw new Error(`${sourceLabel}.requestTimeoutMs must be a positive integer no greater than 2147483647.`);
   }
-  const upstreamAuth = validateUpstreamAuth(entry.upstreamAuth, sourceLabel);
+  const upstreamAuth = inheritsUpstream && entry.upstreamAuth == null
+    ? null
+    : validateUpstreamAuth(entry.upstreamAuth, sourceLabel);
   let ensure = null;
   if (entry.ensure != null) {
     if (typeof entry.ensure !== "object" || Array.isArray(entry.ensure)) {
@@ -330,14 +335,14 @@ function parseGatewayMcpSource(entry, index, { filePath, configDir, seenIds, see
     if (typeof disconnectHint !== "string") {
       throw new Error(`${sourceLabel}: ensure.disconnectHint must be a string.`);
     }
-    if (restart && parsedUpstream.type !== "stdio") {
+    if (restart && parsedUpstream && parsedUpstream.type !== "stdio") {
       throw new Error(
         `${sourceLabel}: ensure.restart is only supported for gateway-owned stdio upstreams.`,
       );
     }
     ensure = { restart, disconnectHint };
   }
-  if (parsedUpstream.type === "stdio" && upstreamAuth.type !== "none") {
+  if (parsedUpstream?.type === "stdio" && upstreamAuth.type !== "none") {
     throw new Error(
       `${sourceLabel}: stdio upstream does not use upstreamAuth; put secrets in upstream.env (or \u0024{ENV} interpolation).`,
     );
@@ -371,15 +376,52 @@ function validateUpstreamMeta(raw, sourceLabel) {
   return Object.keys(raw).length ? JSON.parse(JSON.stringify(raw)) : null;
 }
 
+let configDefaults = { sources: [], httpForwards: [] };
+
+/**
+ * Set entries the gateway mounts when gateway_mcp.json does not define them.
+ * A default source applies unless the file has a source with the same scope or
+ * id; a default forward applies unless the file has a forward with the same
+ * path. A file with "builtinMounts": false gets none of them. The process
+ * wiring sets them; the gateway does not know what they mount.
+ */
+export function setGatewayMcpConfigDefaults({ sources = [], httpForwards = [] } = {}) {
+  configDefaults = { sources: [...sources], httpForwards: [...httpForwards] };
+}
+
+const forwardKey = (entry) => String(entry?.path ?? "").replace(/\/+$/, "");
+
+function withConfigDefaults(raw, defaults) {
+  if (raw.builtinMounts != null && typeof raw.builtinMounts !== "boolean") {
+    throw new Error("builtinMounts must be a boolean.");
+  }
+  if (raw.builtinMounts === false || !Array.isArray(raw.sources)) return raw;
+  if (raw.httpForwards != null && !Array.isArray(raw.httpForwards)) return raw;
+  const scopes = new Set(raw.sources.map((entry) => entry?.scope));
+  const ids = new Set(raw.sources.map((entry) => entry?.id));
+  const forwards = new Set((raw.httpForwards ?? []).map(forwardKey));
+  const sources = defaults.sources.filter((entry) => !scopes.has(entry.scope) && !ids.has(entry.id));
+  const httpForwards = defaults.httpForwards.filter((entry) => !forwards.has(forwardKey(entry)));
+  return {
+    ...raw,
+    sources: [...sources, ...raw.sources],
+    httpForwards: [...(raw.httpForwards ?? []), ...httpForwards],
+  };
+}
+
 /**
  * Parse and validate gateway_mcp.json contents.
  * Each source must declare an explicit mount `scope` that does not collide with
  * builtin scopes/aliases or with another source's mount scope.
  */
-export function parseGatewayMcpConfig(raw, { filePath = "gateway_mcp.json", onSourceError } = {}) {
+export function parseGatewayMcpConfig(
+  raw,
+  { filePath = "gateway_mcp.json", onSourceError, defaults = configDefaults } = {},
+) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`${filePath}: root must be an object.`);
   }
+  raw = withConfigDefaults(raw, defaults);
 
   const sourcesRaw = raw.sources;
   if (!Array.isArray(sourcesRaw)) {
@@ -416,6 +458,11 @@ export function parseGatewayMcpConfig(raw, { filePath = "gateway_mcp.json", onSo
     if (source.ensure?.restart) {
       throw new Error(`${filePath}: ${source.scope} shares an upstream; configure ensure.restart on ${owner.scope} only.`);
     }
+    if (!source.upstream) {
+      source.upstream = owner.upstream;
+      source.upstreamAuth ??= owner.upstreamAuth;
+      continue;
+    }
     if (JSON.stringify(source.upstream) !== JSON.stringify(owner.upstream) ||
         JSON.stringify(source.upstreamAuth) !== JSON.stringify(owner.upstreamAuth)) {
       throw new Error(`${filePath}: ${source.scope} must use the same upstream and authentication as ${owner.scope}.`);
@@ -431,7 +478,7 @@ export function loadGatewayMcpConfigFile(
 ) {
   const resolved = path.resolve(filePath);
   if (!fs.existsSync(resolved)) {
-    return { sources: [], httpForwards: [], filePath: resolved, missing: true };
+    return { ...parseGatewayMcpConfig({ sources: [] }, { filePath: resolved, onSourceError }), missing: true };
   }
   let rawText;
   try {
@@ -462,8 +509,8 @@ export function loadOptionalGatewayMcpConfigFile(
     });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    warn(`gateway MCP config failed at ${resolved}; continuing without optional mounts or forwards: ${detail}`);
-    return { sources: [], httpForwards: [], filePath: resolved, missing: false };
+    warn(`gateway MCP config failed at ${resolved}; continuing with the built-in mounts only: ${detail}`);
+    return { ...parseGatewayMcpConfig({ sources: [] }, { filePath: resolved }), missing: false };
   }
 }
 
