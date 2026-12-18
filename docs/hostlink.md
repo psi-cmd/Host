@@ -4,24 +4,25 @@ How HostLink and the profile helpers are implemented. Agents get the behavior th
 
 ## Transport
 
-HostLink is multiplexed, not scheduler-owning. Independent logical operations stay in flight concurrently on one connection; the link correlates messages by request or stream id and imposes no global execution queue. Ordering is preserved only where the logical operation needs it, such as the bytes of one shell stream. A target runtime may still serialize work through its own event loop, UI-thread rule, kernel scheduler or explicit dispatcher.
+The wire protocol is HostLink/2, specified in [design/hostlink-2.md](design/hostlink-2.md): a WebSocket with the `hostlink.v2` subprotocol, one JSON-RPC 2.0 message per text message, and bytes (shell I/O, file contents) in binary messages that start with a kind byte and a 32-bit channel. The first message is a `hostlink.hello` request naming the profile and its kind. A connection without the subprotocol is refused with HTTP 426; HostLink/1 clients are not accepted. The Host side is `host/link-rpc.mjs` (one request table per connection) and `host/link-server.mjs`.
+
+HostLink is multiplexed, not scheduler-owning. Independent logical operations stay in flight concurrently on one connection; the link correlates messages by request id or channel and imposes no global execution queue. Ordering is preserved only where the logical operation needs it, such as the bytes of one shell stream. A target runtime may still serialize work through its own event loop, UI-thread rule, kernel scheduler or explicit dispatcher.
 
 ## Shell profiles
 
-Shell HostLink profiles carry independent `stream.open` / `stream.data` / `stream.end` / `stream.exit` messages on one WebSocket. A one-shot run and a retained console therefore occupy different logical streams instead of borrowing the whole connection, and file payloads never become shell source.
+Each shell run or console is a channel on the profile's one WebSocket. Host opens it with a `shell.open` request whose id is the channel number and sends input right behind it without waiting for the answer; output and input travel as kind-1 binary messages, and the channel ends with the remote's `shell.exit` notification or Host's `shell.close`. The channel outlives the `shell.open` request: the answer only says the shell started. A one-shot run and a retained console therefore occupy different channels instead of borrowing the whole connection, and file payloads never become shell source.
 
-Each stream owns its complete process tree. POSIX/Python and Darwin-native clients create an isolated process group/session; Windows PowerShell and the native Windows helper put the child shell in a kill-on-close Job Object. `stream.end`, timeout or cancellation, connection teardown and normal completion all terminate descendants as well as the top-level shell.
+Data sends wait until the socket has taken the previous chunk (one chunk in flight per sender, no busy polling), and a blocked send is interrupted when its request is cancelled or the connection drops. Each channel has a lane, so a `shell.close` queued behind input leaves after that input.
 
-Current bootstraps register with `HOSTLINK/1 SHELL <profile> <shell> files-v1 single-owner-v1`:
+Each channel owns its complete process tree. POSIX/Python and Darwin-native clients create an isolated process group/session; Windows PowerShell and the native Windows helper put the child shell in a kill-on-close Job Object. `shell.close`, timeout or cancellation, connection teardown and normal completion all terminate descendants as well as the top-level shell.
 
-- `files-v1` adds `read`, `readBytes`, `write`, `writeBytes` and `patch` through a dedicated chunked file channel; text APIs are UTF-8 views over exact bytes. Older SHELL clients without it keep the legacy `write`/`patch` lowering into shell commands.
-- `single-owner-v1` gives same-name shell connections replacement ownership. A newer replacement-aware connection makes Host send `control.replaced` to the older owner, which cleans up its streams and file transfers and exits instead of reconnecting; ordinary network or server loss still reconnects. Once such an owner is connected, an older client without `single-owner-v1` is rejected rather than allowed to take the name back.
+Every shell client serves file RPC, so shell profiles have `read`, `readBytes`, `write`, `writeBytes`, `replace` and `patch`; text APIs are UTF-8 views over exact bytes. `file.write {path, size}` is followed by exactly `size` bytes in kind-2 binary messages and commits by itself when the last byte arrives (an empty file commits on the request). A chunk past the declared size fails the write with code 6; data arriving for a write that already committed, failed or was cancelled is dropped. `file.read` answers with the bytes first, then `{size}`, which Host checks. Each write uses its own remote temporary file and commits by atomic replace. A transfer that makes no progress for 60 seconds is cancelled with `$/cancelRequest`.
 
-Each file transfer uses its own remote temporary file and commits by atomic replace.
+The newest connection for a profile name owns it. Host sends `hostlink.replaced` to the older owner, which closes its shells and transfers and exits for good instead of reconnecting (exit code 75 for `connect.sh` and the native helpers); ordinary network or server loss still reconnects.
 
 ## Interactive profiles
 
-WebSocket execution uses independent `execute` / `result` messages correlated by id, so several requests can be outstanding and results may return out of order.
+WebSocket execution uses independent `exec.run` requests, so several can be outstanding and results may return out of order. A thrown error is answered with code 1 and `data: {stdout, stderr, error: {name, message, stack}}`, which Host returns as a run result with `status: 1`; other codes are failures of the link itself. A run that times out is cancelled with `$/cancelRequest`, and its late answer is dropped. Each bootstrap sends its answer on the connection the request came from, so a result never reaches a newer connection.
 
 ### JavaScript
 
@@ -31,11 +32,11 @@ The bootstrap creates its evaluator closure in the realm where it is pasted. Inc
 
 The bootstrap captures the paste site's `globals()`/`locals()`. One daemon thread receives network messages, and each execute message is dispatched to its own worker thread by default (`execution_mode: "concurrent-worker-threads"`). stdout/stderr capture is thread-local, so concurrent runs do not take each other's output. A `__hostlink_dispatch__` callable, defined before the bootstrap or installed later, receives a zero-argument callback and becomes the execution world's scheduler boundary.
 
-Final expression values are serialized by the bootstrap (`host/link-exec-python-bootstrap.mjs`); `__hostlink__.register_serializer(type, callable)` adds type-specific conversions that run in the same execution context as the expression. Results travel in one HostLink JSON message limited to 8 MiB, including base64 overhead, which leaves roughly 6 MiB of encoded image bytes.
+Final expression values are serialized by the bootstrap (`host/link-exec-python-bootstrap.mjs`); `__hostlink__.register_serializer(type, callable)` adds type-specific conversions that run in the same execution context as the expression. Results travel in one HostLink JSON message limited to 8 MiB, including the base64 overhead of image values, which leaves roughly 6 MiB of encoded image bytes.
 
 ### Wolfram Language
 
-`exec.wl` uses the generic `/host-link/exec-http` HTTPS long-poll transport instead of a WebSocket. Registration creates one session; the bootstrap then keeps four independent `URLSubmit` poll lanes by default, so several execute requests can be delivered without a link-level queue. It captures `$Context` and `$ContextPath` at bootstrap time. `$HostLink["state"][]` reports the session state and the `pollLanes` count. In Mathematica, Notebook/FrontEnd asynchronous-task scheduling can stop advancing the transport lifecycle after a cell finishes, which is why a package in a persistent kernel is the recommended attachment.
+`exec.wl` uses the generic `/host-link/exec-http` HTTPS long-poll transport instead of a WebSocket. Registration posts a `hostlink.hello` and gets a session id, which every later request carries in the `HostLink-Session` header. A poll body is the JSON-RPC answer to the previous request (or empty); the reply is the next `exec.run` request (200), nothing yet (204), `410 {reason}` when the session was replaced or closed (the kernel stops for good), or 404 when the session is unknown, as after expiry or a server restart (the kernel registers again). `DELETE` closes the session. The bootstrap keeps four independent `URLSubmit` poll lanes by default, so several execute requests can be delivered without a link-level queue. It captures `$Context` and `$ContextPath` at bootstrap time. `$HostLink["state"][]` reports the session state and the `pollLanes` count. In Mathematica, Notebook/FrontEnd asynchronous-task scheduling can stop advancing the transport lifecycle after a cell finishes, which is why a package in a persistent kernel is the recommended attachment.
 
 ## SSH helper file operations
 

@@ -71,53 +71,66 @@ export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectM
     if (ArrayBuffer.isView(data)) return new TextDecoder().decode(data);
     return String(data);
   };
-  const __hostSend = (message) => {
-    if (__hostSocket?.readyState === WebSocket.OPEN) __hostSocket.send(JSON.stringify(message) + "\\n");
+  // A response goes back on the socket that carried its request; if that
+  // socket has closed, the response is dropped, never sent on a newer one.
+  const __hostSend = (socket, message) => {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   };
-  const __hostExecute = async (message) => {
-    if (!message || message.type !== "execute") return;
+  const __hostExecute = async (socket, id, params) => {
     try {
-      const value = await __hostEvaluate(String(message.source || ""));
+      const value = await __hostEvaluate(String(params?.source || ""));
       const text = __hostText(value);
-      __hostSend({
-        type: "result",
-        id: message.id,
-        status: 0,
-        stdout: value === undefined ? "" : text + "\\n",
-        stderr: "",
-        value: __hostWire(value),
+      __hostSend(socket, {
+        jsonrpc: "2.0",
+        id,
+        result: { stdout: value === undefined ? "" : text + "\\n", stderr: "", value: __hostWire(value) },
       });
     } catch (error) {
       const name = String(error?.name || "Error");
       const messageText = String(error?.message || error);
       const stack = String(error?.stack || "");
-      __hostSend({
-        type: "result",
-        id: message.id,
-        status: 1,
-        stdout: "",
-        stderr: (stack || name + ": " + messageText) + "\\n",
-        error: { name, message: messageText, stack },
+      __hostSend(socket, {
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: 1,
+          message: messageText,
+          data: { stdout: "", stderr: (stack || name + ": " + messageText) + "\\n", error: { name, message: messageText, stack } },
+        },
       });
     }
   };
   const __hostConnect = () => {
     if (__hostStopped) return;
-    const socket = new WebSocket(__hostUrl);
+    const socket = new WebSocket(__hostUrl, ["hostlink.v2"]);
     socket.binaryType = "arraybuffer";
     __hostSocket = socket;
     socket.addEventListener("open", () => {
-      socket.send("HOSTLINK/1 EXEC " + __hostProfile + " javascript\\n");
+      __hostSend(socket, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "hostlink.hello",
+        params: { profile: __hostProfile, kind: "exec", language: "javascript", client: { name: "exec.js", version: "2" } },
+      });
     });
     socket.addEventListener("message", (event) => {
-      const text = __hostDecode(event.data);
-      for (const line of text.split(/\\r?\\n/)) {
-        if (!line.trim()) continue;
-        let message;
-        try { message = JSON.parse(line); }
-        catch { continue; }
-        void __hostExecute(message);
+      let message;
+      try { message = JSON.parse(__hostDecode(event.data)); }
+      catch { return; }
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === "exec.run" && message.id != null) {
+        void __hostExecute(socket, message.id, message.params);
+      } else if (message.method === "hostlink.replaced") {
+        // A newer connection owns this profile name: stop for good.
+        __hostStopped = true;
+        try { socket.close(); } catch {}
+      } else if (message.method !== undefined && message.id != null) {
+        __hostSend(socket, { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "unsupported method " + message.method } });
+      } else if (message.id === 1 && message.error) {
+        __hostStopped = true;
+        console.error("HostLink refused this profile: " + message.error.message);
       }
+      // $/cancelRequest cannot interrupt running code; the result is still sent.
     });
     socket.addEventListener("close", () => {
       if (!__hostStopped && __hostSocket === socket) setTimeout(__hostConnect, __hostRetryMs);

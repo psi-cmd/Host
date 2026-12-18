@@ -1,5 +1,5 @@
 import { PYTHON_VALUE_SERIALIZER } from "./python-value-serializer.mjs";
-import { HOST_LINK_MAX_MESSAGE_BYTES } from "./link-message.mjs";
+import { HOST_LINK_MAX_MESSAGE_BYTES, HOST_LINK_SUBPROTOCOL } from "./link-rpc.mjs";
 
 function pythonString(value) {
   return JSON.stringify(String(value));
@@ -118,6 +118,7 @@ class _HostWebSocket:
             + "Upgrade: websocket\\r\\n"
             + "Connection: Upgrade\\r\\n"
             + "Sec-WebSocket-Key: %s\\r\\n" % key
+            + "Sec-WebSocket-Protocol: ${HOST_LINK_SUBPROTOCOL}\\r\\n"
             + "Sec-WebSocket-Version: 13\\r\\n\\r\\n"
         ).encode("ascii")
         sock.sendall(request)
@@ -141,6 +142,8 @@ class _HostWebSocket:
         expected = _host_base64.b64encode(_host_hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()).decode("ascii")
         if headers.get("sec-websocket-accept") != expected:
             raise ConnectionError("HostLink WebSocket accept key mismatch")
+        if headers.get("sec-websocket-protocol") != "${HOST_LINK_SUBPROTOCOL}":
+            raise ConnectionError("HostLink server did not accept ${HOST_LINK_SUBPROTOCOL}")
         self.sock = sock
         self.buffer = bytearray(rest)
         return self
@@ -250,67 +253,87 @@ class _HostLinkPythonHandle:
         if socket is not None:
             socket.close()
 
-    def _send_result(self, socket, message):
+    def _send(self, socket, message):
+        # A response goes back on the socket that carried its request. If that
+        # socket has closed, sending fails and the response is dropped.
         text = _host_json.dumps(message, ensure_ascii=False, separators=(",", ":"))
         if len(text.encode("utf-8")) > ${HOST_LINK_MAX_MESSAGE_BYTES}:
             raise ValueError("HostLink result exceeds the message size limit; reduce the image size or return a file path")
-        socket.send_text(text + "\\n")
+        socket.send_text(text)
 
-    def _execute(self, socket, message):
-        source = str(message.get("source") or "")
+    def _execute(self, socket, request_id, params):
+        source = str((params or {}).get("source") or "")
         stdout = _host_io.StringIO()
         stderr = _host_io.StringIO()
         try:
-            with _host_stdout_router.capture(stdout), _host_stderr_router.capture(stderr):
-                value = _host_eval_source(source)
-                wire = _host_wire(value)
-            text = stdout.getvalue()
-            if value is not None and not text:
-                display = _host_display_wire(wire)
-                text = _host_safe_repr(display if display != wire else value) + "\\n"
-            self._send_result(socket, {
-                "type": "result",
-                "id": message.get("id"),
-                "status": 0,
-                "stdout": text,
-                "stderr": stderr.getvalue(),
-                "value": wire,
-            })
-        except BaseException as error:
-            trace = _host_traceback.format_exc()
-            self._send_result(socket, {
-                "type": "result",
-                "id": message.get("id"),
-                "status": 1,
-                "stdout": stdout.getvalue(),
-                "stderr": stderr.getvalue() + trace,
-                "error": {"name": type(error).__name__, "message": str(error), "stack": trace},
-            })
+            try:
+                with _host_stdout_router.capture(stdout), _host_stderr_router.capture(stderr):
+                    value = _host_eval_source(source)
+                    wire = _host_wire(value)
+                text = stdout.getvalue()
+                if value is not None and not text:
+                    display = _host_display_wire(wire)
+                    text = _host_safe_repr(display if display != wire else value) + "\\n"
+                message = {"jsonrpc": "2.0", "id": request_id, "result": {"stdout": text, "stderr": stderr.getvalue(), "value": wire}}
+                self._send(socket, message)
+            except BaseException as error:
+                trace = _host_traceback.format_exc()
+                self._send(socket, {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {
+                        "code": 1,
+                        "message": str(error),
+                        "data": {
+                            "stdout": stdout.getvalue(),
+                            "stderr": stderr.getvalue() + trace,
+                            "error": {"name": type(error).__name__, "message": str(error), "stack": trace},
+                        },
+                    },
+                })
+        except BaseException:
+            pass
 
     def _serve(self, socket):
-        socket.send_text("HOSTLINK/1 EXEC %s python\\n" % _host_profile)
-        pending = bytearray()
+        socket.send_text(_host_json.dumps({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "hostlink.hello",
+            "params": {"profile": _host_profile, "kind": "exec", "language": "python", "client": {"name": "exec.py", "version": "2"}},
+        }))
         while not self._stopped.is_set():
-            pending.extend(socket.recv())
-            while b"\\n" in pending:
-                raw, _, tail = pending.partition(b"\\n")
-                pending = bytearray(tail)
-                if not raw.strip():
-                    continue
-                try:
-                    message = _host_json.loads(raw.decode("utf-8"))
-                except BaseException:
-                    continue
-                if message.get("type") == "execute":
-                    if callable(_host_dispatch):
-                        _host_dispatch(lambda s=socket, m=message: self._execute(s, m))
-                    else:
-                        _host_threading.Thread(
-                            target=self._execute,
-                            args=(socket, message),
-                            name="HostLink-%s-exec-%s" % (_host_profile, message.get("id")),
-                            daemon=True,
-                        ).start()
+            raw = socket.recv()
+            try:
+                message = _host_json.loads(raw.decode("utf-8"))
+            except BaseException:
+                continue
+            if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+                continue
+            method = message.get("method")
+            request_id = message.get("id")
+            if method == "exec.run" and request_id is not None:
+                params = message.get("params") or {}
+                if callable(_host_dispatch):
+                    _host_dispatch(lambda s=socket, i=request_id, p=params: self._execute(s, i, p))
+                else:
+                    _host_threading.Thread(
+                        target=self._execute,
+                        args=(socket, request_id, params),
+                        name="HostLink-%s-exec-%s" % (_host_profile, request_id),
+                        daemon=True,
+                    ).start()
+            elif method == "hostlink.replaced":
+                # A newer connection owns this profile name: stop for good.
+                self.last_error = "replaced by a newer HostLink connection"
+                self._stopped.set()
+                return
+            elif method is not None and request_id is not None:
+                self._send(socket, {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "unsupported method %s" % method}})
+            elif method is None and request_id == 1 and message.get("error"):
+                self.last_error = "HostLink refused this profile: %s" % message["error"].get("message")
+                self._stopped.set()
+                return
+            # $/cancelRequest cannot safely stop a worker thread; the result is still sent.
 
     def _run(self):
         while not self._stopped.is_set():

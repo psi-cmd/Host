@@ -10,6 +10,7 @@ extern char **environ;
 @interface HLWebSocketDelegate : NSObject <NSURLSessionWebSocketDelegate>
 @property(nonatomic) dispatch_semaphore_t opened;
 @property(nonatomic) BOOL didOpen;
+@property(nonatomic, copy) NSString *protocol;
 @property(nonatomic, strong) NSError *openError;
 @end
 
@@ -25,6 +26,7 @@ extern char **environ;
     webSocketTask:(NSURLSessionWebSocketTask *)webSocketTask
     didOpenWithProtocol:(NSString *)protocol {
   self.didOpen = YES;
+  self.protocol = protocol;
   dispatch_semaphore_signal(self.opened);
 }
 
@@ -55,6 +57,8 @@ extern char **environ;
 @property(nonatomic, copy) NSString *path;
 @property(nonatomic, copy) NSString *tempPath;
 @property(nonatomic, strong) NSFileHandle *handle;
+@property(nonatomic) unsigned long long size;
+@property(nonatomic) unsigned long long received;
 @end
 
 @implementation HLFileWrite
@@ -62,11 +66,12 @@ extern char **environ;
 
 static volatile sig_atomic_t gReplaced = 0;
 
-static BOOL sendBinary(NSURLSessionWebSocketTask *socket, NSData *data, NSError **outError) {
+static NSMutableSet<NSString *> *gCancelledReads;
+
+static BOOL sendMessage(NSURLSessionWebSocketTask *socket, NSURLSessionWebSocketMessage *message, NSError **outError) {
   @synchronized(socket) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block NSError *sendError = nil;
-    NSURLSessionWebSocketMessage *message = [[NSURLSessionWebSocketMessage alloc] initWithData:data];
     [socket sendMessage:message completionHandler:^(NSError *error) {
       sendError = error;
       dispatch_semaphore_signal(done);
@@ -80,25 +85,39 @@ static BOOL sendBinary(NSURLSessionWebSocketTask *socket, NSData *data, NSError 
   }
 }
 
+/* One JSON-RPC message per text message. */
 static BOOL sendJSON(NSURLSessionWebSocketTask *socket, NSDictionary *value) {
-  NSError *jsonError = nil;
-  NSData *json = [NSJSONSerialization dataWithJSONObject:value options:0 error:&jsonError];
+  NSData *json = [NSJSONSerialization dataWithJSONObject:value options:0 error:nil];
   if (json == nil) return NO;
-  NSMutableData *wire = [json mutableCopy];
-  const unsigned char newline = '\n';
-  [wire appendBytes:&newline length:1];
-  NSError *sendError = nil;
-  return sendBinary(socket, wire, &sendError);
+  NSString *text = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+  return sendMessage(socket, [[NSURLSessionWebSocketMessage alloc] initWithString:text], NULL);
 }
 
+/* Bytes: kind (1 shell, 2 file), big-endian channel, payload. */
+static BOOL sendBytes(NSURLSessionWebSocketTask *socket, uint8_t kind, NSString *channel, NSData *data) {
+  uint32_t value = (uint32_t)channel.longLongValue;
+  uint8_t header[5] = {kind, (uint8_t)(value >> 24), (uint8_t)(value >> 16), (uint8_t)(value >> 8), (uint8_t)value};
+  NSMutableData *frame = [NSMutableData dataWithBytes:header length:5];
+  [frame appendData:data];
+  return sendMessage(socket, [[NSURLSessionWebSocketMessage alloc] initWithData:frame], NULL);
+}
+
+static void sendResult(NSURLSessionWebSocketTask *socket, NSString *requestId, NSDictionary *result) {
+  sendJSON(socket, @{@"jsonrpc": @"2.0", @"id": @(requestId.longLongValue), @"result": result ?: @{}});
+}
+
+static void sendError(NSURLSessionWebSocketTask *socket, NSString *requestId, NSInteger code, NSString *message) {
+  sendJSON(socket, @{
+    @"jsonrpc": @"2.0",
+    @"id": @(requestId.longLongValue),
+    @"error": @{@"code": @(code), @"message": message ?: @"error"},
+  });
+}
+
+/* status 0 = done, 44 = not found (error 2), anything else = I/O error 3. */
 static void sendFileResult(NSURLSessionWebSocketTask *socket, NSString *fileId, NSInteger status, NSString *errorText) {
-  NSMutableDictionary *message = [@{
-    @"type": @"file.result",
-    @"id": fileId ?: @"",
-    @"status": @(status),
-  } mutableCopy];
-  if (errorText.length > 0) message[@"error"] = errorText;
-  sendJSON(socket, message);
+  if (status == 0) sendResult(socket, fileId, @{});
+  else sendError(socket, fileId, status == 44 ? 2 : 3, errorText ?: @"file operation failed");
 }
 
 static void readFileAsync(NSString *fileId, NSString *path, NSURLSessionWebSocketTask *socket) {
@@ -111,18 +130,26 @@ static void readFileAsync(NSString *fileId, NSString *path, NSURLSessionWebSocke
         sendFileResult(socket, capturedId, 44, @"file not found");
         return;
       }
+      unsigned long long size = 0;
       @try {
         while (1) {
+          BOOL cancelled = NO;
+          @synchronized(gCancelledReads) {
+            cancelled = [gCancelledReads containsObject:capturedId];
+            [gCancelledReads removeObject:capturedId];
+          }
+          if (cancelled) {
+            [handle closeFile];
+            sendError(socket, capturedId, -32800, @"cancelled");
+            return;
+          }
           NSData *chunk = [handle readDataOfLength:65536];
           if (chunk.length == 0) break;
-          sendJSON(socket, @{
-            @"type": @"file.data",
-            @"id": capturedId,
-            @"data": [chunk base64EncodedStringWithOptions:0],
-          });
+          sendBytes(socket, 2, capturedId, chunk);
+          size += chunk.length;
         }
         [handle closeFile];
-        sendFileResult(socket, capturedId, 0, nil);
+        sendResult(socket, capturedId, @{@"size": @(size)});
       } @catch (NSException *exception) {
         @try { [handle closeFile]; } @catch (__unused NSException *closeException) {}
         sendFileResult(socket, capturedId, 1, exception.reason ?: @"file read failed");
@@ -191,7 +218,7 @@ static void commitFileWrite(HLFileWrite *state, NSURLSessionWebSocketTask *socke
   sendFileResult(socket, state.fileId, 0, nil);
 }
 
-static NSData *receivePayload(NSURLSessionWebSocketTask *socket, NSError **outError) {
+static NSURLSessionWebSocketMessage *receiveMessage(NSURLSessionWebSocketTask *socket, NSError **outError) {
   dispatch_semaphore_t done = dispatch_semaphore_create(0);
   __block NSURLSessionWebSocketMessage *message = nil;
   __block NSError *receiveError = nil;
@@ -205,11 +232,7 @@ static NSData *receivePayload(NSURLSessionWebSocketTask *socket, NSError **outEr
     if (outError != NULL) *outError = receiveError;
     return nil;
   }
-  if (message.type == NSURLSessionWebSocketMessageTypeData) return message.data;
-  if (message.type == NSURLSessionWebSocketMessageTypeString) {
-    return [message.string dataUsingEncoding:NSUTF8StringEncoding];
-  }
-  return [NSData data];
+  return message;
 }
 
 static void printError(NSString *prefix, NSError *error) {
@@ -254,11 +277,7 @@ static HLStream *openStream(
     if (inputFds[1] >= 0) close(inputFds[1]);
     if (outputFds[0] >= 0) close(outputFds[0]);
     if (outputFds[1] >= 0) close(outputFds[1]);
-    sendJSON(socket, @{
-      @"type": @"stream.error",
-      @"id": streamId,
-      @"message": @"failed to create shell pipes",
-    });
+    sendError(socket, streamId, 5, @"failed to create shell pipes");
     return nil;
   }
 
@@ -285,11 +304,7 @@ static HLStream *openStream(
   if (spawnStatus != 0 || pid <= 0) {
     close(inputFds[0]); close(inputFds[1]);
     close(outputFds[0]); close(outputFds[1]);
-    sendJSON(socket, @{
-      @"type": @"stream.error",
-      @"id": streamId,
-      @"message": @"failed to spawn /bin/sh",
-    });
+    sendError(socket, streamId, 5, @"failed to spawn /bin/sh");
     return nil;
   }
 
@@ -300,6 +315,8 @@ static HLStream *openStream(
   stream.input = [[NSFileHandle alloc] initWithFileDescriptor:inputFds[1] closeOnDealloc:YES];
   stream.output = [[NSFileHandle alloc] initWithFileDescriptor:outputFds[0] closeOnDealloc:YES];
 
+  /* Answer before the output reader starts, so no output precedes the result. */
+  sendResult(socket, streamId, @{});
   HLStream *capturedStream = stream;
   dispatch_group_t outputDone = dispatch_group_create();
   dispatch_group_enter(outputDone);
@@ -311,11 +328,7 @@ static HLStream *openStream(
         ssize_t count = read(outputFd, buffer, sizeof(buffer));
         if (count > 0) {
           NSData *chunk = [NSData dataWithBytes:buffer length:(NSUInteger)count];
-          sendJSON(socket, @{
-            @"type": @"stream.data",
-            @"id": capturedStream.streamId,
-            @"data": [chunk base64EncodedStringWithOptions:0],
-          });
+          sendBytes(socket, 1, capturedStream.streamId, chunk);
           continue;
         }
         if (count < 0 && errno == EINTR) continue;
@@ -341,12 +354,73 @@ static HLStream *openStream(
       }
     }
     sendJSON(socket, @{
-      @"type": @"stream.exit",
-      @"id": capturedStream.streamId,
-      @"status": @(waited == pid ? waitStatusCode(status) : 1),
+      @"jsonrpc": @"2.0",
+      @"method": @"shell.exit",
+      @"params": @{
+        @"channel": @(capturedStream.streamId.longLongValue),
+        @"status": @(waited == pid ? waitStatusCode(status) : 1),
+      },
     });
   });
   return stream;
+}
+
+/* Data past the declared size fails the write; data for a write that already
+ * committed, failed or was cancelled is dropped. */
+static void handleBinary(
+  NSData *payload,
+  NSURLSessionWebSocketTask *socket,
+  NSMutableDictionary<NSString *, HLStream *> *streams,
+  NSMutableDictionary<NSString *, HLFileWrite *> *fileWrites
+) {
+  if (payload.length < 5) return;
+  const uint8_t *bytes = payload.bytes;
+  uint32_t value = ((uint32_t)bytes[1] << 24) | ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 8) | bytes[4];
+  NSString *channel = [NSString stringWithFormat:@"%u", value];
+  NSData *data = [payload subdataWithRange:NSMakeRange(5, payload.length - 5)];
+
+  if (bytes[0] == 2) {
+    HLFileWrite *state = nil;
+    BOOL overflow = NO;
+    BOOL complete = NO;
+    @synchronized(fileWrites) {
+      state = fileWrites[channel];
+      if (state == nil) return;
+      if (state.received + data.length > state.size) {
+        overflow = YES;
+      } else {
+        state.received += data.length;
+        complete = state.received == state.size;
+      }
+      if (overflow || complete) [fileWrites removeObjectForKey:channel];
+    }
+    if (overflow) {
+      abortFileWrite(state);
+      sendError(socket, channel, 6, @"file write received more bytes than declared");
+      return;
+    }
+    @try { [state.handle writeData:data]; }
+    @catch (NSException *exception) {
+      @synchronized(fileWrites) { [fileWrites removeObjectForKey:channel]; }
+      abortFileWrite(state);
+      sendFileResult(socket, channel, 1, exception.reason ?: @"file write failed");
+      return;
+    }
+    if (complete) commitFileWrite(state, socket);
+    return;
+  }
+  if (bytes[0] != 1) return;
+
+  HLStream *stream = nil;
+  @synchronized(streams) { stream = streams[channel]; }
+  if (stream == nil) return;
+  @try {
+    [stream.input writeData:data];
+  } @catch (__unused NSException *exception) {
+    /* The shell is gone or closed its stdin; its shell.exit follows. */
+    @synchronized(streams) { [streams removeObjectForKey:channel]; }
+    stopStream(stream);
+  }
 }
 
 static void handleMessage(
@@ -355,131 +429,90 @@ static void handleMessage(
   NSMutableDictionary<NSString *, HLStream *> *streams,
   NSMutableDictionary<NSString *, HLFileWrite *> *fileWrites
 ) {
-  NSString *type = [message[@"type"] isKindOfClass:[NSString class]] ? message[@"type"] : @"";
-  if ([type isEqualToString:@"control.replaced"]) {
+  NSString *method = [message[@"method"] isKindOfClass:[NSString class]] ? message[@"method"] : nil;
+  NSNumber *idNumber = [message[@"id"] isKindOfClass:[NSNumber class]] ? message[@"id"] : nil;
+  NSString *requestId = idNumber.stringValue;
+  NSDictionary *params = [message[@"params"] isKindOfClass:[NSDictionary class]] ? message[@"params"] : @{};
+  NSString *path = [params[@"path"] isKindOfClass:[NSString class]] ? params[@"path"] : @"";
+
+  if (method == nil) {
+    /* A response: only the hello (id 1) is answered to us. */
+    if (idNumber.longLongValue == 1 && [message[@"error"] isKindOfClass:[NSDictionary class]]) {
+      NSString *reason = [message[@"error"][@"message"] description] ?: @"refused";
+      fprintf(stderr, "HostLink refused this profile: %s\n", reason.UTF8String);
+      gReplaced = 1;
+    }
+    return;
+  }
+  if ([method isEqualToString:@"hostlink.replaced"]) {
     gReplaced = 1;
     return;
   }
-  NSString *streamId = [message[@"id"] description] ?: @"";
-  if (streamId.length == 0) return;
+  if ([method isEqualToString:@"shell.close"]) {
+    NSString *channel = [params[@"channel"] description] ?: @"";
+    HLStream *stream = nil;
+    @synchronized(streams) {
+      stream = streams[channel];
+      [streams removeObjectForKey:channel];
+    }
+    stopStream(stream);
+    return;
+  }
+  if ([method isEqualToString:@"$/cancelRequest"]) {
+    NSString *target = [params[@"id"] description] ?: @"";
+    HLFileWrite *state = nil;
+    @synchronized(fileWrites) {
+      state = fileWrites[target];
+      [fileWrites removeObjectForKey:target];
+    }
+    if (state != nil) {
+      abortFileWrite(state);
+      sendError(socket, target, -32800, @"cancelled");
+    } else {
+      @synchronized(gCancelledReads) { [gCancelledReads addObject:target]; }
+    }
+    return;
+  }
+  if (requestId == nil) return;
 
-  if ([type isEqualToString:@"file.read"]) {
-    NSString *path = [message[@"path"] isKindOfClass:[NSString class]] ? message[@"path"] : @"";
-    readFileAsync(streamId, path, socket);
-    return;
-  }
-  if ([type isEqualToString:@"file.write.open"]) {
-    NSString *path = [message[@"path"] isKindOfClass:[NSString class]] ? message[@"path"] : @"";
-    @synchronized(fileWrites) {
-      HLFileWrite *previous = fileWrites[streamId];
-      if (previous != nil) abortFileWrite(previous);
-      HLFileWrite *state = openFileWrite(streamId, path, socket);
-      if (state != nil) fileWrites[streamId] = state;
-      else [fileWrites removeObjectForKey:streamId];
+  if ([method isEqualToString:@"shell.open"]) {
+    @synchronized(streams) {
+      if (streams[requestId] != nil) {
+        sendError(socket, requestId, 5, @"shell channel is already open");
+        return;
+      }
+      HLStream *stream = openStream(requestId, socket, streams);
+      if (stream != nil) streams[requestId] = stream;
     }
     return;
   }
-  if ([type isEqualToString:@"file.write.data"]) {
-    HLFileWrite *state = nil;
-    @synchronized(fileWrites) { state = fileWrites[streamId]; }
+  if ([method isEqualToString:@"file.read"]) {
+    readFileAsync(requestId, path, socket);
+    return;
+  }
+  if ([method isEqualToString:@"file.write"]) {
+    unsigned long long size = [params[@"size"] isKindOfClass:[NSNumber class]] ? [params[@"size"] unsignedLongLongValue] : 0;
+    HLFileWrite *state = openFileWrite(requestId, path, socket);
     if (state == nil) return;
-    NSString *encoded = [message[@"data"] isKindOfClass:[NSString class]] ? message[@"data"] : @"";
-    NSData *data = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
-    if (data == nil) {
-      @synchronized(fileWrites) { [fileWrites removeObjectForKey:streamId]; }
-      abortFileWrite(state);
-      sendFileResult(socket, streamId, 1, @"invalid base64 file data");
+    state.size = size;
+    if (size == 0) {
+      commitFileWrite(state, socket);
       return;
     }
-    @try { [state.handle writeData:data]; }
-    @catch (NSException *exception) {
-      @synchronized(fileWrites) { [fileWrites removeObjectForKey:streamId]; }
-      abortFileWrite(state);
-      sendFileResult(socket, streamId, 1, exception.reason ?: @"file write failed");
-    }
+    @synchronized(fileWrites) { fileWrites[requestId] = state; }
     return;
   }
-  if ([type isEqualToString:@"file.write.commit"]) {
-    HLFileWrite *state = nil;
-    @synchronized(fileWrites) {
-      state = fileWrites[streamId];
-      [fileWrites removeObjectForKey:streamId];
-    }
-    if (state == nil) {
-      sendFileResult(socket, streamId, 1, @"file write is not open");
-      return;
-    }
-    commitFileWrite(state, socket);
-    return;
-  }
-  if ([type isEqualToString:@"file.remove"]) {
-    NSString *path = [message[@"path"] isKindOfClass:[NSString class]] ? message[@"path"] : @"";
+  if ([method isEqualToString:@"file.remove"]) {
     NSFileManager *manager = [NSFileManager defaultManager];
     NSError *error = nil;
     if ([manager fileExistsAtPath:path] && ![manager removeItemAtPath:path error:&error]) {
-      sendFileResult(socket, streamId, 1, error.localizedDescription ?: @"file remove failed");
+      sendFileResult(socket, requestId, 1, error.localizedDescription ?: @"file remove failed");
     } else {
-      sendFileResult(socket, streamId, 0, nil);
+      sendFileResult(socket, requestId, 0, nil);
     }
     return;
   }
-
-  if ([type isEqualToString:@"stream.open"]) {
-    @synchronized(streams) {
-      if (streams[streamId] != nil) return;
-      HLStream *stream = openStream(streamId, socket, streams);
-      if (stream != nil) streams[streamId] = stream;
-    }
-    return;
-  }
-
-  HLStream *stream = nil;
-  @synchronized(streams) { stream = streams[streamId]; }
-  if (stream == nil) return;
-
-  if ([type isEqualToString:@"stream.end"]) {
-    @synchronized(streams) { [streams removeObjectForKey:streamId]; }
-    stopStream(stream);
-    return;
-  }
-
-  if (![type isEqualToString:@"stream.data"]) return;
-  NSString *encoded = [message[@"data"] isKindOfClass:[NSString class]] ? message[@"data"] : @"";
-  NSData *data = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
-  if (data == nil) return;
-  @try {
-    [stream.input writeData:data];
-  } @catch (NSException *exception) {
-    sendJSON(socket, @{
-      @"type": @"stream.error",
-      @"id": streamId,
-      @"message": exception.reason ?: @"failed to write shell stdin",
-    });
-    @synchronized(streams) { [streams removeObjectForKey:streamId]; }
-    stopStream(stream);
-  }
-}
-
-static void consumeMessages(
-  NSMutableData *buffer,
-  NSURLSessionWebSocketTask *socket,
-  NSMutableDictionary<NSString *, HLStream *> *streams,
-  NSMutableDictionary<NSString *, HLFileWrite *> *fileWrites
-) {
-  const unsigned char newline = '\n';
-  NSData *needle = [NSData dataWithBytes:&newline length:1];
-  while (buffer.length > 0) {
-    NSRange range = [buffer rangeOfData:needle options:0 range:NSMakeRange(0, buffer.length)];
-    if (range.location == NSNotFound) return;
-    NSData *line = [buffer subdataWithRange:NSMakeRange(0, range.location)];
-    NSData *tail = [buffer subdataWithRange:NSMakeRange(range.location + 1, buffer.length - range.location - 1)];
-    [buffer setData:tail];
-    if (line.length == 0) continue;
-    NSError *jsonError = nil;
-    id value = [NSJSONSerialization JSONObjectWithData:line options:0 error:&jsonError];
-    if (![value isKindOfClass:[NSDictionary class]]) continue;
-    handleMessage((NSDictionary *)value, socket, streams, fileWrites);
-  }
+  sendError(socket, requestId, -32601, @"unsupported method");
 }
 
 int main(int argc, const char *argv[]) {
@@ -506,7 +539,9 @@ int main(int argc, const char *argv[]) {
     NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration
                                                          delegate:delegate
                                                     delegateQueue:delegateQueue];
-    NSURLSessionWebSocketTask *socket = [session webSocketTaskWithURL:url];
+    gCancelledReads = [NSMutableSet set];
+    NSURLSessionWebSocketTask *socket = [session webSocketTaskWithURL:url protocols:@[@"hostlink.v2"]];
+    socket.maximumMessageSize = 8 * 1024 * 1024;
     [socket resume];
 
     long openStatus = dispatch_semaphore_wait(
@@ -520,30 +555,47 @@ int main(int argc, const char *argv[]) {
       [session invalidateAndCancel];
       return 1;
     }
+    if (![delegate.protocol isEqualToString:@"hostlink.v2"]) {
+      fprintf(stderr, "hostlink open: server did not accept hostlink.v2\n");
+      [socket cancelWithCloseCode:NSURLSessionWebSocketCloseCodeProtocolError reason:nil];
+      [session invalidateAndCancel];
+      return 1;
+    }
 
-    NSString *hello = [NSString stringWithFormat:@"HOSTLINK/1 SHELL %@ sh files-v1 single-owner-v1\n", profile];
-    NSError *error = nil;
-    if (!sendBinary(socket, [hello dataUsingEncoding:NSUTF8StringEncoding], &error)) {
-      printError(@"hostlink connect", error);
+    if (!sendJSON(socket, @{
+          @"jsonrpc": @"2.0",
+          @"id": @1,
+          @"method": @"hostlink.hello",
+          @"params": @{
+            @"profile": profile,
+            @"kind": @"shell",
+            @"shell": @"sh",
+            @"client": @{@"name": @"hostlink-darwin", @"version": @"2"},
+          },
+        })) {
+      fprintf(stderr, "hostlink connect: failed to send hello\n");
       [session invalidateAndCancel];
       return 1;
     }
 
     NSMutableDictionary<NSString *, HLStream *> *streams = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, HLFileWrite *> *fileWrites = [NSMutableDictionary dictionary];
-    NSMutableData *messageBuffer = [NSMutableData data];
     int result = 0;
     while (1) {
       @autoreleasepool {
         NSError *receiveError = nil;
-        NSData *payload = receivePayload(socket, &receiveError);
-        if (payload == nil) {
+        NSURLSessionWebSocketMessage *message = receiveMessage(socket, &receiveError);
+        if (message == nil) {
           if (receiveError != nil) printError(@"hostlink receive", receiveError);
           break;
         }
-        if (payload.length == 0) continue;
-        [messageBuffer appendData:payload];
-        consumeMessages(messageBuffer, socket, streams, fileWrites);
+        if (message.type == NSURLSessionWebSocketMessageTypeData) {
+          handleBinary(message.data, socket, streams, fileWrites);
+        } else {
+          NSData *text = [message.string dataUsingEncoding:NSUTF8StringEncoding];
+          id value = text ? [NSJSONSerialization JSONObjectWithData:text options:0 error:nil] : nil;
+          if ([value isKindOfClass:[NSDictionary class]]) handleMessage(value, socket, streams, fileWrites);
+        }
         if (gReplaced) {
           result = 75;
           break;

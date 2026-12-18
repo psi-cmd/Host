@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { HOST_LINK_ERROR, HostLinkRpcError } from "./link-rpc.mjs";
 
 // Primitives shared by every HostLink endpoint kind (message shells,
 // WebSocket execution worlds and HTTP-poll execution worlds).
@@ -7,28 +8,36 @@ export function newConnectionId() {
   return `hl${crypto.randomBytes(8).toString("hex")}`;
 }
 
-export function rejectAllPending(pending, error) {
-  for (const item of pending.values()) {
-    clearTimeout(item.timer);
-    item.reject(error);
+/**
+ * Map an `exec.run` answer to the result `host.run` returns: a result resolves
+ * `{status: 0, ...}`, an execution error (code 1) resolves `{status: 1, ...}`,
+ * and anything else is a transport failure the caller rejects with.
+ */
+export function executionOutcome(outcome) {
+  if (outcome instanceof HostLinkRpcError) {
+    if (outcome.code !== HOST_LINK_ERROR.execution) return { reject: outcome };
+    const data = outcome.data && typeof outcome.data === "object" ? outcome.data : {};
+    return {
+      resolve: {
+        status: 1,
+        stdout: String(data.stdout ?? ""),
+        stderr: String(data.stderr ?? ""),
+        error: data.error && typeof data.error === "object" ? data.error : { name: "Error", message: outcome.message },
+      },
+    };
   }
-  pending.clear();
+  if (outcome instanceof Error) return { reject: outcome };
+  const result = outcome && typeof outcome === "object" ? outcome : {};
+  return {
+    resolve: {
+      status: 0,
+      stdout: String(result.stdout ?? ""),
+      stderr: String(result.stderr ?? ""),
+      ...(Object.prototype.hasOwnProperty.call(result, "value") ? { value: result.value } : {}),
+    },
+  };
 }
 
-// Resolve the pending execute request answered by a remote `result` message.
-export function settlePendingResult(pending, message) {
-  if (message?.type !== "result" || message.id == null) return false;
-  const key = String(message.id);
-  const item = pending.get(key);
-  if (!item) return false;
-  pending.delete(key);
-  clearTimeout(item.timer);
-  item.resolve({
-    status: Number(message.status ?? (message.error ? 1 : 0)),
-    stdout: String(message.stdout ?? ""),
-    stderr: String(message.stderr ?? ""),
-    ...(Object.prototype.hasOwnProperty.call(message, "value") ? { value: message.value } : {}),
-    ...(message.error ? { error: message.error } : {}),
-  });
-  return true;
+export function executionTimeoutError(id, timeoutMs) {
+  return new Error(`HostLink execution ${id} timed out after ${timeoutMs}ms`);
 }

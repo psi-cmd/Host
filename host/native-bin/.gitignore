@@ -1,5 +1,5 @@
 *
 !.gitignore
-!darwin-arm64.v3
-!darwin-x86_64.v3
-!windows-x86_64.v3.exe
+!darwin-arm64.v4
+!darwin-x86_64.v4
+!windows-x86_64.v4.exe

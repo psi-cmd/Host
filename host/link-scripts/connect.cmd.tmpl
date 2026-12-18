@@ -15,10 +15,10 @@ if exist "%~dp0hostlink.exe" (
   goto run
 )
 
-set "HOSTLINK_CACHE=%~dp0windows-x86_64.v3.exe"
+set "HOSTLINK_CACHE=%~dp0windows-x86_64.v4.exe"
 if defined HOSTLINK_CACHE_DIR (
   if not exist "%HOSTLINK_CACHE_DIR%" md "%HOSTLINK_CACHE_DIR%" >nul 2>nul
-  set "HOSTLINK_CACHE=%HOSTLINK_CACHE_DIR%\windows-x86_64.v3.exe"
+  set "HOSTLINK_CACHE=%HOSTLINK_CACHE_DIR%\windows-x86_64.v4.exe"
 )
 if exist "%HOSTLINK_CACHE%" (
   set "HOSTLINK_EXE=%HOSTLINK_CACHE%"

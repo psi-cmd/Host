@@ -22,12 +22,11 @@ export function attachConnectedProfile(name, adapter, metadata = {}, { isFlowPro
     throw new Error(`profile ${JSON.stringify(profile.on)} is already registered by a Host flow`);
   }
   const fileOps = metadata.fileOps && typeof metadata.fileOps === "object" ? metadata.fileOps : null;
-  const providesFiles = Boolean(fileOps) || metadata.files === true || (metadata.files == null && String(metadata.shell || "").trim() !== "");
   const connected = Object.freeze({
     ...profile,
     capabilities: Object.freeze([
       ...profile.capabilities,
-      ...(fileOps ? ["read", "readBytes", "write", "writeBytes", "replace", "patch"] : providesFiles ? ["write", "replace", "patch"] : []),
+      ...(fileOps ? ["read", "readBytes", "write", "writeBytes", "replace", "patch"] : []),
     ]),
     connected: true,
     connectionId: String(metadata.connectionId || ""),
@@ -112,15 +111,15 @@ function currentConnectedTarget(target) {
   return { ...current, cwd: target.cwd || "" };
 }
 
-// A HostLink machine: an adapter whose files may be served over its own shell.
+// A HostLink machine: an adapter whose files are served by the remote's file RPC.
 function connectedProfileDriver(profile) {
   const base = adapterProfileDriver(profile, { resolveCurrent: currentConnectedTarget, prepareExecute: ensureConnectedProfileHelper });
   return Object.freeze({
     ...base,
     info: connectedProfileInfo(profile),
-    files({ execute } = {}) {
-      if (!base.capabilities.has("write") || !base.capabilities.has("patch")) return null;
-      return createHostLinkFileOps({ shell: profile.shell, fileOps: profile.fileOps, execute });
+    files() {
+      if (!profile.fileOps) return null;
+      return createHostLinkFileOps({ fileOps: profile.fileOps });
     },
     ...(base.inject
       ? {

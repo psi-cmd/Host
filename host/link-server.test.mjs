@@ -9,6 +9,7 @@ import test from "node:test";
 import { startHostLinkServer } from "./link-server.mjs";
 import { createHostApi, listConnectedProfiles } from "./runtime.mjs";
 import { describeActiveHostLinkTransfers } from "./profiles/hostlink.mjs";
+import { connectFakeHostLinkRemote, fakeFileStore } from "./testing/fake-hostlink-remote.mjs";
 
 // Bootstrap URLs must come from the test's own listener, not the operator's
 // deployment origin that secrets.env may set.
@@ -40,32 +41,6 @@ function processExists(pid) {
   }
 }
 
-function postJson({ port, path: requestPath, body }) {
-  const bytes = Buffer.from(JSON.stringify(body), "utf8");
-  return new Promise((resolve, reject) => {
-    const req = http.request({
-      host: "127.0.0.1",
-      port,
-      path: requestPath,
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "content-length": String(bytes.length),
-      },
-    }, (res) => {
-      let text = "";
-      res.setEncoding("utf8");
-      res.on("data", (chunk) => { text += chunk; });
-      res.on("end", () => {
-        try { resolve({ status: res.statusCode, body: text.trim() ? JSON.parse(text) : null }); }
-        catch (error) { reject(error); }
-      });
-    });
-    req.once("error", reject);
-    req.end(bytes);
-  });
-}
-
 function availablePython() {
   const candidates = process.env.PYTHON
     ? [process.env.PYTHON]
@@ -78,141 +53,41 @@ function availablePython() {
   return null;
 }
 
-test("HostLink sidecar serves WebSocket bootstrap scripts through HTTP", async (t) => {
-  const nativeDir = await fsp.mkdtemp(path.join(os.tmpdir(), "host-link-native-"));
-  const fakeNative = Buffer.from("fake-darwin-arm64-helper\n");
-  const fakeNativeX64 = Buffer.from("fake-darwin-x86_64-helper\n");
-  const staleNative = Buffer.from("stale-pre-multiplex-helper\n");
-  await fsp.writeFile(path.join(nativeDir, "darwin-arm64.v3"), fakeNative);
-  await fsp.writeFile(path.join(nativeDir, "darwin-x86_64.v3"), fakeNativeX64);
-  await fsp.writeFile(path.join(nativeDir, "darwin-x86_64"), staleNative);
-  t.after(() => fsp.rm(nativeDir, { recursive: true, force: true }));
-  const server = await startHostLinkServer({ port: 0, nativeDir });
-  t.after(() => server.close());
-  const body = await new Promise((resolve, reject) => {
-    const req = http.get({
+function httpRequest({ port, method = "GET", path: requestPath, headers = {}, body = undefined }) {
+  const bytes = body === undefined ? null : Buffer.from(typeof body === "string" ? body : JSON.stringify(body), "utf8");
+  return new Promise((resolve, reject) => {
+    const req = http.request({
       host: "127.0.0.1",
-      port: server.port,
-      path: "/host-link/connect.ps1",
-      headers: { "x-forwarded-proto": "https", "x-forwarded-host": "tools.example" },
+      port,
+      path: requestPath,
+      method,
+      headers: {
+        ...(bytes ? { "content-type": "application/json", "content-length": String(bytes.length) } : {}),
+        ...headers,
+      },
     }, (res) => {
       let text = "";
       res.setEncoding("utf8");
       res.on("data", (chunk) => { text += chunk; });
-      res.on("end", () => resolve(text));
+      res.on("end", () => {
+        try { resolve({ status: res.statusCode, headers: res.headers, text, body: text.trim() ? JSON.parse(text) : null }); }
+        catch { resolve({ status: res.statusCode, headers: res.headers, text, body: null }); }
+      });
     });
     req.once("error", reject);
+    req.end(bytes || undefined);
   });
-  assert.match(body, /wss:\/\/tools\.example\/host-link\/connect/);
-  assert.match(body, /ClientWebSocket/);
-  assert.match(body, /HOSTLINK\/1 SHELL \$Profile pwsh/);
-  assert.match(body, /single-owner-v1/);
+}
 
-  const shell = await new Promise((resolve, reject) => {
-    http.get({ host: "127.0.0.1", port: server.port, path: "/host-link/connect.sh" }, (res) => {
-      let text = "";
-      res.setEncoding("utf8");
-      res.on("data", (chunk) => { text += chunk; });
-      res.on("end", () => resolve(text));
-    }).once("error", reject);
-  });
-  assert.match(shell, /command -v python3/);
-  assert.match(shell, /import json/);
-  assert.match(shell, /HOSTLINK\/1 SHELL %s sh/);
-  assert.match(shell, /single-owner-v1/);
-  assert.match(shell, /HOSTLINK_STATUS.*75/);
-  assert.match(shell, /Sec-WebSocket-Key/);
-  assert.match(shell, /Darwin:arm64\) NATIVE_TARGET=darwin-arm64/);
-  assert.match(shell, /Darwin:x86_64\) NATIVE_TARGET=darwin-x86_64/);
-  assert.match(shell, new RegExp(`127\\.0\\.0\\.1:${server.port}/host-link/bin/darwin-arm64`));
-  assert.match(shell, new RegExp(`127\\.0\\.0\\.1:${server.port}/host-link/bin/darwin-x86_64`));
-  assert.match(shell, new RegExp(crypto.createHash("sha256").update(fakeNative).digest("hex")));
-  assert.match(shell, new RegExp(crypto.createHash("sha256").update(fakeNativeX64).digest("hex")));
+const getText = (port, requestPath, headers = {}) => httpRequest({ port, path: requestPath, headers }).then((res) => res.text);
 
-  const downloaded = await new Promise((resolve, reject) => {
-    http.get({ host: "127.0.0.1", port: server.port, path: "/host-link/bin/darwin-arm64" }, (res) => {
-      const chunks = [];
-      res.on("data", (chunk) => chunks.push(chunk));
-      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
-    }).once("error", reject);
-  });
-  assert.equal(downloaded.status, 200);
-  assert.equal(downloaded.headers["content-type"], "application/octet-stream");
-  assert.equal(downloaded.headers["x-hostlink-sha256"], crypto.createHash("sha256").update(fakeNative).digest("hex"));
-  assert.deepEqual(downloaded.body, fakeNative);
-
-  const downloadedX64 = await new Promise((resolve, reject) => {
-    http.get({ host: "127.0.0.1", port: server.port, path: "/host-link/bin/darwin-x86_64" }, (res) => {
-      const chunks = [];
-      res.on("data", (chunk) => chunks.push(chunk));
-      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
-    }).once("error", reject);
-  });
-  assert.equal(downloadedX64.status, 200);
-  assert.equal(downloadedX64.headers["x-hostlink-sha256"], crypto.createHash("sha256").update(fakeNativeX64).digest("hex"));
-  assert.deepEqual(downloadedX64.body, fakeNativeX64);
-});
-
-test("HostLink rejects the retired CONNECT handshake", async (t) => {
-  const server = await startHostLinkServer({ port: 0 });
-  t.after(() => server.close());
-
-  const remote = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
-  remote.binaryType = "arraybuffer";
-  await waitWebSocketOpen(remote);
-  const closed = new Promise((resolve) => remote.addEventListener("close", resolve, { once: true }));
-  remote.send(new TextEncoder().encode("HOSTLINK/1 CONNECT lab-box sh\n"));
-  t.after(() => remote.close());
-
-  await closed;
-  assert.equal(listConnectedProfiles().some((row) => row.on === "lab-box"), false);
-});
-
-test("HostLink SHELL multiplexes independent logical streams on one connection", async (t) => {
-  const server = await startHostLinkServer({ port: 0 });
-  let remote = null;
-  let slowProxy = null;
-  let fastProxy = null;
-  t.after(() => {
-    slowProxy?.socket.destroy();
-    fastProxy?.socket.destroy();
-    try { remote?.close(); } catch {}
-    void server.close();
-  });
-
-  remote = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
-  remote.binaryType = "arraybuffer";
-  await waitWebSocketOpen(remote);
-  remote.send("HOSTLINK/1 SHELL mux-box sh\n");
-
-  let receiveBuffer = "";
-  remote.addEventListener("message", (event) => {
-    receiveBuffer += typeof event.data === "string" ? event.data : Buffer.from(event.data).toString("utf8");
-    while (receiveBuffer.includes("\n")) {
-      const index = receiveBuffer.indexOf("\n");
-      const line = receiveBuffer.slice(0, index).trim();
-      receiveBuffer = receiveBuffer.slice(index + 1);
-      if (!line) continue;
-      const message = JSON.parse(line);
-      const id = String(message.id || "");
-      if (message.type !== "stream.data") continue;
-      const input = Buffer.from(message.data, "base64").toString("utf8");
-      const slow = input.includes("slow-command");
-      setTimeout(() => {
-        const output = `${slow ? "slow" : "fast"}-remote`;
-        remote.send(`${JSON.stringify({ type: "stream.data", id, data: Buffer.from(output).toString("base64") })}\n`);
-      }, slow ? 120 : 10);
-    }
-  });
-
-  const muxProfile = await waitFor(() => listConnectedProfiles().find((row) => row.on === "mux-box"));
-  assert.deepEqual(muxProfile.capabilities, ["run", "console", "write", "replace", "patch"]);
-
-  const openProxy = () => new Promise((resolve, reject) => {
+// The internal console proxy a Host shell opens for one logical shell channel.
+function openShellProxy(port, profile) {
+  return new Promise((resolve, reject) => {
     const req = http.request({
       host: "127.0.0.1",
-      port: server.port,
-      path: "/__host-link/open?profile=mux-box",
+      port,
+      path: `/__host-link/open?profile=${profile}`,
       headers: { connection: "Upgrade", upgrade: "hostlink" },
     });
     req.once("upgrade", (_res, socket, head) => {
@@ -223,8 +98,7 @@ test("HostLink SHELL multiplexes independent logical streams on one connection",
         const ready = pending.subarray(0, newline).toString("utf8").replace(/\r$/, "");
         const rest = pending.subarray(newline + 1);
         socket.off("data", onData);
-        assert.equal(ready, "HOSTLINK/1 READY sh");
-        resolve({ socket, rest });
+        resolve({ socket, ready, rest });
         return true;
       };
       const onData = (chunk) => {
@@ -238,8 +112,152 @@ test("HostLink SHELL multiplexes independent logical streams on one connection",
     req.once("error", reject);
     req.end();
   });
+}
 
-  [slowProxy, fastProxy] = await Promise.all([openProxy(), openProxy()]);
+const shellHello = (profile, shell = "sh") => ({ profile, kind: "shell", shell, client: { name: "test", version: "0" } });
+const FULL_SHELL_CAPABILITIES = ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"];
+
+function execHttp(port) {
+  return (session, body, method = "POST") => httpRequest({
+    port,
+    method,
+    path: "/host-link/exec-http",
+    headers: session ? { "hostlink-session": session } : {},
+    body,
+  });
+}
+
+const execHello = (profile, language = "wolfram") => ({ jsonrpc: "2.0", id: 1, method: "hostlink.hello", params: { profile, kind: "exec", language } });
+
+test("HostLink sidecar serves WebSocket bootstrap scripts through HTTP", async (t) => {
+  const nativeDir = await fsp.mkdtemp(path.join(os.tmpdir(), "host-link-native-"));
+  const fakeNative = Buffer.from("fake-darwin-arm64-helper\n");
+  const fakeNativeX64 = Buffer.from("fake-darwin-x86_64-helper\n");
+  const staleNative = Buffer.from("stale-hostlink-1-helper\n");
+  await fsp.writeFile(path.join(nativeDir, "darwin-arm64.v4"), fakeNative);
+  await fsp.writeFile(path.join(nativeDir, "darwin-x86_64.v4"), fakeNativeX64);
+  await fsp.writeFile(path.join(nativeDir, "windows-x86_64.v3.exe"), staleNative);
+  t.after(() => fsp.rm(nativeDir, { recursive: true, force: true }));
+  const server = await startHostLinkServer({ port: 0, nativeDir });
+  t.after(() => server.close());
+
+  const body = await getText(server.port, "/host-link/connect.ps1", { "x-forwarded-proto": "https", "x-forwarded-host": "tools.example" });
+  assert.match(body, /wss:\/\/tools\.example\/host-link\/connect/);
+  assert.match(body, /ClientWebSocket/);
+  assert.match(body, /AddSubProtocol\('hostlink\.v2'\)/);
+  assert.match(body, /hostlink\.hello/);
+  assert.doesNotMatch(body, /HOSTLINK\/1/);
+
+  const shell = await getText(server.port, "/host-link/connect.sh");
+  assert.match(shell, /command -v python3/);
+  assert.match(shell, /import json/);
+  assert.match(shell, /Sec-WebSocket-Protocol: hostlink\.v2/);
+  assert.match(shell, /hostlink\.hello/);
+  assert.doesNotMatch(shell, /HOSTLINK\/1/);
+  assert.match(shell, /HOSTLINK_STATUS.*75/);
+  assert.match(shell, /Darwin:arm64\) NATIVE_TARGET=darwin-arm64/);
+  assert.match(shell, /Darwin:x86_64\) NATIVE_TARGET=darwin-x86_64/);
+  assert.match(shell, new RegExp(`127\\.0\\.0\\.1:${server.port}/host-link/bin/darwin-arm64`));
+  assert.match(shell, new RegExp(crypto.createHash("sha256").update(fakeNative).digest("hex")));
+  assert.match(shell, new RegExp(crypto.createHash("sha256").update(fakeNativeX64).digest("hex")));
+
+  // A HostLink/1 helper is never published.
+  const cmd = await getText(server.port, "/host-link/connect.cmd");
+  assert.doesNotMatch(cmd, new RegExp(crypto.createHash("sha256").update(staleNative).digest("hex")));
+
+  const downloaded = await new Promise((resolve, reject) => {
+    http.get({ host: "127.0.0.1", port: server.port, path: "/host-link/bin/darwin-arm64" }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+    }).once("error", reject);
+  });
+  assert.equal(downloaded.status, 200);
+  assert.equal(downloaded.headers["content-type"], "application/octet-stream");
+  assert.equal(downloaded.headers["x-hostlink-sha256"], crypto.createHash("sha256").update(fakeNative).digest("hex"));
+  assert.deepEqual(downloaded.body, fakeNative);
+});
+
+test("HostLink refuses a WebSocket without the hostlink.v2 subprotocol", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  t.after(() => server.close());
+
+  for (const protocols of [[], ["hostlink.v1"]]) {
+    await assert.rejects(
+      () => connectFakeHostLinkRemote({ port: server.port, protocols, hello: shellHello("no-proto") }),
+      (error) => {
+        assert.equal(error.status, 426);
+        assert.equal(error.headers["sec-websocket-protocol"], "hostlink.v2");
+        return true;
+      },
+    );
+  }
+
+  // A HostLink/1 handshake line on a v2 socket is a protocol error.
+  const raw = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`, ["hostlink.v2"]);
+  await waitWebSocketOpen(raw);
+  const closed = new Promise((resolve) => raw.addEventListener("close", (event) => resolve(event.code), { once: true }));
+  raw.send("HOSTLINK/1 SHELL lab-box sh files-v1 single-owner-v1\n");
+  assert.equal(await closed, 1002);
+  assert.equal(listConnectedProfiles().some((row) => row.on === "lab-box"), false);
+});
+
+test("HostLink hello answers a session and rejects an invalid profile", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  t.after(() => server.close());
+
+  const bad = await connectFakeHostLinkRemote({ port: server.port, hello: shellHello("Bad Name") });
+  assert.equal(bad.hello.error.code, -32602);
+  assert.equal((await bad.closed).code, 1008);
+
+  const good = await connectFakeHostLinkRemote({ port: server.port, hello: shellHello("hello-box") });
+  t.after(() => good.close());
+  assert.match(String(good.hello.result.session), /\S/);
+  const listed = await waitFor(() => listConnectedProfiles().find((row) => row.on === "hello-box"));
+  assert.deepEqual(listed.capabilities, FULL_SHELL_CAPABILITIES);
+  good.close();
+  await waitFor(() => !listConnectedProfiles().some((row) => row.on === "hello-box"));
+});
+
+test("HostLink shell channels multiplex on one connection, with input pipelined after shell.open", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  const proxies = [];
+  let remote = null;
+  t.after(() => {
+    for (const proxy of proxies) proxy.socket.destroy();
+    remote?.close();
+    void server.close();
+  });
+
+  const opened = [];
+  const answered = new Set();
+  const earlyInput = [];
+  const closedChannels = [];
+  remote = await connectFakeHostLinkRemote({
+    port: server.port,
+    hello: shellHello("mux-box"),
+    onRequest(message, link) {
+      if (message.method === "shell.open") {
+        opened.push(message.id);
+        // Answer late: input sent before the answer must still arrive in order.
+        setTimeout(() => { answered.add(message.id); link.result(message.id, {}); }, 30);
+      } else if (message.method === "shell.close") {
+        closedChannels.push(message.params.channel);
+      }
+    },
+    onBinary(kind, channel, payload, link) {
+      assert.equal(kind, 1);
+      if (!answered.has(channel)) earlyInput.push(channel);
+      const input = payload.toString("utf8");
+      const slow = input.includes("slow-command");
+      setTimeout(() => link.bytes(1, channel, `${slow ? "slow" : "fast"}-remote`), slow ? 120 : 10);
+    },
+  });
+  await waitFor(() => listConnectedProfiles().find((row) => row.on === "mux-box"));
+
+  const [slowProxy, fastProxy] = await Promise.all([openShellProxy(server.port, "mux-box"), openShellProxy(server.port, "mux-box")]);
+  proxies.push(slowProxy, fastProxy);
+  assert.equal(slowProxy.ready, "HOSTLINK/2 READY sh");
   const order = [];
   const receive = ({ socket, rest }, label) => new Promise((resolve, reject) => {
     let text = rest.toString("utf8");
@@ -256,190 +274,171 @@ test("HostLink SHELL multiplexes independent logical streams on one connection",
     });
     socket.once("error", reject);
   });
-
   const slowResult = receive(slowProxy, "slow");
   const fastResult = receive(fastProxy, "fast");
   slowProxy.socket.write("slow-command");
   fastProxy.socket.write("fast-command");
-  const [slowText, fastText] = await Promise.all([slowResult, fastResult]);
-  assert.match(slowText, /slow-remote/);
-  assert.match(fastText, /fast-remote/);
+  await Promise.all([slowResult, fastResult]);
   assert.deepEqual(order, ["fast", "slow"]);
+  assert.equal(new Set(opened).size, 2);
+  assert.ok(earlyInput.length > 0, "input was pipelined before shell.open was answered");
 
-  slowProxy.socket.destroy();
-  fastProxy.socket.destroy();
+  // A shell.exit ends that channel's proxy; closing a proxy sends shell.close.
+  const fastChannel = opened[1];
+  const ended = await Promise.race([
+    new Promise((resolve) => fastProxy.socket.once("close", () => resolve("fast"))),
+    new Promise((resolve) => slowProxy.socket.once("close", () => resolve("slow"))),
+    (async () => { remote.notify("shell.exit", { channel: fastChannel, status: 0 }); await new Promise((r) => setTimeout(r, 3000)); return "none"; })(),
+  ]);
+  assert.notEqual(ended, "none");
+  const survivor = ended === "fast" ? slowProxy : fastProxy;
+  survivor.socket.destroy();
+  await waitFor(() => closedChannels.length >= 1);
+  assert.ok(closedChannels.every((channel) => opened.includes(channel)));
+  assert.equal(closedChannels.includes(fastChannel), false, "an exited channel is not closed again");
+
   remote.close();
   await waitFor(() => !listConnectedProfiles().some((row) => row.on === "mux-box"));
 });
 
-test("HostLink newer same-name message shell permanently replaces the older connection", async (t) => {
+test("HostLink shell.open failure closes the console proxy", async (t) => {
   const server = await startHostLinkServer({ port: 0 });
-  let first = null;
-  let second = null;
-  let legacy = null;
-  t.after(() => {
-    try { first?.close(); } catch {}
-    try { second?.close(); } catch {}
-    try { legacy?.close(); } catch {}
-    void server.close();
+  let remote = null;
+  t.after(() => { remote?.close(); void server.close(); });
+  remote = await connectFakeHostLinkRemote({
+    port: server.port,
+    hello: shellHello("nostart-box"),
+    onRequest(message, link) {
+      if (message.method === "shell.open") link.error(message.id, 5, "failed to start shell");
+    },
   });
+  await waitFor(() => listConnectedProfiles().find((row) => row.on === "nostart-box"));
+  const proxy = await openShellProxy(server.port, "nostart-box");
+  await new Promise((resolve) => proxy.socket.once("close", resolve));
+});
 
-  first = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
-  first.binaryType = "arraybuffer";
-  await waitWebSocketOpen(first);
-  first.send("HOSTLINK/1 SHELL replace-box sh files-v1 single-owner-v1\n");
+test("HostLink newer same-name shell permanently replaces the older connection", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  const remotes = [];
+  t.after(() => { for (const remote of remotes) remote.close(); void server.close(); });
+
+  const replacedNotes = [];
+  const first = await connectFakeHostLinkRemote({
+    port: server.port,
+    hello: shellHello("replace-box"),
+    onRequest(message) { if (message.method === "hostlink.replaced") replacedNotes.push(message); },
+  });
+  remotes.push(first);
   await waitFor(() => listConnectedProfiles().find((row) => row.on === "replace-box"));
 
-  let firstBuffer = "";
-  const replaced = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timed out waiting for control.replaced")), 3000);
-    first.addEventListener("message", (event) => {
-      firstBuffer += typeof event.data === "string" ? event.data : Buffer.from(event.data).toString("utf8");
-      while (firstBuffer.includes("\n")) {
-        const index = firstBuffer.indexOf("\n");
-        const line = firstBuffer.slice(0, index).trim();
-        firstBuffer = firstBuffer.slice(index + 1);
-        if (!line) continue;
-        const message = JSON.parse(line);
-        if (message.type !== "control.replaced") continue;
-        clearTimeout(timer);
-        resolve(message);
-        return;
-      }
-    });
-  });
-  const firstClosed = new Promise((resolve) => first.addEventListener("close", resolve, { once: true }));
-
-  second = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
-  second.binaryType = "arraybuffer";
-  await waitWebSocketOpen(second);
-  second.send("HOSTLINK/1 SHELL replace-box sh files-v1 single-owner-v1\n");
-
-  assert.deepEqual(await replaced, { type: "control.replaced", profile: "replace-box" });
+  const second = await connectFakeHostLinkRemote({ port: server.port, hello: shellHello("replace-box") });
+  remotes.push(second);
+  assert.ok(second.hello.result);
   await Promise.race([
-    firstClosed,
+    first.closed,
     new Promise((_, reject) => setTimeout(() => reject(new Error("replaced connection did not close")), 3000)),
   ]);
-  const listed = await waitFor(() => listConnectedProfiles().find((row) => row.on === "replace-box"));
-  assert.deepEqual(listed.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"]);
-
-  legacy = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
-  await waitWebSocketOpen(legacy);
-  const legacyClosed = new Promise((resolve) => legacy.addEventListener("close", resolve, { once: true }));
-  legacy.send("HOSTLINK/1 SHELL replace-box sh files-v1\n");
-  await Promise.race([
-    legacyClosed,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("legacy reconnect was not rejected")), 3000)),
-  ]);
-  assert.ok(listConnectedProfiles().some((row) => row.on === "replace-box"));
+  assert.equal(replacedNotes.length, 1);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const listed = listConnectedProfiles().find((row) => row.on === "replace-box");
+  assert.deepEqual(listed.capabilities, FULL_SHELL_CAPABILITIES);
 
   second.close();
   await waitFor(() => !listConnectedProfiles().some((row) => row.on === "replace-box"));
 });
 
-test("HostLink message shell file RPC transfers exact bytes without shell source", async (t) => {
+test("HostLink file RPC transfers exact bytes as binary messages", async (t) => {
   const server = await startHostLinkServer({ port: 0 });
   let remote = null;
-  t.after(() => {
-    try { remote?.close(); } catch {}
-    void server.close();
-  });
+  t.after(() => { remote?.close(); void server.close(); });
 
-  const files = new Map();
-  const writes = new Map();
-  const seenTypes = [];
-  remote = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
-  remote.binaryType = "arraybuffer";
-  await waitWebSocketOpen(remote);
-  remote.send("HOSTLINK/1 SHELL file-box sh files-v1\n");
-
-  let receiveBuffer = "";
-  remote.addEventListener("message", (event) => {
-    receiveBuffer += typeof event.data === "string" ? event.data : Buffer.from(event.data).toString("utf8");
-    while (receiveBuffer.includes("\n")) {
-      const index = receiveBuffer.indexOf("\n");
-      const line = receiveBuffer.slice(0, index).trim();
-      receiveBuffer = receiveBuffer.slice(index + 1);
-      if (!line) continue;
-      const message = JSON.parse(line);
-      const id = String(message.id || "");
-      seenTypes.push(message.type);
-      const send = (value) => remote.send(`${JSON.stringify(value)}\n`);
-      if (message.type === "file.write.open") {
-        writes.set(id, { path: String(message.path), chunks: [] });
-      } else if (message.type === "file.write.data") {
-        writes.get(id)?.chunks.push(Buffer.from(String(message.data || ""), "base64"));
-      } else if (message.type === "file.write.commit") {
-        const state = writes.get(id);
-        writes.delete(id);
-        files.set(state.path, Buffer.concat(state.chunks));
-        send({ type: "file.result", id, status: 0 });
-      } else if (message.type === "file.read") {
-        const bytes = files.get(String(message.path));
-        if (!bytes) {
-          send({ type: "file.result", id, status: 44, error: "file not found" });
-        } else {
-          for (let offset = 0; offset < bytes.length; offset += 3) {
-            send({ type: "file.data", id, data: bytes.subarray(offset, offset + 3).toString("base64") });
-          }
-          send({ type: "file.result", id, status: 0 });
-        }
-      } else if (message.type === "file.remove") {
-        files.delete(String(message.path));
-        send({ type: "file.result", id, status: 0 });
-      }
-    }
+  const store = fakeFileStore();
+  const methods = [];
+  remote = await connectFakeHostLinkRemote({
+    port: server.port,
+    hello: shellHello("file-box"),
+    onRequest(message, link) {
+      methods.push(message.method);
+      store.onRequest(message, link);
+    },
+    onBinary: (kind, channel, payload, link) => store.onBinary(kind, channel, payload, link),
   });
 
   await waitFor(() => listConnectedProfiles().find((row) => row.on === "file-box"));
   const host = createHostApi("host-link-file-rpc-test-flow");
   t.after(async () => { await host.close(); });
-  const listed = host.profiles.get("file-box");
-  assert.deepEqual(listed?.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"]);
+  assert.deepEqual(host.profiles.get("file-box")?.capabilities, FULL_SHELL_CAPABILITIES);
 
   const binary = Uint8Array.from([0, 1, 2, 10, 13, 127, 128, 255]);
   const writeBinary = await host.writeBytes({ on: "file-box" }, "/virtual/blob.bin", binary);
   assert.equal(writeBinary.bytes, binary.length);
   assert.deepEqual([...await host.readBytes({ on: "file-box" }, "/virtual/blob.bin")], [...binary]);
 
+  // Empty files commit on the request alone.
+  await host.writeBytes({ on: "file-box" }, "/virtual/empty.bin", new Uint8Array(0));
+  assert.equal(store.files.get("/virtual/empty.bin").length, 0);
+  assert.equal((await host.readBytes({ on: "file-box" }, "/virtual/empty.bin")).length, 0);
+
+  // More than one chunk.
+  const big = crypto.randomBytes(150 * 1024);
+  await host.writeBytes({ on: "file-box" }, "/virtual/big.bin", big);
+  assert.deepEqual(store.files.get("/virtual/big.bin"), big);
+
   await host.write({ on: "file-box" }, "/virtual/text.txt", "alpha\nbeta\n");
-  const text = await host.read({ on: "file-box" }, "/virtual/text.txt");
-  assert.equal(text.text, "alpha\nbeta\n");
+  assert.equal((await host.read({ on: "file-box" }, "/virtual/text.txt")).text, "alpha\nbeta\n");
   const patched = await host.patch({ on: "file-box" }, `*** Begin Patch\n*** Update File: /virtual/text.txt\n@@\n-alpha\n+ALPHA\n beta\n*** End Patch`);
   assert.equal(patched.modified.length, 1);
   assert.equal((await host.read({ on: "file-box" }, "/virtual/text.txt")).text, "ALPHA\nbeta\n");
   await assert.rejects(() => host.readBytes({ on: "file-box" }, "/virtual/missing.bin"), /file not found/i);
 
-  assert.equal(seenTypes.some((type) => type.startsWith("stream.")), false);
-  assert.ok(seenTypes.includes("file.write.data"));
-  assert.ok(seenTypes.includes("file.read"));
+  assert.equal(methods.includes("shell.open"), false);
+  assert.ok(methods.includes("file.write"));
+  assert.ok(methods.includes("file.read"));
 
   remote.close();
   await waitFor(() => !listConnectedProfiles().some((row) => row.on === "file-box"));
 });
 
+test("HostLink file reads check the announced size, and remote errors map to Host errors", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  let remote = null;
+  t.after(() => { remote?.close(); void server.close(); });
+  remote = await connectFakeHostLinkRemote({
+    port: server.port,
+    hello: shellHello("odd-box"),
+    onRequest(message, link) {
+      const { id, method, params } = message;
+      if (method === "file.read" && params.path === "/short") {
+        link.bytes(2, id, "abc");
+        link.result(id, { size: 5 });
+      } else if (method === "file.write") {
+        link.error(id, 3, "disk full");
+      }
+    },
+  });
+  await waitFor(() => listConnectedProfiles().find((row) => row.on === "odd-box"));
+  const host = createHostApi("host-link-file-error-test-flow");
+  t.after(async () => { await host.close(); });
+  await assert.rejects(() => host.readBytes({ on: "odd-box" }, "/short"), /announced 5 bytes but delivered 3/);
+  await assert.rejects(() => host.writeBytes({ on: "odd-box" }, "/x", Buffer.from("hello")), /disk full/);
+});
+
 test("HostLink in-flight file transfers are listed and named in the apply deadline error", async (t) => {
   const server = await startHostLinkServer({ port: 0 });
   let remote = null;
-  t.after(() => {
-    try { remote?.close(); } catch {}
-    void server.close();
-  });
+  t.after(() => { remote?.close(); void server.close(); });
 
-  const commits = [];
-  remote = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
-  remote.binaryType = "arraybuffer";
-  await waitWebSocketOpen(remote);
-  remote.send("HOSTLINK/1 SHELL slow-box sh files-v1\n");
-  let receiveBuffer = "";
-  remote.addEventListener("message", (event) => {
-    receiveBuffer += typeof event.data === "string" ? event.data : Buffer.from(event.data).toString("utf8");
-    while (receiveBuffer.includes("\n")) {
-      const index = receiveBuffer.indexOf("\n");
-      const message = JSON.parse(receiveBuffer.slice(0, index));
-      receiveBuffer = receiveBuffer.slice(index + 1);
-      if (message.type === "file.write.commit") commits.push(String(message.id));
-    }
+  const received = new Map();
+  remote = await connectFakeHostLinkRemote({
+    port: server.port,
+    hello: shellHello("slow-box"),
+    onRequest(message) {
+      if (message.method === "file.write") received.set(message.id, { size: message.params.size, bytes: 0 });
+    },
+    onBinary(kind, channel, payload) {
+      const state = received.get(channel);
+      if (state) state.bytes += payload.length;
+    },
   });
 
   await waitFor(() => listConnectedProfiles().find((row) => row.on === "slow-box"));
@@ -449,7 +448,7 @@ test("HostLink in-flight file transfers are listed and named in the apply deadli
 
   const body = Buffer.alloc(200 * 1024, 7);
   const pending = host.writeBytes({ on: "slow-box" }, "/virtual/big.bin", body);
-  await waitFor(() => commits.length === 1);
+  const [id] = await waitFor(() => [...received].find(([, state]) => state.bytes === body.length));
 
   const [transfer] = host.profiles.get("slow-box").transfers;
   assert.equal(transfer.direction, "write");
@@ -458,45 +457,96 @@ test("HostLink in-flight file transfers are listed and named in the apply deadli
   assert.equal(transfer.totalBytes, body.length);
   assert.match(describeActiveHostLinkTransfers(), /still in progress and were not cancelled: slow-box write \/virtual\/big\.bin/);
 
-  remote.send(`${JSON.stringify({ type: "file.result", id: commits[0], status: 0 })}\n`);
+  remote.result(id, {});
   await pending;
   assert.equal(host.profiles.get("slow-box").transfers, undefined);
   assert.equal(describeActiveHostLinkTransfers(), "");
+});
+
+test("HostLink execution remotes map results, execution errors and late answers", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  const remotes = [];
+  t.after(() => { for (const remote of remotes) remote.close(); void server.close(); });
+
+  const cancelled = [];
+  const held = [];
+  const onRequest = (message, link) => {
+    const { id, method, params } = message;
+    if (method === "$/cancelRequest") { cancelled.push(params.id); return; }
+    if (method !== "exec.run") return;
+    if (params.source === "ok") link.result(id, { stdout: "out\n", stderr: "", value: 42 });
+    else if (params.source === "throw") link.error(id, 1, "boom", { stdout: "partial\n", stderr: "warn\n", error: { name: "Error", message: "boom", stack: "Error: boom" } });
+    else if (params.source === "bad") link.error(id, -32602, "source must be a string");
+    else held.push({ id, link });
+  };
+  const hello = { profile: "exec-box", kind: "exec", language: "javascript" };
+  remotes.push(await connectFakeHostLinkRemote({ port: server.port, hello, onRequest }));
+  await waitFor(() => listConnectedProfiles().find((row) => row.on === "exec-box"));
+  const host = createHostApi("host-link-exec-map-test-flow");
+  t.after(async () => { await host.close(); });
+  assert.deepEqual(host.profiles.get("exec-box").capabilities, ["run", "console"]);
+
+  const ok = await host.run({ on: "exec-box", timeoutMs: 3000 }, "ok");
+  assert.equal(ok.status, 0);
+  assert.equal(ok.value, 42);
+  assert.equal(ok.stdout, "out\n");
+
+  const thrown = await host.run({ on: "exec-box", timeoutMs: 3000 }, "throw");
+  assert.equal(thrown.status, 1);
+  assert.equal(thrown.stdout, "partial\n");
+  assert.equal(thrown.stderr, "warn\n");
+  assert.equal(thrown.error?.message, "boom");
+
+  const bad = await host.run({ on: "exec-box", timeoutMs: 3000 }, "bad");
+  assert.notEqual(bad.status, 0);
+  assert.match(JSON.stringify(bad), /source must be a string/);
+
+  // A timed-out run is cancelled; its late answer is dropped.
+  const late = await host.run({ on: "exec-box", timeoutMs: 200 }, "hold");
+  assert.notEqual(late.status, 0);
+  await waitFor(() => cancelled.length === 1);
+  const [stale] = held.splice(0);
+  assert.equal(cancelled[0], stale.id);
+  stale.link.result(stale.id, { stdout: "too late", stderr: "", value: 1 });
+  const after = await host.run({ on: "exec-box", timeoutMs: 3000 }, "ok");
+  assert.equal(after.value, 42);
+
+  // A run pending when its connection is replaced fails; the new connection serves the next run.
+  const pendingRun = host.run({ on: "exec-box", timeoutMs: 3000 }, "hold");
+  await waitFor(() => held.length === 1);
+  remotes.push(await connectFakeHostLinkRemote({ port: server.port, hello, onRequest }));
+  const interrupted = await pendingRun;
+  assert.notEqual(interrupted.status, 0);
+  const fresh = await host.run({ on: "exec-box", timeoutMs: 3000 }, "ok");
+  assert.equal(fresh.value, 42);
 });
 
 test("HostLink HTTP long-poll execution transport routes an interactive profile", async (t) => {
   const server = await startHostLinkServer({ port: 0 });
   t.after(() => server.close());
 
-  const bootstrap = await new Promise((resolve, reject) => {
-    http.get({
-      host: "127.0.0.1",
-      port: server.port,
-      path: "/host-link/exec.wl?profile=wolfram-http-test",
-      headers: { "x-forwarded-proto": "https", "x-forwarded-host": "tools.example" },
-    }, (res) => {
-      let text = "";
-      res.setEncoding("utf8");
-      res.on("data", (chunk) => { text += chunk; });
-      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text }));
-    }).once("error", reject);
+  const bootstrap = await httpRequest({
+    port: server.port,
+    path: "/host-link/exec.wl?profile=wolfram-http-test",
+    headers: { "x-forwarded-proto": "https", "x-forwarded-host": "tools.example" },
   });
   assert.equal(bootstrap.status, 200);
   assert.equal(bootstrap.headers["cache-control"], "no-store");
   assert.match(bootstrap.text, /https:\/\/tools\.example\/host-link\/exec-http/);
   assert.match(bootstrap.text, /URLSubmit/);
   assert.match(bootstrap.text, /laneCount = 4/);
-  assert.match(bootstrap.text, /"pollLanes" -> laneCount/);
+  assert.match(bootstrap.text, /HostLink-Session/);
 
-  const registered = await postJson({
-    port: server.port,
-    path: "/host-link/exec-http",
-    body: { profile: "wolfram-http-test", language: "wolfram" },
-  });
+  const exec = execHttp(server.port);
+  const refused = await exec(null, execHello("bad name"));
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error.code, -32602);
+
+  const registered = await exec(null, execHello("wolfram-http-test"));
   assert.equal(registered.status, 200);
-  assert.equal(registered.body.registered, true);
-  const sessionId = registered.body.sessionId;
-  assert.match(sessionId, /^hs[0-9a-f]+$/);
+  const session = registered.body.result.session;
+  assert.match(session, /^hs[0-9a-f]+$/);
+  assert.equal(registered.headers["hostlink-session"], session);
 
   await waitFor(() => listConnectedProfiles().find((row) => row.on === "wolfram-http-test"));
   const host = createHostApi("host-link-http-exec-test-flow");
@@ -507,89 +557,94 @@ test("HostLink HTTP long-poll execution transport routes an interactive profile"
   assert.deepEqual(listed?.capabilities, ["run", "console"]);
 
   const runPromise = host.run({ on: "wolfram-http-test", timeoutMs: 3000 }, "40 + 2");
-  const poll = await postJson({
-    port: server.port,
-    path: "/host-link/exec-http",
-    body: { sessionId },
-  });
+  const poll = await exec(session, "");
   assert.equal(poll.status, 200);
-  assert.deepEqual(poll.body.command, { type: "execute", id: "1", source: "40 + 2" });
+  assert.equal(poll.body.method, "exec.run");
+  assert.deepEqual(poll.body.params, { source: "40 + 2" });
 
-  const nextPollPromise = postJson({
-    port: server.port,
-    path: "/host-link/exec-http",
-    body: {
-      sessionId,
-      result: { type: "result", id: "1", status: 0, stdout: "42\n", stderr: "", value: 42 },
-    },
-  });
+  const nextPoll = exec(session, { jsonrpc: "2.0", id: poll.body.id, result: { stdout: "42\n", stderr: "", value: 42 } });
   const result = await runPromise;
   assert.equal(result.status, 0);
   assert.equal(result.value, 42);
   assert.equal(result.stdout, "42\n");
 
-  const close = await postJson({
-    port: server.port,
-    path: "/host-link/exec-http",
-    body: { sessionId, close: true },
-  });
-  assert.equal(close.status, 200);
-  assert.equal(close.body.closed, true);
-  const trailingPoll = await nextPollPromise;
+  const errorRun = host.run({ on: "wolfram-http-test", timeoutMs: 3000 }, "1/0");
+  const errorPoll = await nextPoll;
+  assert.equal(errorPoll.body.params.source, "1/0");
+  const afterError = exec(session, { jsonrpc: "2.0", id: errorPoll.body.id, error: { code: 1, message: "Power::infy", data: { stdout: "", stderr: "Power::infy\n" } } });
+  const errored = await errorRun;
+  assert.equal(errored.status, 1);
+  assert.equal(errored.stderr, "Power::infy\n");
+
+  const closed = await exec(session, undefined, "DELETE");
+  assert.equal(closed.status, 204);
+  const trailingPoll = await afterError;
   assert.equal(trailingPoll.status, 410);
+  assert.deepEqual(trailingPoll.body, { reason: "closed" });
+  // Later polls on the closed session also stop the remote for good.
+  assert.equal((await exec(session, "")).status, 410);
+  // An unknown session (expired, or a restarted server) may register again.
+  assert.equal((await exec("hs00", "")).status, 404);
   await waitFor(() => !listConnectedProfiles().some((row) => row.on === "wolfram-http-test"));
+});
+
+test("HostLink HTTP execution: a newer registration replaces the session for good", async (t) => {
+  const server = await startHostLinkServer({ port: 0 });
+  t.after(() => server.close());
+  const exec = execHttp(server.port);
+  const first = (await exec(null, execHello("wl-replace"))).body.result.session;
+  const waiting = exec(first, "");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const second = (await exec(null, execHello("wl-replace"))).body.result.session;
+  assert.notEqual(first, second);
+  const answered = await waiting;
+  assert.equal(answered.status, 410);
+  assert.deepEqual(answered.body, { reason: "replaced" });
+  assert.equal((await exec(first, "")).status, 410);
+  assert.equal((await exec(second, undefined, "DELETE")).status, 204);
+});
+
+test("HostLink HTTP execution: a server restart answers waiting polls 404, not 410", async () => {
+  const server = await startHostLinkServer({ port: 0 });
+  const exec = execHttp(server.port);
+  const session = (await exec(null, execHello("wl-restart"))).body.result.session;
+  const waiting = exec(session, "");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const closing = server.close();
+  const answered = await waiting;
+  await closing;
+  assert.equal(answered.status, 404);
 });
 
 test("HostLink HTTP execution transport can service multiple concurrent poll waiters", async (t) => {
   const server = await startHostLinkServer({ port: 0 });
   t.after(() => server.close());
+  const exec = execHttp(server.port);
 
-  const registered = await postJson({
-    port: server.port,
-    path: "/host-link/exec-http",
-    body: { profile: "http-mux-test", language: "wolfram" },
-  });
-  const sessionId = registered.body.sessionId;
+  const session = (await exec(null, execHello("http-mux-test"))).body.result.session;
   await waitFor(() => listConnectedProfiles().find((row) => row.on === "http-mux-test"));
   const host = createHostApi("host-link-http-mux-test-flow");
   t.after(async () => { await host.close(); });
 
-  const pollA = postJson({ port: server.port, path: "/host-link/exec-http", body: { sessionId } });
-  const pollB = postJson({ port: server.port, path: "/host-link/exec-http", body: { sessionId } });
+  const pollA = exec(session, "");
+  const pollB = exec(session, "");
   await new Promise((resolve) => setTimeout(resolve, 20));
 
   const runA = host.run({ on: "http-mux-test", timeoutMs: 3000 }, "alpha");
   const runB = host.run({ on: "http-mux-test", timeoutMs: 3000 }, "beta");
-  const deliveries = await Promise.all([pollA, pollB]);
-  const commands = deliveries.map((delivery) => delivery.body.command);
-  assert.deepEqual(commands.map((command) => command.id).sort(), ["1", "2"]);
-  assert.deepEqual(commands.map((command) => command.source).sort(), ["alpha", "beta"]);
+  const requests = (await Promise.all([pollA, pollB])).map((delivery) => delivery.body);
+  assert.deepEqual(requests.map((request) => request.params.source).sort(), ["alpha", "beta"]);
+  assert.equal(new Set(requests.map((request) => request.id)).size, 2);
 
-  const resultPosts = commands.map((command) => postJson({
-    port: server.port,
-    path: "/host-link/exec-http",
-    body: {
-      sessionId,
-      result: {
-        type: "result",
-        id: command.id,
-        status: 0,
-        stdout: `${command.source}-done\n`,
-        stderr: "",
-        value: `${command.source}-done`,
-      },
-    },
+  const resultPosts = requests.map((request) => exec(session, {
+    jsonrpc: "2.0",
+    id: request.id,
+    result: { stdout: `${request.params.source}-done\n`, stderr: "", value: `${request.params.source}-done` },
   }));
   const [resultA, resultB] = await Promise.all([runA, runB]);
   assert.deepEqual([resultA.value, resultB.value].sort(), ["alpha-done", "beta-done"]);
 
-  const close = await postJson({
-    port: server.port,
-    path: "/host-link/exec-http",
-    body: { sessionId, close: true },
-  });
-  assert.equal(close.status, 200);
-  assert.equal(close.body.closed, true);
+  assert.equal((await exec(session, undefined, "DELETE")).status, 204);
   const trailing = await Promise.all(resultPosts);
   assert.deepEqual(trailing.map((response) => response.status), [410, 410]);
 });
@@ -892,9 +947,7 @@ test("Windows PowerShell bootstrap connects with ClientWebSocket", { skip: proce
   assert.ok(Number.isInteger(normalPid) && normalPid > 0, childStderr);
   await waitFor(() => !processExists(normalPid), { timeoutMs: 3000 });
 
-  replacement = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
-  await waitWebSocketOpen(replacement);
-  replacement.send("HOSTLINK/1 SHELL win-ws pwsh files-v1 single-owner-v1\n");
+  replacement = await connectFakeHostLinkRemote({ port: server.port, hello: { profile: "win-ws", kind: "shell", shell: "pwsh" } });
   await waitFor(() => child.exitCode !== null, { timeoutMs: 5000 });
   assert.equal(child.exitCode, 0, childStderr);
   assert.ok(host.profiles.get("win-ws")?.connected);
@@ -980,11 +1033,13 @@ test("interactive bootstraps and HTTP execution can be read cross-origin from a 
   const js = await request("GET", "/host-link/exec.js?profile=page-js");
   assert.equal(js.statusCode, 200);
   assert.equal(js.headers["access-control-allow-origin"], "*");
-  const preflight = await request("OPTIONS", "/host-link/exec-http", { "access-control-request-method": "POST", "access-control-request-headers": "content-type" });
+  const preflight = await request("OPTIONS", "/host-link/exec-http", { "access-control-request-method": "DELETE", "access-control-request-headers": "content-type, hostlink-session" });
   assert.equal(preflight.statusCode, 204);
   assert.equal(preflight.headers["access-control-allow-origin"], "*");
-  assert.equal(preflight.headers["access-control-allow-methods"], "POST");
+  assert.match(preflight.headers["access-control-allow-methods"], /POST/);
+  assert.match(preflight.headers["access-control-allow-methods"], /DELETE/);
   assert.match(preflight.headers["access-control-allow-headers"], /content-type/);
+  assert.match(preflight.headers["access-control-allow-headers"], /hostlink-session/);
   // Shell bootstraps are downloaded, not read by pages: no CORS for them.
   const shell = await request("GET", "/host-link/connect.sh");
   assert.equal(shell.headers["access-control-allow-origin"], undefined);

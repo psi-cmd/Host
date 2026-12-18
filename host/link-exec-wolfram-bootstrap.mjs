@@ -19,7 +19,7 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
    tasks = ConstantArray[None, ${laneCount}], retryTasks = ConstantArray[None, ${laneCount}],
    submit, register, startLanes, onRegisterBody, onRegisterFail,
    onLaneBody, onLaneFail, scheduleRegisterRetry, scheduleLaneRetry,
-   resetSession, removeTask, evaluate, wire, close},
+   resetSession, stop, removeTask, evaluate, respond, wire, close},
 
   wire[value_] := Which[
     value === Null, Null,
@@ -37,18 +37,28 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
       failed = value === $Failed || value === $Aborted;
       If[failed,
         <|
-          "type" -> "result", "status" -> 1, "stdout" -> "",
+          "status" -> 1, "stdout" -> "",
           "stderr" -> If[messages === {}, ToString[value, InputForm] <> "\\n", StringRiffle[messages, "\\n"] <> "\\n"],
           "error" -> <|"name" -> "WolframEvaluationError", "message" -> If[messages === {}, ToString[value, InputForm], StringRiffle[messages, "; "]]|>
         |>,
         <|
-          "type" -> "result", "status" -> 0,
+          "status" -> 0,
           "stdout" -> If[value === Null, "", ToString[value, InputForm] <> "\\n"],
           "stderr" -> If[messages === {}, "", StringRiffle[messages, "\\n"] <> "\\n"],
           "value" -> wire[value]
         |>
       ]
     ]
+  ];
+
+  (* One exec.run answer as a HostLink/2 JSON-RPC response. *)
+  respond[id_, result_Association] := If[result["status"] === 0,
+    <|"jsonrpc" -> "2.0", "id" -> id, "result" -> KeyDrop[result, "status"]|>,
+    <|"jsonrpc" -> "2.0", "id" -> id, "error" -> <|
+      "code" -> 1,
+      "message" -> Lookup[result["error"], "message", "Wolfram evaluation failed"],
+      "data" -> <|"stdout" -> result["stdout"], "stderr" -> result["stderr"], "error" -> result["error"]|>
+    |>|>
   ];
 
   removeTask[item_] := Quiet[If[Head[item] === TaskObject, TaskRemove[item]]];
@@ -74,6 +84,16 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
     scheduleRegisterRetry[]
   ];
 
+  (* Replaced by a newer connection or closed: stop for good. *)
+  stop[] := (
+    active = False;
+    session = None;
+    removeTask[registerTask];
+    removeTask[registerRetryTask];
+    Scan[removeTask, tasks];
+    Scan[removeTask, retryTasks];
+  );
+
   onRegisterFail[_] := (registering = False; scheduleRegisterRetry[]);
 
   onRegisterBody[assoc_] := Module[{response, statusCode, nextSession},
@@ -84,7 +104,7 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
       scheduleRegisterRetry[];
       Return[Null]
     ];
-    nextSession = Lookup[response, "sessionId", None];
+    nextSession = Lookup[Lookup[response, "result", <||>], "session", None];
     If[!StringQ[nextSession], scheduleRegisterRetry[]; Return[Null]];
     session = nextSession;
     startLanes[];
@@ -94,7 +114,10 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
   register[] := Module[{body, request},
     If[!active || registering || StringQ[session], Return[Null]];
     registering = True;
-    body = <|"profile" -> profile, "language" -> "wolfram"|>;
+    body = <|"jsonrpc" -> "2.0", "id" -> 1, "method" -> "hostlink.hello", "params" -> <|
+      "profile" -> profile, "kind" -> "exec", "language" -> "wolfram",
+      "client" -> <|"name" -> "exec.wl", "version" -> "2"|>
+    |>|>;
     request = HTTPRequest[url, <|
       "Method" -> "POST",
       "Headers" -> {"Content-Type" -> "application/json"},
@@ -114,20 +137,27 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
     scheduleLaneRetry[lane]
   ];
 
+  (* 200 carries one request, 204 means nothing to do, 410 means replaced or
+     closed (stop), and 404 means the session expired or the server restarted
+     (register again). *)
   onLaneBody[lane_Integer, expectedSession_String, assoc_] := Module[
-    {response, command, result = None, statusCode},
+    {request, result = None, statusCode},
     If[!active || session =!= expectedSession, Return[Null]];
-    response = Quiet @ Check[ImportString[Lookup[assoc, "Body", ""], "RawJSON"], $Failed];
-    If[!AssociationQ[response], scheduleLaneRetry[lane]; Return[Null]];
     statusCode = Lookup[assoc, "StatusCode", 200];
-    If[TrueQ[statusCode >= 400] || KeyExistsQ[response, "error"],
-      resetSession[];
-      Return[Null]
-    ];
-    command = Lookup[response, "command", None];
-    If[AssociationQ[command] && Lookup[command, "type", ""] === "execute",
-      result = evaluate[ToString[Lookup[command, "source", ""]]];
-      result = Append[result, "id" -> Lookup[command, "id", Null]];
+    Which[
+      statusCode === 410, stop[]; Return[Null],
+      statusCode === 404, resetSession[]; Return[Null],
+      statusCode === 204, Null,
+      TrueQ[statusCode >= 400], scheduleLaneRetry[lane]; Return[Null],
+      True,
+        request = Quiet @ Check[ImportString[Lookup[assoc, "Body", ""], "RawJSON"], $Failed];
+        If[!AssociationQ[request], scheduleLaneRetry[lane]; Return[Null]];
+        If[Lookup[request, "method", ""] === "exec.run",
+          result = respond[
+            Lookup[request, "id", Null],
+            evaluate[ToString[Lookup[Lookup[request, "params", <||>], "source", ""]]]
+          ]
+        ]
     ];
     If[active && session === expectedSession, submit[result, lane]];
     Null
@@ -136,12 +166,11 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
   submit[result_, lane_Integer] := Module[{body, request, expectedSession, bodyHandler, failHandler},
     If[!active || !StringQ[session] || lane < 1 || lane > laneCount, Return[Null]];
     expectedSession = session;
-    body = <|"sessionId" -> expectedSession|>;
-    If[AssociationQ[result], body = Append[body, "result" -> result]];
+    body = If[AssociationQ[result], ExportString[result, "RawJSON"], ""];
     request = HTTPRequest[url, <|
       "Method" -> "POST",
-      "Headers" -> {"Content-Type" -> "application/json"},
-      "Body" -> ExportString[body, "RawJSON"]
+      "Headers" -> {"Content-Type" -> "application/json", "HostLink-Session" -> expectedSession},
+      "Body" -> body
     |>];
     bodyHandler = With[{laneValue = lane, sessionValue = expectedSession},
       Function[assoc, onLaneBody[laneValue, sessionValue, assoc]]
@@ -172,9 +201,8 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
       Quiet @ Check[
         URLRead[
           HTTPRequest[url, <|
-            "Method" -> "POST",
-            "Headers" -> {"Content-Type" -> "application/json"},
-            "Body" -> ExportString[<|"sessionId" -> session, "close" -> True|>, "RawJSON"]
+            "Method" -> "DELETE",
+            "Headers" -> {"HostLink-Session" -> session}
           |>],
           TimeConstraint -> 2
         ],

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { startHostLinkServer } from "./link-server.mjs";
 import { listConnectedProfiles } from "./runtime.mjs";
+import { connectFakeHostLinkRemote } from "./testing/fake-hostlink-remote.mjs";
 
 async function waitFor(predicate, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;
@@ -17,8 +18,9 @@ async function waitFor(predicate, timeoutMs = 3000) {
   throw new Error("timed out waiting for heartbeat condition");
 }
 
-function maskedHandshake(name) {
-  const data = Buffer.from(`HOSTLINK/1 SHELL ${name} sh files-v1 single-owner-v1\n`);
+function maskedHello(name) {
+  const data = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "hostlink.hello", params: { profile: name, kind: "shell", shell: "sh" } }));
+  assert.ok(data.length < 126);
   const mask = crypto.randomBytes(4);
   const body = Buffer.from(data);
   for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4];
@@ -39,6 +41,7 @@ test("HostLink retires a registered WebSocket profile after three unanswered Pin
     `Host: 127.0.0.1:${server.port}\r\n` +
     "Connection: Upgrade\r\nUpgrade: websocket\r\n" +
     `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\n` +
+    "Sec-WebSocket-Protocol: hostlink.v2\r\n" +
     "Sec-WebSocket-Version: 13\r\n\r\n",
   );
   const response = await new Promise((resolve, reject) => {
@@ -47,7 +50,7 @@ test("HostLink retires a registered WebSocket profile after three unanswered Pin
   });
   assert.match(response.toString(), /101 Switching Protocols/);
   // This deliberately minimal peer reads the Ping frames but never replies.
-  socket.write(maskedHandshake("silent-heartbeat"));
+  socket.write(maskedHello("silent-heartbeat"));
   await waitFor(() => listConnectedProfiles().some((p) => p.on === "silent-heartbeat"));
   await waitFor(() => !listConnectedProfiles().some((p) => p.on === "silent-heartbeat"));
   // The server closes the connection; the client socket is destroyed once it
@@ -58,13 +61,9 @@ test("HostLink retires a registered WebSocket profile after three unanswered Pin
 test("HostLink keeps a healthy WebSocket profile while Pong replies arrive", async (t) => {
   const server = await startHostLinkServer({ port: 0, heartbeatIntervalMs: 60 });
   t.after(() => server.close());
-  const remote = new WebSocket(`ws://127.0.0.1:${server.port}/host-link/connect`);
+  // The ws client answers Pings with Pongs on its own.
+  const remote = await connectFakeHostLinkRemote({ port: server.port, hello: { profile: "healthy-heartbeat", kind: "shell", shell: "sh" } });
   t.after(() => remote.close());
-  await new Promise((resolve, reject) => {
-    remote.addEventListener("open", resolve, { once: true });
-    remote.addEventListener("error", reject, { once: true });
-  });
-  remote.send("HOSTLINK/1 SHELL healthy-heartbeat sh files-v1 single-owner-v1\n");
   await waitFor(() => listConnectedProfiles().some((p) => p.on === "healthy-heartbeat"));
   await new Promise((resolve) => setTimeout(resolve, 350));
   assert.ok(listConnectedProfiles().some((p) => p.on === "healthy-heartbeat"));
@@ -81,7 +80,7 @@ test("Python HostLink client detects unanswered Pong and exits for shell retry",
       .update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
       .digest("base64");
     socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
-      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      `Sec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: hostlink.v2\r\n\r\n`);
     // Blackhole: do not acknowledge any WebSocket Ping frames.
     socket.on("data", () => {});
   });

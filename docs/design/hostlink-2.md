@@ -1,6 +1,6 @@
 # Design: HostLink/2 wire protocol
 
-Status: proposed, revised after review (2026-12-18). Not implemented.
+Status: implemented (2026-12-18), with the corrections from the implementation review folded in below.
 
 Decisions:
 - HostLink/1 is retired without compatibility. The server accepts only
@@ -33,10 +33,10 @@ HostLink/1 grew one feature at a time:
 - **A custom handshake line**, `HOSTLINK/1 SHELL <profile> <shell> files-v1
   single-owner-v1`, which carries version and feature negotiation.
 - **Results can reach the wrong request.** Execution ids restart at 1 on each
-  connection, and the JavaScript and Python bootstraps send every result on
-  their current socket. An execution that finishes after a reconnect can
-  therefore resolve a different request with the same id on the new
-  connection.
+  connection, and the JavaScript bootstrap sends every result on its current
+  socket. An execution that finishes after a reconnect can therefore resolve a
+  different request with the same id on the new connection. (The Python
+  bootstrap already keeps the receiving socket with each request.)
 
 | HostLink/1 | HostLink/2 | Standard |
 |---|---|---|
@@ -71,7 +71,7 @@ All of them change in one step:
 
 | Client | File | WebSocket | Notes |
 |---|---|---|---|
-| Host server | `host/link-server.mjs`, `host/link-files.mjs`, `host/link-endpoint.mjs` | `ws` message API | `websocket-stream.mjs` is deleted |
+| Host server | `host/link-rpc.mjs`, `host/link-server.mjs`, `host/link-files.mjs`, `host/link-endpoint.mjs` | `ws` message API | `websocket-stream.mjs` is deleted |
 | PowerShell shell | `host/link-scripts/connect.ps1.tmpl` | .NET `ClientWebSocket` | `Options.AddSubProtocol`, binary messages |
 | POSIX shell | `connect.sh.tmpl` + `websocket-bridge.py` | hand-written, Python stdlib only | subprotocol header, opcode 2 |
 | Windows native (cmd, WinPE/WinRE) | `host/native/hostlink-windows.c` | WinHTTP | rebuilt here with MinGW as `windows-x86_64.v4.exe` |
@@ -140,7 +140,7 @@ writes into shell commands for clients without the file channel is deleted.
 - **A response goes back on the connection that carried its request.** Remote
   clients keep the receiving socket with each request and drop the response if
   that socket has closed. They never send it on a newer connection. This fixes
-  the HostLink/1 bug above.
+  the JavaScript bug above; Python already worked this way.
 
 ## Methods
 
@@ -196,7 +196,13 @@ remote → Host   shell.exit {channel: 7, status: 0}
 - The remote sends no output for a channel before its result, and none after
   its `shell.exit`.
 - `shell.close` from Host, a connection loss, or a cancel of `shell.open` all
-  end the process tree, as in HostLink/1.
+  end the process tree, as in HostLink/1. The remote answers a `shell.close`
+  with `shell.exit` once the shell has ended.
+- **The channel outlives its request.** The `shell.open` id names the channel,
+  but the request ends with its answer, which only says the shell started. The
+  channel stays open until `shell.exit` or `shell.close`, and Host keeps it in
+  a channel table apart from the request table. A second `shell.open` for a
+  live channel is refused with error 5.
 
 ### File writes
 
@@ -207,8 +213,9 @@ atomic replace.
 |---|---|
 | `size` is 0 | Commit an empty file at once and answer |
 | The temporary file cannot be opened | Answer error 3 at once; drop the bytes that follow for that channel. Host stops sending when it sees the error |
-| Exactly `size` bytes received | Commit and answer `{}` |
-| More than `size` bytes | Error 6; delete the temporary file |
+| Exactly `size` bytes received | Commit and answer `{}`; the write is finished |
+| A chunk that takes the total past `size` | Error 6; delete the temporary file |
+| Data for a write that already committed, failed or was cancelled | Dropped without an answer: the request is over, so the bytes are late, not a violation |
 | Cancelled, or the connection is lost, before all bytes arrive | Delete the temporary file; the original file is untouched |
 
 ### File reads
@@ -226,9 +233,18 @@ Host sends control and data differently:
 
 - **Control messages** (JSON-RPC requests, responses, notifications) are sent at
   once.
-- **Data** (file chunks, shell input) is sent one chunk at a time and waits
-  while `ws.bufferedAmount` is above a limit (1 MiB). Each transfer holds at
-  most one chunk in Host memory beyond what `ws` has buffered.
+- **Data** (file chunks, shell input) is sent one chunk at a time: each send
+  resolves from the `ws.send` callback, once the socket has taken the chunk,
+  and only then is the next chunk read. No timer polls `bufferedAmount`, and a
+  sender never holds more than one chunk beyond what the socket has taken.
+  Shell input pauses the local console proxy while a chunk is outstanding, so
+  nothing piles up upstream either.
+- A blocked send takes an `AbortSignal`: cancelling its request, a timeout, or
+  the connection closing rejects it at once.
+- **Order per channel.** Each channel has a lane, a promise chain that the
+  channel's data sends and its own control messages (such as `shell.close`)
+  join, so a close never overtakes queued input. Different channels do not wait
+  for each other.
 
 Because chunks are small, control messages and other channels' data slip in
 between them, and order within one channel stays intact. This keeps HostLink/1's
@@ -273,7 +289,7 @@ range:
 
 | Code | Meaning |
 |---|---|
-| 1 | The executed code raised; `data` holds `name`, `message`, `stack` and the `stdout`/`stderr` produced before the error |
+| 1 | The executed code raised; `data` is `{stdout, stderr, error: {name, message, stack}}`, with the output produced before the error |
 | 2 | Path not found |
 | 3 | Other file or I/O failure; `data.os` holds the OS error code |
 | 5 | The shell process could not start |
@@ -288,7 +304,7 @@ callers see no difference:
 | Wire | Host API |
 |---|---|
 | `exec.run` result | resolves `{status: 0, stdout, stderr, value}` |
-| `exec.run` error 1 | resolves `{status: 1, stdout, stderr, error}`, as `settlePendingResult` does now |
+| `exec.run` error 1 | resolves `{status: 1, stdout, stderr, error}`, as HostLink/1 did |
 | `file.read` error 2 with `missingOk` | resolves `null` |
 | Other file errors | reject, with the remote's message |
 | Connection lost, replaced, protocol error | reject, as today |
@@ -304,9 +320,14 @@ lanes, each request held up to 15 s.
   and carries the session in the `HostLink-Session` header.
 - **Poll:** `POST` with `HostLink-Session`. The body is empty or holds one
   JSON-RPC response to an earlier `exec.run`. The response is `200` with one
-  JSON-RPC request, `204` when 15 s pass with nothing to send, or `410` when
-  the session is gone: replaced, closed, or expired after 60 s idle. On `410`
-  the bootstrap stops instead of re-registering. Network errors still retry.
+  JSON-RPC request, or `204` when 15 s pass with nothing to send.
+- **Gone sessions** are told apart, because only some of them should come back:
+  - `410 {"reason":"replaced"}` or `410 {"reason":"closed"}`: a newer
+    registration took the name, or the session was closed. The bootstrap stops
+    for good. Host remembers the last 256 retired sessions to answer this.
+  - `404`: Host does not know the session, because it expired after 60 s idle
+    or the server restarted. The bootstrap registers again.
+  - Network errors and other statuses retry the poll lane.
 - **Close:** `DELETE` with `HostLink-Session`.
 
 The HTTP transport carries no binary data; execution results are JSON.
@@ -315,8 +336,12 @@ The HTTP transport carries no binary data; execution results are JSON.
 
 - `link-server.mjs` accepts upgrades through `ws` (`WebSocketServer` with
   `handleProtocols` selecting `hostlink.v2`) and works with messages, not a
-  byte stream. `websocket-stream.mjs`, `link-message.mjs`, the handshake-line
-  parser and the `files-v1` feature check are deleted.
+  byte stream. It checks for `hostlink.v2` itself before `handleUpgrade()`,
+  because `ws` does not call `handleProtocols` when no subprotocol is offered.
+  `websocket-stream.mjs`, `link-message.mjs`, the handshake-line parser, the
+  `files-v1` feature check and the shell-command file fallback are deleted.
+- The heartbeat terminates a peer that misses three Pings instead of closing
+  it, since a dead peer never answers the close handshake.
 - **One request table per connection**, keyed by id, holds everything a request
   needs: kind, resolve/reject, timer, progress (bytes moved, last activity),
   collected read chunks, and the path for diagnostics. It replaces today's
@@ -336,10 +361,20 @@ The HTTP transport carries no binary data; execution results are JSON.
   on one connection, replacement ownership, exact-byte file transfer,
   in-flight transfers named in deadline errors, concurrent executions, Python
   image results.
-- One conformance suite drives every client this machine can run: the
-  PowerShell bootstrap, the POSIX bridge under Git Bash or WSL, the Windows
-  native helper, and the JavaScript and Python execution bootstraps. Missing
-  clients are skipped through `host/testing/requirements.mjs`.
+- `host/link-clients.test.mjs` drives the shell clients this machine can run
+  against a scripted Host: the PowerShell bootstrap, the Windows native helper
+  and the POSIX Python bridge (its file RPC everywhere, its shells only on
+  POSIX). The JavaScript and Python execution bootstraps run in
+  `host/link-server.test.mjs`. `host/link-rpc.test.mjs` covers backpressure,
+  lanes, interruption and cancellation on the Host side, and
+  `host/testing/fake-hostlink-remote.mjs` is the scriptable remote the server
+  tests use.
+- The Figma bridge tests check that each WebSocket message is one JSON object
+  and that newline-joined objects are rejected, not split.
+- Not run here: the macOS native helper (needs a Mac) and the POSIX bridge's
+  shells (need a POSIX system). The Wolfram bootstrap was checked by hand
+  against wolframscript: runs, state across runs, an error result, and stopping
+  for good after replacement.
 - New cases:
   - a connection without `hostlink.v2` gets `426`;
   - input pipelined right after `shell.open` reaches the shell;
@@ -353,7 +388,8 @@ The HTTP transport carries no binary data; execution results are JSON.
   - an execution that finishes after a reconnect does not resolve a request on
     the new connection;
   - an execution error still resolves `{status: 1}` through `host.run`;
-  - Wolfram polls get `204` when idle and `410` after replacement.
+  - Wolfram polls get `204` when idle, `410 {reason}` after replacement or
+    close, and `404` after a server restart.
 
 ## Out of scope
 

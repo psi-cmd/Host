@@ -1,11 +1,19 @@
 import crypto from "node:crypto";
-import { newConnectionId, rejectAllPending, settlePendingResult } from "./link-endpoint.mjs";
+import { executionOutcome, executionTimeoutError, newConnectionId } from "./link-endpoint.mjs";
+import { HOST_LINK_ERROR, HostLinkRpcError, rpcError, rpcRequest, rpcResult } from "./link-rpc.mjs";
 
-// HTTP long-poll execution protocol for interactive worlds that cannot hold a
-// WebSocket (e.g. Wolfram). The remote registers, then repeatedly POSTs with
-// its sessionId: each request may carry the previous result and is held until
-// a command is queued or 15 s pass. An endpoint idle for 60 s is dropped.
+// HTTPS long-poll transport for execution worlds that cannot hold a WebSocket
+// (Wolfram). Bodies are HostLink/2 JSON-RPC messages; the session travels in
+// the HostLink-Session header.
+//
+//   POST, no session      body: hostlink.hello request   -> 200 hello response
+//   POST, session         body: empty or one exec.run response
+//                         -> 200 with one request, 204 after 15 s idle,
+//                            410 {reason} when replaced or closed (stop),
+//                            404 when unknown or expired (register again)
+//   DELETE, session       -> 204, the session is closed
 
+export const HOST_LINK_SESSION_HEADER = "hostlink-session";
 const POLL_HOLD_MS = 15_000;
 const IDLE_TIMEOUT_MS = 60_000;
 const PROFILE_RE = /^[a-z][a-z0-9-]*$/;
@@ -20,7 +28,13 @@ export function sendJson(res, value, { status = 200, headers = {} } = {}) {
   res.end(body);
 }
 
-export function readJsonRequest(req, maxBytes = 1024 * 1024) {
+function sendEmpty(res, status) {
+  res.statusCode = status;
+  res.setHeader("cache-control", "no-store");
+  res.end();
+}
+
+export function readJsonRequest(req, maxBytes = 8 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let bytes = 0;
@@ -36,7 +50,7 @@ export function readJsonRequest(req, maxBytes = 1024 * 1024) {
     req.once("end", () => {
       try {
         const text = Buffer.concat(chunks).toString("utf8");
-        resolve(text.trim() ? JSON.parse(text) : {});
+        resolve(text.trim() ? JSON.parse(text) : null);
       } catch (error) {
         reject(error);
       }
@@ -49,6 +63,7 @@ export function readJsonRequest(req, maxBytes = 1024 * 1024) {
 export function createHttpPollExecutionEndpoint({ name, language, onIdle }) {
   const pending = new Map();
   const queue = [];
+  let nextId = 1;
   const endpoint = {
     kind: "execution",
     transport: "http-poll",
@@ -59,17 +74,23 @@ export function createHttpPollExecutionEndpoint({ name, language, onIdle }) {
     sessionId: `hs${crypto.randomBytes(12).toString("hex")}`,
     connectedAt: Date.now(),
     busy: false,
-    nextRequestId: 1,
     waitingPolls: new Set(),
     livenessTimer: null,
-    rejectPending(error) {
-      rejectAllPending(pending, error);
-    },
-    closeTransport() {
+    // reason "replaced" or "closed" ends the remote for good (410);
+    // anything else, such as a server restart, lets it register again (404).
+    retire(error, { reason = "" } = {}) {
       clearTimeout(endpoint.livenessTimer);
+      for (const item of pending.values()) {
+        clearTimeout(item.timer);
+        item.reject(error);
+      }
+      pending.clear();
+      queue.length = 0;
       for (const waiting of endpoint.waitingPolls) {
         clearTimeout(waiting.timer);
-        if (!waiting.res.writableEnded) sendJson(waiting.res, { sessionId: endpoint.sessionId, closed: true }, { status: 410 });
+        if (waiting.res.writableEnded) continue;
+        if (reason) sendJson(waiting.res, { reason }, { status: 410 });
+        else sendJson(waiting.res, { error: "HostLink HTTP execution session ended" }, { status: 404 });
       }
       endpoint.waitingPolls.clear();
     },
@@ -86,23 +107,36 @@ export function createHttpPollExecutionEndpoint({ name, language, onIdle }) {
       const waiting = endpoint.waitingPolls.values().next().value;
       endpoint.waitingPolls.delete(waiting);
       clearTimeout(waiting.timer);
-      const command = queue.shift();
-      if (!waiting.res.writableEnded) sendJson(waiting.res, { sessionId: endpoint.sessionId, command });
+      const request = queue.shift();
+      if (!waiting.res.writableEnded) sendJson(waiting.res, request);
     }
   };
 
-  endpoint.resolveResult = (message) => settlePendingResult(pending, message);
+  /** Settle a pending exec.run from a JSON-RPC response body; unknown ids are dropped. */
+  endpoint.acceptResponse = (message) => {
+    const id = Number(message.id);
+    const item = pending.get(id);
+    if (!item) return;
+    pending.delete(id);
+    clearTimeout(item.timer);
+    const outcome = message.error
+      ? new HostLinkRpcError(message.error.code, message.error.message, message.error.data)
+      : message.result;
+    const mapped = executionOutcome(outcome);
+    if (mapped.reject) item.reject(mapped.reject);
+    else item.resolve(mapped.resolve);
+  };
 
   endpoint.holdPoll = (res) => {
     endpoint.touch();
     if (queue.length) {
-      sendJson(res, { sessionId: endpoint.sessionId, command: queue.shift() });
+      sendJson(res, queue.shift());
       return;
     }
     const waiting = { res, timer: null };
     const timer = setTimeout(() => {
       if (!endpoint.waitingPolls.delete(waiting)) return;
-      if (!res.writableEnded) sendJson(res, { sessionId: endpoint.sessionId, idle: true });
+      if (!res.writableEnded) sendEmpty(res, 204);
     }, POLL_HOLD_MS);
     timer.unref?.();
     waiting.timer = timer;
@@ -114,17 +148,17 @@ export function createHttpPollExecutionEndpoint({ name, language, onIdle }) {
   };
 
   endpoint.execute = (source, { timeoutMs = 60_000 } = {}) => {
-    const id = String(endpoint.nextRequestId++);
+    const id = nextId++;
     return new Promise((resolve, reject) => {
       const effectiveTimeout = Math.max(1, Number(timeoutMs) || 60_000);
       const timer = setTimeout(() => {
         pending.delete(id);
-        const queuedIndex = queue.findIndex((item) => String(item.id) === id);
+        const queuedIndex = queue.findIndex((item) => item.id === id);
         if (queuedIndex >= 0) queue.splice(queuedIndex, 1);
-        reject(new Error(`HostLink execution ${id} timed out after ${effectiveTimeout}ms`));
+        reject(executionTimeoutError(id, effectiveTimeout));
       }, effectiveTimeout);
       pending.set(id, { resolve, reject, timer });
-      queue.push({ type: "execute", id, source: String(source) });
+      queue.push(rpcRequest(id, "exec.run", { source: String(source) }));
       endpoint.touch();
       flushPolls();
     });
@@ -135,10 +169,12 @@ export function createHttpPollExecutionEndpoint({ name, language, onIdle }) {
 
 /**
  * Serve one HTTP execution request. `findSession(id)` looks up a live endpoint,
+ * `retiredReason(id)` names why a gone session ended ("replaced", "closed" or ""),
  * `register({ name, language })` creates and publishes a new one, and
- * `remove(endpoint)` retires it.
+ * `close(endpoint)` retires it at the remote's request.
  */
-export async function handleHttpExecutionRequest(req, res, { findSession, register, remove }) {
+export async function handleHttpExecutionRequest(req, res, { findSession, retiredReason, register, close }) {
+  const sessionId = String(req.headers[HOST_LINK_SESSION_HEADER] || "").trim();
   let message;
   try {
     message = await readJsonRequest(req);
@@ -146,33 +182,40 @@ export async function handleHttpExecutionRequest(req, res, { findSession, regist
     sendJson(res, { error: String(error?.message || error) }, { status: error?.code === "HOST_LINK_BODY_TOO_LARGE" ? 413 : 400 });
     return;
   }
-  if (!message || typeof message !== "object" || Array.isArray(message)) {
-    sendJson(res, { error: "HostLink HTTP execution request must be a JSON object" }, { status: 400 });
+
+  if (!sessionId) {
+    if (req.method !== "POST") {
+      sendJson(res, { error: "HostLink HTTP execution requires a HostLink-Session header" }, { status: 400 });
+      return;
+    }
+    const id = message?.id ?? null;
+    const params = message?.params || {};
+    const name = String(params.profile || "").trim().toLowerCase();
+    const language = String(params.language || "").trim().toLowerCase();
+    if (message?.jsonrpc !== "2.0" || message?.method !== "hostlink.hello" || params.kind !== "exec"
+      || !PROFILE_RE.test(name) || !LANGUAGE_RE.test(language)) {
+      sendJson(res, rpcError(id, HOST_LINK_ERROR.invalidParams, "HostLink HTTP execution expects a hostlink.hello request with kind exec, a profile and a language"), { status: 400 });
+      return;
+    }
+    const endpoint = register({ name, language });
+    sendJson(res, rpcResult(id, { session: endpoint.sessionId }), { headers: { "HostLink-Session": endpoint.sessionId } });
     return;
   }
 
-  let endpoint = message.sessionId ? findSession(String(message.sessionId)) : null;
+  const endpoint = findSession(sessionId);
   if (!endpoint) {
-    if (message.sessionId) {
-      sendJson(res, { error: "HostLink HTTP execution session not found" }, { status: 404 });
-      return;
-    }
-    const name = String(message.profile || "").trim().toLowerCase();
-    const language = String(message.language || "").trim().toLowerCase();
-    if (!PROFILE_RE.test(name) || !LANGUAGE_RE.test(language)) {
-      sendJson(res, { error: "HostLink HTTP execution requires valid profile and language" }, { status: 400 });
-      return;
-    }
-    endpoint = register({ name, language });
-    sendJson(res, { sessionId: endpoint.sessionId, registered: true });
+    const reason = retiredReason(sessionId);
+    if (reason) sendJson(res, { reason }, { status: 410 });
+    else sendJson(res, { error: "HostLink HTTP execution session not found" }, { status: 404 });
     return;
   }
-
-  if (message.close === true) {
-    remove(endpoint);
-    sendJson(res, { sessionId: endpoint.sessionId, closed: true });
+  if (req.method === "DELETE") {
+    close(endpoint);
+    sendEmpty(res, 204);
     return;
   }
-  if (message.result && typeof message.result === "object") endpoint.resolveResult(message.result);
+  if (message && typeof message === "object" && !Array.isArray(message) && message.id != null && message.method === undefined) {
+    endpoint.acceptResponse(message);
+  }
   endpoint.holdPoll(res);
 }

@@ -73,7 +73,7 @@ async function connectReceiver({ host, port, profile }) {
   }
   const ready = await readUntil(socket, Buffer.from("\n"), response.rest, 4096);
   const readyLine = ready.head.toString("utf8").replace(/\r$/, "");
-  if (!readyLine.startsWith("HOSTLINK/1 READY ")) {
+  if (!readyLine.startsWith("HOSTLINK/2 READY ")) {
     socket.destroy();
     throw new Error(readyLine || "HostLink receiver rejected profile");
   }

@@ -34,6 +34,7 @@ request = (
     "Upgrade: websocket\r\n"
     "Connection: Upgrade\r\n"
     "Sec-WebSocket-Key: %s\r\n"
+    "Sec-WebSocket-Protocol: hostlink.v2\r\n"
     "Sec-WebSocket-Version: 13\r\n\r\n"
 ) % (path, authority, key)
 sock.sendall(request.encode("ascii"))
@@ -58,6 +59,8 @@ for line in lines[1:]:
 expected = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()).decode("ascii")
 if headers.get("sec-websocket-accept") != expected:
     raise RuntimeError("HostLink WebSocket Sec-WebSocket-Accept mismatch")
+if headers.get("sec-websocket-protocol") != "hostlink.v2":
+    raise RuntimeError("HostLink server did not accept hostlink.v2")
 
 pending = bytearray(pending_bytes)
 send_lock = threading.Lock()
@@ -99,9 +102,14 @@ def send_frame(payload, opcode=2):
     with send_lock:
         sock.sendall(header + mask + masked)
 
-def recv_payload():
+# Returns (opcode, payload) for one whole text (1) or binary (2) message,
+# joining fragments, or None when the server closes the connection.
+def recv_message():
+    opcode_of_message = None
+    parts = []
     while True:
         first, second = recv_exact(2)
+        fin = bool(first & 0x80)
         opcode = first & 0x0f
         length = second & 0x7f
         if length == 126:
@@ -126,104 +134,128 @@ def recv_payload():
                 if payload in outstanding_pings:
                     outstanding_pings.clear()
             continue
-        if opcode in (0, 1, 2):
-            return payload
-        raise RuntimeError("unsupported WebSocket opcode %d" % opcode)
+        if opcode in (1, 2):
+            opcode_of_message = opcode
+            parts = [payload]
+        elif opcode == 0 and opcode_of_message is not None:
+            parts.append(payload)
+        else:
+            raise RuntimeError("unsupported WebSocket opcode %d" % opcode)
+        if fin:
+            return opcode_of_message, b"".join(parts)
 
 streams = {}
 streams_lock = threading.Lock()
 file_writes = {}
 file_writes_lock = threading.Lock()
+cancelled_reads = set()
 
 def send_json(message):
-    send_frame((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"), 1)
+    send_frame(json.dumps(message, separators=(",", ":")).encode("utf-8"), 1)
 
-def send_file_result(file_id, status=0, error=None):
-    message = {"type": "file.result", "id": file_id, "status": int(status)}
-    if error:
-        message["error"] = str(error)
-    send_json(message)
+def send_binary(kind, channel, data):
+    send_frame(struct.pack("!BI", kind, channel) + bytes(data), 2)
+
+def send_result(request_id, result=None):
+    send_json({"jsonrpc": "2.0", "id": request_id, "result": result or {}})
+
+def send_error(request_id, code, error):
+    send_json({"jsonrpc": "2.0", "id": request_id, "error": {"code": int(code), "message": str(error)}})
 
 def read_file(file_id, file_path):
     try:
+        size = 0
         with open(file_path, "rb") as handle:
             while True:
+                if file_id in cancelled_reads:
+                    cancelled_reads.discard(file_id)
+                    send_error(file_id, -32800, "cancelled")
+                    return
                 chunk = handle.read(65536)
                 if not chunk:
                     break
-                send_json({"type": "file.data", "id": file_id, "data": base64.b64encode(chunk).decode("ascii")})
-        send_file_result(file_id, 0)
+                send_binary(2, file_id, chunk)
+                size += len(chunk)
+        send_result(file_id, {"size": size})
     except FileNotFoundError:
-        send_file_result(file_id, 44, "file not found")
+        send_error(file_id, 2, "file not found")
     except Exception as error:
-        send_file_result(file_id, 1, error)
+        send_error(file_id, 3, error)
 
-def open_file_write(file_id, file_path):
+def discard_file_write(state):
+    try:
+        state["handle"].close()
+    except Exception:
+        pass
+    try:
+        os.unlink(state["tmp"])
+    except Exception:
+        pass
+
+# Commit by atomic replace once exactly `size` bytes have arrived.
+def commit_file_write(file_id, state):
+    try:
+        state["handle"].flush()
+        os.fsync(state["handle"].fileno())
+        state["handle"].close()
+        os.replace(state["tmp"], state["path"])
+        send_result(file_id)
+    except Exception as error:
+        discard_file_write(state)
+        send_error(file_id, 3, error)
+
+def open_file_write(file_id, file_path, size):
     try:
         parent = os.path.dirname(file_path) or "."
         os.makedirs(parent, exist_ok=True)
-        tmp_path = file_path + ".hostlink." + str(os.getpid()) + "." + file_id
-        handle = open(tmp_path, "wb")
-        with file_writes_lock:
-            previous = file_writes.pop(file_id, None)
-            file_writes[file_id] = (file_path, tmp_path, handle)
-        if previous is not None:
-            try:
-                previous[2].close()
-                os.unlink(previous[1])
-            except Exception:
-                pass
+        tmp_path = file_path + ".hostlink." + str(os.getpid()) + "." + str(file_id)
+        state = {"path": file_path, "tmp": tmp_path, "handle": open(tmp_path, "wb"), "size": int(size), "received": 0}
     except Exception as error:
-        send_file_result(file_id, 1, error)
+        send_error(file_id, 3, error)
+        return
+    if state["size"] == 0:
+        commit_file_write(file_id, state)
+        return
+    with file_writes_lock:
+        file_writes[file_id] = state
 
-def write_file_data(file_id, encoded):
+def write_file_data(file_id, data):
     with file_writes_lock:
         state = file_writes.get(file_id)
-    if state is None:
+        if state is None:
+            return  # finished, failed or cancelled: late data is dropped
+        if state["received"] + len(data) > state["size"]:
+            file_writes.pop(file_id, None)
+            overflow = True
+        else:
+            overflow = False
+    if overflow:
+        discard_file_write(state)
+        send_error(file_id, 6, "file write received more bytes than declared")
         return
     try:
-        state[2].write(base64.b64decode(str(encoded or "")))
+        state["handle"].write(data)
+        state["received"] += len(data)
     except Exception as error:
-        abort_file_write(file_id, error)
+        with file_writes_lock:
+            file_writes.pop(file_id, None)
+        discard_file_write(state)
+        send_error(file_id, 3, error)
+        return
+    if state["received"] == state["size"]:
+        with file_writes_lock:
+            file_writes.pop(file_id, None)
+        commit_file_write(file_id, state)
 
-def abort_file_write(file_id, error=None):
-    with file_writes_lock:
-        state = file_writes.pop(file_id, None)
-    if state is not None:
-        try:
-            state[2].close()
-        except Exception:
-            pass
-        try:
-            os.unlink(state[1])
-        except Exception:
-            pass
-    if error is not None:
-        send_file_result(file_id, 1, error)
-
-def commit_file_write(file_id):
+def abort_file_write(file_id, code=None):
     with file_writes_lock:
         state = file_writes.pop(file_id, None)
     if state is None:
-        send_file_result(file_id, 1, "file write is not open")
-        return
-    file_path, tmp_path, handle = state
-    try:
-        handle.flush()
-        os.fsync(handle.fileno())
-        handle.close()
-        os.replace(tmp_path, file_path)
-        send_file_result(file_id, 0)
-    except Exception as error:
-        try:
-            handle.close()
-        except Exception:
-            pass
-        try:
-            os.unlink(tmp_path)
-        except Exception:
-            pass
-        send_file_result(file_id, 1, error)
+        return False
+    discard_file_write(state)
+    if code is not None:
+        send_error(file_id, code, "cancelled")
+    return True
 
 def remove_file(file_id, file_path):
     try:
@@ -231,9 +263,9 @@ def remove_file(file_id, file_path):
             os.unlink(file_path)
         except FileNotFoundError:
             pass
-        send_file_result(file_id, 0)
+        send_result(file_id)
     except Exception as error:
-        send_file_result(file_id, 1, error)
+        send_error(file_id, 3, error)
 
 def pump_stream(stream_id, proc):
     status = 1
@@ -248,7 +280,7 @@ def pump_stream(stream_id, proc):
                 continue
             chunk = os.read(proc.stdout.fileno(), 4096)
             if not chunk: break
-            send_json({"type": "stream.data", "id": stream_id, "data": base64.b64encode(chunk).decode("ascii")})
+            send_binary(1, stream_id, chunk)
         status = proc.wait()
     except (OSError, EOFError):
         try:
@@ -264,23 +296,30 @@ def pump_stream(stream_id, proc):
         except Exception:
             pass
         try:
-            send_json({"type": "stream.exit", "id": stream_id, "status": int(status or 0)})
+            send_json({"jsonrpc": "2.0", "method": "shell.exit", "params": {"channel": stream_id, "status": int(status or 0)}})
         except Exception:
             pass
 
 def open_stream(stream_id):
-    with streams_lock:
-        if stream_id in streams:
-            return
-        proc = subprocess.Popen(
-            ["/bin/sh"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            bufsize=0,
-            start_new_session=True,
-        )
-        streams[stream_id] = proc
+    try:
+        with streams_lock:
+            if stream_id in streams:
+                send_error(stream_id, 5, "shell channel is already open")
+                return
+            proc = subprocess.Popen(
+                ["/bin/sh"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=0,
+                start_new_session=True,
+            )
+            streams[stream_id] = proc
+    except Exception as error:
+        send_error(stream_id, 5, error)
+        return
+    # Answer before any output, so output never precedes the result.
+    send_result(stream_id)
     threading.Thread(target=pump_stream, args=(stream_id, proc), daemon=True).start()
 
 def terminate_process_group(proc):
@@ -329,49 +368,59 @@ def close_stream(stream_id):
         return
     terminate_process_group(proc)
 
-def handle_message(message):
-    kind = message.get("type")
-    if kind == "control.replaced":
-        raise SystemExit(75)
-    stream_id = str(message.get("id") or "")
-    if not stream_id:
+def handle_binary(payload):
+    if len(payload) < 5:
         return
-    if kind == "file.read":
-        threading.Thread(target=read_file, args=(stream_id, str(message.get("path") or "")), daemon=True).start()
+    kind, channel = struct.unpack("!BI", payload[:5])
+    data = payload[5:]
+    if kind == 2:
+        write_file_data(channel, data)
         return
-    if kind == "file.write.open":
-        open_file_write(stream_id, str(message.get("path") or ""))
-        return
-    if kind == "file.write.data":
-        write_file_data(stream_id, message.get("data"))
-        return
-    if kind == "file.write.commit":
-        commit_file_write(stream_id)
-        return
-    if kind == "file.remove":
-        remove_file(stream_id, str(message.get("path") or ""))
-        return
-    if kind == "stream.open":
-        open_stream(stream_id)
-        return
-    if kind == "stream.end":
-        close_stream(stream_id)
-        return
-    if kind != "stream.data":
+    if kind != 1:
         return
     with streams_lock:
-        proc = streams.get(stream_id)
+        proc = streams.get(channel)
     if proc is None:
         return
     try:
-        proc.stdin.write(base64.b64decode(str(message.get("data") or "")))
+        proc.stdin.write(data)
         proc.stdin.flush()
-    except Exception as error:
-        try:
-            send_json({"type": "stream.error", "id": stream_id, "message": str(error)})
-        except Exception:
-            pass
-        close_stream(stream_id)
+    except Exception:
+        close_stream(channel)
+
+def handle_message(message):
+    method = message.get("method")
+    request_id = message.get("id")
+    params = message.get("params") or {}
+    if method is None:
+        if request_id == 1 and message.get("error"):
+            print("HostLink refused this profile: %s" % message["error"].get("message"), file=sys.stderr, flush=True)
+            raise SystemExit(75)
+        return
+    if method == "hostlink.replaced":
+        raise SystemExit(75)
+    if method == "shell.open":
+        open_stream(int(request_id))
+        return
+    if method == "shell.close":
+        close_stream(int(params.get("channel") or 0))
+        return
+    if method == "file.read":
+        threading.Thread(target=read_file, args=(int(request_id), str(params.get("path") or "")), daemon=True).start()
+        return
+    if method == "file.write":
+        open_file_write(int(request_id), str(params.get("path") or ""), int(params.get("size") or 0))
+        return
+    if method == "file.remove":
+        remove_file(int(request_id), str(params.get("path") or ""))
+        return
+    if method == "$/cancelRequest":
+        target = int(params.get("id") or 0)
+        if not abort_file_write(target, -32800):
+            cancelled_reads.add(target)
+        return
+    if request_id is not None:
+        send_error(request_id, -32601, "unsupported method %s" % method)
 
 def heartbeat_loop():
     while not heartbeat_stop.wait(heartbeat_seconds):
@@ -393,22 +442,31 @@ def heartbeat_loop():
         except OSError:
             pass
 
-send_frame(("HOSTLINK/1 SHELL %s sh files-v1 single-owner-v1\n" % profile).encode("utf-8"))
+send_json({
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "hostlink.hello",
+    "params": {"profile": profile, "kind": "shell", "shell": "sh", "client": {"name": "connect.sh", "version": "2"}},
+})
 threading.Thread(target=heartbeat_loop, daemon=True).start()
-message_buffer = bytearray()
 try:
     while True:
-        payload = recv_payload()
-        if payload is None:
+        message = recv_message()
+        if message is None:
             break
-        message_buffer.extend(payload)
-        while b"\n" in message_buffer:
-            raw, _, tail = message_buffer.partition(b"\n")
-            message_buffer = bytearray(tail)
-            if not raw.strip():
-                continue
+        opcode, payload = message
+        if opcode == 2:
+            handle_binary(payload)
+            continue
+        try:
+            parsed = json.loads(payload.decode("utf-8"))
+        except Exception:
+            continue
+        if isinstance(parsed, dict) and parsed.get("jsonrpc") == "2.0":
             try:
-                handle_message(json.loads(raw.decode("utf-8")))
+                handle_message(parsed)
+            except SystemExit:
+                raise
             except Exception:
                 continue
 except (OSError, EOFError):

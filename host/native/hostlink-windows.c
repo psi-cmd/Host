@@ -2,7 +2,6 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <winhttp.h>
-#include <wincrypt.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -81,6 +80,8 @@ struct HLStream {
 /* Linked into HLConnection.writes until its worker commits or aborts. */
 struct HLFileWrite {
   char *id;
+  unsigned long long size;
+  unsigned long long received;
   wchar_t *path;
   wchar_t *temp_path;
   HANDLE file;
@@ -89,7 +90,10 @@ struct HLFileWrite {
   HLFileWrite *next;
 };
 
+typedef struct HLFileTask HLFileTask;
+
 struct HLConnection {
+  HLFileTask *reads;
   HINTERNET session;
   HINTERNET connect;
   HINTERNET websocket;
@@ -237,35 +241,23 @@ static char *json_escape(const char *text) {
   return out;
 }
 
-static char *base64_encode(const BYTE *data, DWORD size) {
-  DWORD chars = 0;
-  if (!CryptBinaryToStringA(
-      data, size, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, NULL, &chars)) {
-    return NULL;
+/* First `"key": <unsigned integer>` in the message. Host requests put the
+ * top-level id before params, and notifications have no top-level id. */
+static BOOL json_get_uint(const char *json, const char *key, unsigned long long *out) {
+  char pattern[64];
+  snprintf(pattern, sizeof(pattern), "\"%s\"", key);
+  const char *p = json;
+  while ((p = strstr(p, pattern)) != NULL) {
+    p += strlen(pattern);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != ':') continue;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p < '0' || *p > '9') return FALSE;
+    *out = strtoull(p, NULL, 10);
+    return TRUE;
   }
-  char *out = (char *)malloc(chars ? chars : 1);
-  if (!out) return NULL;
-  if (!CryptBinaryToStringA(
-      data, size, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, out, &chars)) {
-    free(out);
-    return NULL;
-  }
-  return out;
-}
-
-static BYTE *base64_decode(const char *text, DWORD *out_size) {
-  DWORD size = 0;
-  if (!CryptStringToBinaryA(text, 0, CRYPT_STRING_BASE64, NULL, &size, NULL, NULL)) {
-    return NULL;
-  }
-  BYTE *out = (BYTE *)malloc(size ? size : 1);
-  if (!out) return NULL;
-  if (!CryptStringToBinaryA(text, 0, CRYPT_STRING_BASE64, out, &size, NULL, NULL)) {
-    free(out);
-    return NULL;
-  }
-  *out_size = size;
-  return out;
+  return FALSE;
 }
 
 static BOOL websocket_send(HLConnection *connection, const char *text) {
@@ -284,80 +276,79 @@ static BOOL websocket_send(HLConnection *connection, const char *text) {
   return error == NO_ERROR;
 }
 
+static BOOL websocket_send_binary(
+  HLConnection *connection, BYTE kind, const char *channel, const BYTE *data, DWORD size
+) {
+  if (!connection || !connection->websocket ||
+      InterlockedCompareExchange(&connection->closing, 0, 0)) {
+    return FALSE;
+  }
+  BYTE *frame = (BYTE *)malloc((size_t)size + 5);
+  if (!frame) return FALSE;
+  unsigned long value = strtoul(channel, NULL, 10);
+  frame[0] = kind;
+  frame[1] = (BYTE)((value >> 24) & 0xff);
+  frame[2] = (BYTE)((value >> 16) & 0xff);
+  frame[3] = (BYTE)((value >> 8) & 0xff);
+  frame[4] = (BYTE)(value & 0xff);
+  if (size) memcpy(frame + 5, data, size);
+  EnterCriticalSection(&connection->send_lock);
+  DWORD error = WinHttpWebSocketSend(
+    connection->websocket,
+    WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE,
+    frame,
+    size + 5
+  );
+  LeaveCriticalSection(&connection->send_lock);
+  free(frame);
+  return error == NO_ERROR;
+}
+
+/* `result_json` is the JSON text of the result object. */
+static BOOL send_rpc_result(HLConnection *connection, const char *id, const char *result_json) {
+  size_t needed = strlen(id) + strlen(result_json) + 64;
+  char *json = (char *)malloc(needed);
+  if (!json) return FALSE;
+  snprintf(json, needed, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}", id, result_json);
+  BOOL ok = websocket_send(connection, json);
+  free(json);
+  return ok;
+}
+
+static BOOL send_rpc_error(HLConnection *connection, const char *id, int code, const char *message) {
+  char *escaped = json_escape(message ? message : "error");
+  if (!escaped) return FALSE;
+  size_t needed = strlen(id) + strlen(escaped) + 96;
+  char *json = (char *)malloc(needed);
+  if (!json) {
+    free(escaped);
+    return FALSE;
+  }
+  snprintf(
+    json, needed,
+    "{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":%d,\"message\":\"%s\"}}",
+    id, code, escaped
+  );
+  BOOL ok = websocket_send(connection, json);
+  free(json);
+  free(escaped);
+  return ok;
+}
+
 static BOOL send_stream_data(
   HLConnection *connection, const char *id, const BYTE *data, DWORD size
 ) {
-  char *encoded = base64_encode(data, size);
-  char *escaped_id = json_escape(id);
-  if (!encoded || !escaped_id) {
-    free(encoded);
-    free(escaped_id);
-    return FALSE;
-  }
-  size_t needed = strlen(encoded) + strlen(escaped_id) + 80;
-  char *json = (char *)malloc(needed);
-  if (!json) {
-    free(encoded);
-    free(escaped_id);
-    return FALSE;
-  }
-  snprintf(
-    json, needed,
-    "{\"type\":\"stream.data\",\"id\":\"%s\",\"data\":\"%s\"}\n",
-    escaped_id, encoded
-  );
-  BOOL ok = websocket_send(connection, json);
-  free(json);
-  free(encoded);
-  free(escaped_id);
-  return ok;
+  return websocket_send_binary(connection, 1, id, data, size);
 }
 
 static BOOL send_stream_exit(HLConnection *connection, const char *id, DWORD status) {
-  char *escaped_id = json_escape(id);
-  if (!escaped_id) return FALSE;
-  size_t needed = strlen(escaped_id) + 80;
-  char *json = (char *)malloc(needed);
-  if (!json) {
-    free(escaped_id);
-    return FALSE;
-  }
+  char json[160];
   snprintf(
-    json, needed,
-    "{\"type\":\"stream.exit\",\"id\":\"%s\",\"status\":%lu}\n",
-    escaped_id, (unsigned long)status
+    json, sizeof(json),
+    "{\"jsonrpc\":\"2.0\",\"method\":\"shell.exit\",\"params\":{\"channel\":%s,\"status\":%lu}}",
+    id, (unsigned long)status
   );
-  BOOL ok = websocket_send(connection, json);
-  free(json);
-  free(escaped_id);
-  return ok;
-}
-
-static BOOL send_stream_error(HLConnection *connection, const char *id, const char *message) {
-  char *escaped_id = json_escape(id);
-  char *escaped_message = json_escape(message ? message : "stream error");
-  if (!escaped_id || !escaped_message) {
-    free(escaped_id);
-    free(escaped_message);
-    return FALSE;
-  }
-  size_t needed = strlen(escaped_id) + strlen(escaped_message) + 96;
-  char *json = (char *)malloc(needed);
-  if (!json) {
-    free(escaped_id);
-    free(escaped_message);
-    return FALSE;
-  }
-  snprintf(
-    json, needed,
-    "{\"type\":\"stream.error\",\"id\":\"%s\",\"message\":\"%s\"}\n",
-    escaped_id, escaped_message
-  );
-  BOOL ok = websocket_send(connection, json);
-  free(json);
-  free(escaped_id);
-  free(escaped_message);
-  return ok;
+  return websocket_send(connection, json);
 }
 
 static void queue_init(HLQueue *queue) {
@@ -493,7 +484,6 @@ static DWORD WINAPI stream_input_thread(LPVOID context) {
     if (!stopped &&
         !InterlockedCompareExchange(&connection->closing, 0, 0) &&
         WaitForSingleObject(stream->process.hProcess, 0) == WAIT_TIMEOUT) {
-      send_stream_error(connection, stream->id, "failed to write shell stdin");
       TerminateJobObject(stream->job, 1);
     }
     break;
@@ -662,6 +652,8 @@ static BOOL open_stream(HLConnection *connection, const char *id) {
   }
   LeaveCriticalSection(&connection->state_lock);
 
+  /* The shell is still suspended: answer first, so no output precedes the result. */
+  send_rpc_result(connection, id, "{}");
   if (ResumeThread(process.hThread) == (DWORD)-1) {
     EnterCriticalSection(&connection->state_lock);
     stop_stream_locked(stream);
@@ -687,52 +679,15 @@ fail:
 }
 
 
+/* status 0 = done, 44 = not found (error 2), anything else = I/O error 3. */
 static BOOL send_file_result(
   HLConnection *connection,
   const char *id,
   int status,
   const char *error_text
 ) {
-  char *escaped_id = json_escape(id);
-  char *escaped_error = error_text && *error_text ? json_escape(error_text) : NULL;
-  if (!escaped_id || (error_text && *error_text && !escaped_error)) {
-    free(escaped_id);
-    free(escaped_error);
-    return FALSE;
-  }
-
-  size_t needed = strlen(escaped_id) + (escaped_error ? strlen(escaped_error) : 0) + 128;
-  char *json = (char *)malloc(needed);
-  if (!json) {
-    free(escaped_id);
-    free(escaped_error);
-    return FALSE;
-  }
-
-  if (escaped_error) {
-    snprintf(
-      json,
-      needed,
-      "{\"type\":\"file.result\",\"id\":\"%s\",\"status\":%d,\"error\":\"%s\"}\n",
-      escaped_id,
-      status,
-      escaped_error
-    );
-  } else {
-    snprintf(
-      json,
-      needed,
-      "{\"type\":\"file.result\",\"id\":\"%s\",\"status\":%d}\n",
-      escaped_id,
-      status
-    );
-  }
-
-  BOOL ok = websocket_send(connection, json);
-  free(json);
-  free(escaped_id);
-  free(escaped_error);
-  return ok;
+  if (status == 0) return send_rpc_result(connection, id, "{}");
+  return send_rpc_error(connection, id, status == 44 ? 2 : 3, error_text && *error_text ? error_text : "file operation failed");
 }
 
 static BOOL send_file_data(
@@ -741,35 +696,7 @@ static BOOL send_file_data(
   const BYTE *data,
   DWORD size
 ) {
-  char *encoded = base64_encode(data, size);
-  char *escaped_id = json_escape(id);
-  if (!encoded || !escaped_id) {
-    free(encoded);
-    free(escaped_id);
-    return FALSE;
-  }
-
-  size_t needed = strlen(encoded) + strlen(escaped_id) + 80;
-  char *json = (char *)malloc(needed);
-  if (!json) {
-    free(encoded);
-    free(escaped_id);
-    return FALSE;
-  }
-
-  snprintf(
-    json,
-    needed,
-    "{\"type\":\"file.data\",\"id\":\"%s\",\"data\":\"%s\"}\n",
-    escaped_id,
-    encoded
-  );
-
-  BOOL ok = websocket_send(connection, json);
-  free(json);
-  free(encoded);
-  free(escaped_id);
-  return ok;
+  return websocket_send_binary(connection, 2, id, data, size);
 }
 
 /* Callers hold connection->state_lock. */
@@ -840,8 +767,22 @@ static BOOL ensure_parent_directories(const wchar_t *path) {
   return TRUE;
 }
 
+enum { HL_FILE_READ = 1, HL_FILE_REMOVE = 2 };
+
+/* A read or remove running on its own thread. Reads stay linked in
+ * connection->reads so $/cancelRequest can stop them between chunks. */
+struct HLFileTask {
+  HLConnection *connection;
+  int kind;
+  char *id;
+  char *path;
+  volatile LONG cancelled;
+  HLFileTask *next;
+};
+
 static void handle_file_read(
   HLConnection *connection,
+  HLFileTask *task,
   const char *id,
   const char *path_utf8
 ) {
@@ -872,11 +813,17 @@ static void handle_file_read(
     return;
   }
 
-  BYTE buffer[65536];
-  BOOL ok = TRUE;
-  for (;;) {
+  BYTE *buffer = (BYTE *)malloc(65536);
+  BOOL ok = buffer != NULL;
+  BOOL cancelled = FALSE;
+  unsigned long long total = 0;
+  while (ok) {
+    if (InterlockedCompareExchange(&task->cancelled, 0, 0)) {
+      cancelled = TRUE;
+      break;
+    }
     DWORD count = 0;
-    if (!ReadFile(file, buffer, sizeof(buffer), &count, NULL)) {
+    if (!ReadFile(file, buffer, 65536, &count, NULL)) {
       ok = FALSE;
       break;
     }
@@ -885,15 +832,20 @@ static void handle_file_read(
       ok = FALSE;
       break;
     }
+    total += count;
   }
+  free(buffer);
   CloseHandle(file);
 
-  send_file_result(
-    connection,
-    id,
-    ok ? 0 : 1,
-    ok ? NULL : "file read failed"
-  );
+  if (cancelled) {
+    send_rpc_error(connection, id, -32800, "cancelled");
+  } else if (ok) {
+    char result[64];
+    snprintf(result, sizeof(result), "{\"size\":%llu}", total);
+    send_rpc_result(connection, id, result);
+  } else {
+    send_file_result(connection, id, 1, "file read failed");
+  }
 }
 
 /* Drains one file write: open temp, append chunks in order, then commit or abort. */
@@ -970,7 +922,8 @@ static DWORD WINAPI file_write_thread(LPVOID context) {
 static void handle_file_write_open(
   HLConnection *connection,
   const char *id,
-  const char *path_utf8
+  const char *path_utf8,
+  unsigned long long size
 ) {
   wchar_t *path = utf8_to_wide(path_utf8);
   if (!path) {
@@ -1010,10 +963,13 @@ static void handle_file_write_open(
     GetTickCount()
   );
   state->id = state_id;
+  state->size = size;
   state->path = path;
   state->temp_path = temp;
   state->connection = connection;
   queue_init(&state->items);
+  /* An empty file commits at once; nothing else will arrive for it. */
+  if (size == 0) queue_push(&state->items, HL_ITEM_COMMIT, NULL, 0, 0);
 
   EnterCriticalSection(&connection->state_lock);
   HLFileWrite *previous = find_write_locked(connection, id);
@@ -1024,10 +980,10 @@ static void handle_file_write_open(
   }
   InterlockedIncrement(&connection->workers);
   HANDLE thread = CreateThread(NULL, 0, file_write_thread, state, 0, NULL);
-  if (thread) {
+  if (thread && size > 0) {
     state->next = connection->writes;
     connection->writes = state;
-  } else {
+  } else if (!thread) {
     InterlockedDecrement(&connection->workers);
   }
   LeaveCriticalSection(&connection->state_lock);
@@ -1040,67 +996,61 @@ static void handle_file_write_open(
   CloseHandle(thread);
 }
 
+/* Takes ownership of bytes. Data past the declared size fails the write; data
+ * for a write that already committed, failed or was cancelled is dropped. */
 static void handle_file_write_data(
   HLConnection *connection,
   const char *id,
-  const char *encoded
+  BYTE *bytes,
+  DWORD size
 ) {
-  DWORD size = 0;
-  BYTE *bytes = base64_decode(encoded, &size);
-  BOOL invalid = !bytes;
-  BOOL failed = FALSE;
+  int error_code = 0;
+  const char *error_text = NULL;
 
   EnterCriticalSection(&connection->state_lock);
   HLFileWrite *state = find_write_locked(connection, id);
   if (state) {
-    BOOL queued = bytes ? queue_push(&state->items, HL_ITEM_DATA, bytes, size, 0) : FALSE;
-    bytes = NULL;
-    if (!queued) {
-      failed = TRUE;
+    if (state->received + size > state->size) {
+      error_code = 6;
+      error_text = "file write received more bytes than declared";
       unlink_write_locked(connection, state);
       queue_close(&state->items);
+    } else if (!queue_push(&state->items, HL_ITEM_DATA, bytes, size, 0)) {
+      error_code = 3;
+      error_text = "out of memory";
+      unlink_write_locked(connection, state);
+      queue_close(&state->items);
+    } else {
+      bytes = NULL;
+      state->received += size;
+      if (state->received == state->size) {
+        /* Complete: commit, and stop routing data to it. */
+        queue_push(&state->items, HL_ITEM_COMMIT, NULL, 0, 0);
+        unlink_write_locked(connection, state);
+      }
     }
   }
   LeaveCriticalSection(&connection->state_lock);
 
   free(bytes);
-  if (failed) {
-    send_file_result(
-      connection,
-      id,
-      1,
-      invalid ? "invalid base64 file data" : "out of memory"
-    );
-  }
+  if (error_code) send_rpc_error(connection, id, error_code, error_text);
 }
 
-static void handle_file_write_commit(
-  HLConnection *connection,
-  const char *id
-) {
-  BOOL found = FALSE;
-  BOOL queued = FALSE;
-
+/* $/cancelRequest: stop a write (its worker removes the temporary file) or a read. */
+static void handle_cancel(HLConnection *connection, const char *id) {
+  BOOL write_cancelled = FALSE;
   EnterCriticalSection(&connection->state_lock);
   HLFileWrite *state = find_write_locked(connection, id);
   if (state) {
-    found = TRUE;
-    queued = queue_push(&state->items, HL_ITEM_COMMIT, NULL, 0, 0);
-    if (!queued) {
-      unlink_write_locked(connection, state);
-      queue_close(&state->items);
-    }
+    unlink_write_locked(connection, state);
+    queue_close(&state->items);
+    write_cancelled = TRUE;
+  }
+  for (HLFileTask *task = connection->reads; task; task = task->next) {
+    if (strcmp(task->id, id) == 0) InterlockedExchange(&task->cancelled, 1);
   }
   LeaveCriticalSection(&connection->state_lock);
-
-  if (!queued) {
-    send_file_result(
-      connection,
-      id,
-      1,
-      found ? "out of memory" : "file write is not open"
-    );
-  }
+  if (write_cancelled) send_rpc_error(connection, id, -32800, "cancelled");
 }
 
 static void handle_file_remove(
@@ -1136,20 +1086,19 @@ static void handle_file_remove(
   );
 }
 
-enum { HL_FILE_READ = 1, HL_FILE_REMOVE = 2 };
-
-typedef struct HLFileTask {
-  HLConnection *connection;
-  int kind;
-  char *id;
-  char *path;
-} HLFileTask;
-
 static DWORD WINAPI file_task_thread(LPVOID context) {
   HLFileTask *task = (HLFileTask *)context;
   HLConnection *connection = task->connection;
-  if (task->kind == HL_FILE_READ) handle_file_read(connection, task->id, task->path);
+  if (task->kind == HL_FILE_READ) handle_file_read(connection, task, task->id, task->path);
   else handle_file_remove(connection, task->id, task->path);
+  EnterCriticalSection(&connection->state_lock);
+  for (HLFileTask **cursor = &connection->reads; *cursor; cursor = &(*cursor)->next) {
+    if (*cursor == task) {
+      *cursor = task->next;
+      break;
+    }
+  }
+  LeaveCriticalSection(&connection->state_lock);
   free(task->id);
   free(task->path);
   free(task);
@@ -1174,7 +1123,12 @@ static void start_file_task(HLConnection *connection, int kind, const char *id, 
   task->path = path;
 
   InterlockedIncrement(&connection->workers);
+  EnterCriticalSection(&connection->state_lock);
+  task->next = connection->reads;
+  connection->reads = task;
   HANDLE thread = CreateThread(NULL, 0, file_task_thread, task, 0, NULL);
+  if (!thread) connection->reads = task->next;
+  LeaveCriticalSection(&connection->state_lock);
   if (!thread) {
     InterlockedDecrement(&connection->workers);
     free(task->id);
@@ -1192,87 +1146,94 @@ static void start_file_task(HLConnection *connection, int kind, const char *id, 
  * holding state_lock.
  */
 static void handle_message(HLConnection *connection, const char *json) {
-  char *type = json_get_string(json, "type");
-  if (!type) return;
+  char *method = json_get_string(json, "method");
+  unsigned long long id_value = 0;
+  BOOL has_id = json_get_uint(json, "id", &id_value);
+  char id[32];
+  snprintf(id, sizeof(id), "%llu", id_value);
 
-  if (strcmp(type, "control.replaced") == 0) {
+  if (!method) {
+    /* A response: only the hello (id 1) is answered to us. */
+    if (has_id && id_value == 1 && strstr(json, "\"error\"")) {
+      fprintf(stderr, "HostLink refused this profile: %s\n", json);
+      InterlockedExchange(&connection->replaced, 1);
+    }
+    return;
+  }
+
+  if (strcmp(method, "hostlink.replaced") == 0) {
     InterlockedExchange(&connection->replaced, 1);
-    free(type);
-    return;
-  }
-
-  char *id = json_get_string(json, "id");
-  if (!id || !*id) {
-    free(type);
-    free(id);
-    return;
-  }
-
-  if (strcmp(type, "stream.open") == 0) {
+  } else if (strcmp(method, "shell.open") == 0 && has_id) {
     EnterCriticalSection(&connection->state_lock);
     BOOL exists = find_stream_locked(connection, id) != NULL;
     LeaveCriticalSection(&connection->state_lock);
-    if (!exists && !open_stream(connection, id)) {
-      send_stream_error(connection, id, "failed to start cmd.exe");
+    if (exists) send_rpc_error(connection, id, 5, "shell channel is already open");
+    else if (!open_stream(connection, id)) send_rpc_error(connection, id, 5, "failed to start cmd.exe");
+  } else if (strcmp(method, "shell.close") == 0) {
+    unsigned long long channel = 0;
+    if (json_get_uint(json, "channel", &channel)) {
+      char channel_id[32];
+      snprintf(channel_id, sizeof(channel_id), "%llu", channel);
+      EnterCriticalSection(&connection->state_lock);
+      stop_stream_locked(find_stream_locked(connection, channel_id));
+      LeaveCriticalSection(&connection->state_lock);
     }
-  } else if (strcmp(type, "stream.data") == 0) {
-    char *data = json_get_string(json, "data");
-    DWORD size = 0;
-    BYTE *bytes = data ? base64_decode(data, &size) : NULL;
-    BOOL invalid = !bytes;
-    BOOL failed = FALSE;
-    free(data);
-
-    EnterCriticalSection(&connection->state_lock);
-    HLStream *stream = find_stream_locked(connection, id);
-    if (stream && !stream->stopping) {
-      BOOL queued = bytes
-        ? queue_push(&stream->input, HL_ITEM_DATA, bytes, size, HOSTLINK_MAX_STDIN_BACKLOG)
-        : FALSE;
-      bytes = NULL;
-      if (!queued) {
-        failed = TRUE;
-        stop_stream_locked(stream);
-      }
-    }
-    LeaveCriticalSection(&connection->state_lock);
-
-    free(bytes);
-    if (failed) {
-      send_stream_error(
-        connection,
-        id,
-        invalid ? "invalid base64 stream data" : "shell stdin backlog exceeded"
-      );
-    }
-  } else if (strcmp(type, "stream.end") == 0) {
-    EnterCriticalSection(&connection->state_lock);
-    stop_stream_locked(find_stream_locked(connection, id));
-    LeaveCriticalSection(&connection->state_lock);
-  } else if (strcmp(type, "file.read") == 0) {
+  } else if (strcmp(method, "file.read") == 0 && has_id) {
     char *path = json_get_string(json, "path");
     if (path) start_file_task(connection, HL_FILE_READ, id, path);
-    else send_file_result(connection, id, 1, "missing file path");
-  } else if (strcmp(type, "file.write.open") == 0) {
+    else send_rpc_error(connection, id, -32602, "missing file path");
+  } else if (strcmp(method, "file.write") == 0 && has_id) {
     char *path = json_get_string(json, "path");
-    if (path) handle_file_write_open(connection, id, path);
-    else send_file_result(connection, id, 1, "missing file path");
+    unsigned long long size = 0;
+    if (path && json_get_uint(json, "size", &size)) handle_file_write_open(connection, id, path, size);
+    else send_rpc_error(connection, id, -32602, "missing file path or size");
     free(path);
-  } else if (strcmp(type, "file.write.data") == 0) {
-    char *data = json_get_string(json, "data");
-    if (data) handle_file_write_data(connection, id, data);
-    else send_file_result(connection, id, 1, "missing file data");
-    free(data);
-  } else if (strcmp(type, "file.write.commit") == 0) {
-    handle_file_write_commit(connection, id);
-  } else if (strcmp(type, "file.remove") == 0) {
+  } else if (strcmp(method, "file.remove") == 0 && has_id) {
     char *path = json_get_string(json, "path");
     if (path) start_file_task(connection, HL_FILE_REMOVE, id, path);
-    else send_file_result(connection, id, 1, "missing file path");
+    else send_rpc_error(connection, id, -32602, "missing file path");
+  } else if (strcmp(method, "$/cancelRequest") == 0) {
+    /* A notification: its only "id" is the one inside params. */
+    if (has_id) handle_cancel(connection, id);
+  } else if (has_id) {
+    send_rpc_error(connection, id, -32601, "unsupported method");
   }
+  free(method);
+}
 
-  free(type);
-  free(id);
+/* One binary message: kind, big-endian channel, payload. */
+static void handle_binary(HLConnection *connection, const BYTE *data, size_t length) {
+  if (length < 5) return;
+  unsigned long channel_value =
+    ((unsigned long)data[1] << 24) | ((unsigned long)data[2] << 16) |
+    ((unsigned long)data[3] << 8) | (unsigned long)data[4];
+  char channel[32];
+  snprintf(channel, sizeof(channel), "%lu", channel_value);
+  DWORD size = (DWORD)(length - 5);
+  BYTE *bytes = (BYTE *)malloc(size ? size : 1);
+  if (!bytes) return;
+  if (size) memcpy(bytes, data + 5, size);
+
+  if (data[0] == 2) {
+    handle_file_write_data(connection, channel, bytes, size);
+    return;
+  }
+  if (data[0] != 1) {
+    free(bytes);
+    return;
+  }
+  EnterCriticalSection(&connection->state_lock);
+  HLStream *stream = find_stream_locked(connection, channel);
+  if (stream && !stream->stopping) {
+    if (queue_push(&stream->input, HL_ITEM_DATA, bytes, size, HOSTLINK_MAX_STDIN_BACKLOG)) {
+      bytes = NULL;
+    } else {
+      /* Backlog exceeded: end the shell; its shell.exit follows. */
+      stop_stream_locked(stream);
+    }
+  }
+  LeaveCriticalSection(&connection->state_lock);
+  free(bytes);
 }
 
 static wchar_t *websocket_to_http_url(const wchar_t *websocket_url) {
@@ -1372,8 +1333,8 @@ static int connect_websocket(HLConnection *connection, const wchar_t *websocket_
   stage = "send request";
   if (!WinHttpSendRequest(
       request,
-      WINHTTP_NO_ADDITIONAL_HEADERS,
-      0,
+      L"Sec-WebSocket-Protocol: hostlink.v2\r\n",
+      (DWORD)-1L,
       WINHTTP_NO_REQUEST_DATA,
       0,
       0,
@@ -1468,15 +1429,23 @@ static int run_connection(const wchar_t *url, const char *profile) {
     goto done;
   }
 
-  size_t hello_capacity = strlen(profile) + 128;
+  char *escaped_profile = json_escape(profile);
+  size_t hello_capacity = (escaped_profile ? strlen(escaped_profile) : 0) + 256;
   char *hello = (char *)malloc(hello_capacity);
-  if (!hello) goto done;
+  if (!hello || !escaped_profile) {
+    free(hello);
+    free(escaped_profile);
+    goto done;
+  }
   snprintf(
     hello,
     hello_capacity,
-    "HOSTLINK/1 SHELL %s cmd files-v1 single-owner-v1\n",
-    profile
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hostlink.hello\",\"params\":"
+    "{\"profile\":\"%s\",\"kind\":\"shell\",\"shell\":\"cmd\","
+    "\"client\":{\"name\":\"hostlink-windows\",\"version\":\"2\"}}}",
+    escaped_profile
   );
+  free(escaped_profile);
   if (!websocket_send(&connection, hello)) {
     free(hello);
     goto done;
@@ -1484,7 +1453,8 @@ static int run_connection(const wchar_t *url, const char *profile) {
   free(hello);
   fprintf(stderr, "HostLink connected as profile %s\n", profile);
 
-  char *pending = NULL;
+  /* Fragments accumulate until the final part of a message arrives. */
+  BYTE *pending = NULL;
   size_t pending_length = 0;
   size_t pending_capacity = 0;
   BYTE receive[65536];
@@ -1501,47 +1471,30 @@ static int run_connection(const wchar_t *url, const char *profile) {
     );
     if (error != NO_ERROR) break;
     if (type == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) break;
-    if (!received) continue;
 
     if (pending_length + received + 1 > pending_capacity) {
       size_t next = pending_capacity ? pending_capacity * 2 : 131072;
       while (next < pending_length + received + 1) next *= 2;
-      char *grown = (char *)realloc(pending, next);
+      BYTE *grown = (BYTE *)realloc(pending, next);
       if (!grown) break;
       pending = grown;
       pending_capacity = next;
     }
-    memcpy(pending + pending_length, receive, received);
+    if (received) memcpy(pending + pending_length, receive, received);
     pending_length += received;
-    pending[pending_length] = 0;
-
-    for (;;) {
-      char *newline = pending
-        ? (char *)memchr(pending, '\n', pending_length)
-        : NULL;
-      if (!newline) break;
-
-      size_t line_length = (size_t)(newline - pending);
-      char *line = (char *)malloc(line_length + 1);
-      if (!line) break;
-      memcpy(line, pending, line_length);
-      line[line_length] = 0;
-
-      size_t consumed = line_length + 1;
-      memmove(pending, pending + consumed, pending_length - consumed);
-      pending_length -= consumed;
-      pending[pending_length] = 0;
-
-      if (line_length && line[line_length - 1] == '\r') {
-        line[line_length - 1] = 0;
-      }
-      if (*line) handle_message(&connection, line);
-      free(line);
-
-      if (InterlockedCompareExchange(&connection.replaced, 0, 0)) break;
-    }
-
     if (pending_length > HOSTLINK_MAX_PENDING) break;
+
+    if (type == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE ||
+        type == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE) {
+      continue;
+    }
+    if (type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE) {
+      handle_binary(&connection, pending, pending_length);
+    } else if (type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
+      pending[pending_length] = 0;
+      handle_message(&connection, (const char *)pending);
+    }
+    pending_length = 0;
   }
 
   free(pending);

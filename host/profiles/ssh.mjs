@@ -166,7 +166,7 @@ function createSshScpFileOps(ssh, { shell, remoteExe }) {
       if (result.status !== 0) throw sshTransferError("SSH remove failed for " + remotePath, result);
     },
   });
-  return createHostLinkFileOps({ shell: isPowerShell ? "pwsh" : "sh", fileOps: raw });
+  return createHostLinkFileOps({ fileOps: raw });
 }
 
 function createSshBashProfile(input = {}) {

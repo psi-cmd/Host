@@ -23,13 +23,13 @@ test("attach rejects built-in names and names a flow already registered", () => 
   assert.equal(hostLinkProfileDriver("hl-taken"), null);
 });
 
-test("capabilities come from the adapter plus shell or fileOps metadata", () => {
+test("capabilities come from the adapter plus fileOps metadata", () => {
   try {
     const shell = attachConnectedProfile("hl-shell", { oneShot: () => ["x"] }, { connectionId: "a", shell: "sh" });
-    assert.deepEqual(shell.capabilities, ["run", "write", "replace", "patch"]);
+    assert.deepEqual(shell.capabilities, ["run"]);
     const files = attachConnectedProfile("hl-files", echo("f"), { connectionId: "b", fileOps: {} });
     assert.deepEqual(files.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"]);
-    const bare = attachConnectedProfile("hl-bare", echo("b"), { connectionId: "c", files: false, shell: "sh" });
+    const bare = attachConnectedProfile("hl-bare", echo("b"), { connectionId: "c", shell: "sh" });
     assert.deepEqual(bare.capabilities, ["run", "console"]);
     assert.deepEqual(hostLinkProfileNames().filter((on) => on.startsWith("hl-")), ["hl-shell", "hl-files", "hl-bare"]);
     assert.deepEqual(listConnectedProfiles().find((row) => row.on === "hl-shell"), {
@@ -37,13 +37,14 @@ test("capabilities come from the adapter plus shell or fileOps metadata", () => 
       dynamic: false,
       connected: true,
       description: "",
-      capabilities: ["run", "write", "replace", "patch"],
+      capabilities: ["run"],
       shell: "sh",
       language: "",
       kind: "execution",
     });
     assert.equal(hostLinkProfileDriver("hl-bare").files({ execute() {} }), null);
-    assert.ok(hostLinkProfileDriver("hl-shell").files({ execute() {} }));
+    assert.equal(hostLinkProfileDriver("hl-shell").files({ execute() {} }), null);
+    assert.ok(hostLinkProfileDriver("hl-files").files());
   } finally {
     for (const [on, id] of [["hl-shell", "a"], ["hl-files", "b"], ["hl-bare", "c"]]) detachConnectedProfile(on, id);
   }

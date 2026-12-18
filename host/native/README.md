@@ -4,7 +4,7 @@ HostLink has native zero-runtime helpers for clean recovery/minimal environments
 
 ## macOS
 
-`hostlink-darwin.m` is the fallback used by `connect.sh` when Python 3 is unavailable. It dynamically links Apple's Foundation framework and uses `NSURLSessionWebSocketTask`; no Python, Homebrew, Xcode, or bundled TLS/runtime is required on the target. The helper announces `HOSTLINK/1 SHELL <profile> sh files-v1 single-owner-v1`, multiplexes logical shell streams, and services chunked file RPC. Each stream owns a process group so teardown also terminates descendants.
+`hostlink-darwin.m` is the fallback used by `connect.sh` when Python 3 is unavailable. It dynamically links Apple's Foundation framework and uses `NSURLSessionWebSocketTask`; no Python, Homebrew, Xcode, or bundled TLS/runtime is required on the target. The helper speaks HostLink/2 (`docs/design/hostlink-2.md`): it registers as a `sh` shell profile, multiplexes shell channels, and serves file RPC. Each stream owns a process group so teardown also terminates descendants.
 
 Build the Darwin artifacts on macOS with Xcode Command Line Tools:
 
@@ -12,13 +12,13 @@ Build the Darwin artifacts on macOS with Xcode Command Line Tools:
 host/native/build-darwin.sh all
 ```
 
-This writes `host/native-bin/darwin-arm64.v3` and `host/native-bin/darwin-x86_64.v3`.
+This writes `host/native-bin/darwin-arm64.v4` and `host/native-bin/darwin-x86_64.v4`. Until they are built and committed, `connect.sh` on a Mac needs Python 3.
 
 ## Windows / WinPE / WinRE
 
-`hostlink-windows.c` is the native x64 Windows client used by `connect.cmd`. It does not require PowerShell, Node.js, Python, or .NET. The built helper imports only Windows system DLLs (`KERNEL32`, `WINHTTP`, `CRYPT32`, and the CRT), uses WinHTTP WebSocket transport, and launches `cmd.exe` logical shells inside kill-on-close Job Objects.
+`hostlink-windows.c` is the native x64 Windows client used by `connect.cmd`. It does not require PowerShell, Node.js, Python, or .NET. The built helper imports only Windows system DLLs (`KERNEL32`, `WINHTTP`, and the CRT), uses WinHTTP WebSocket transport, and launches `cmd.exe` logical shells inside kill-on-close Job Objects.
 
-It announces `HOSTLINK/1 SHELL <profile> cmd files-v1 single-owner-v1`, so a WinPE/WinRE profile has `run`, `console`, exact-byte file read/write, and patch support even when PowerShell is absent.
+It speaks HostLink/2 as a `cmd` shell profile, so a WinPE/WinRE profile has `run`, `console`, exact-byte file read/write, and patch support even when PowerShell is absent.
 
 With MinGW-w64 GCC available, build it from cmd with:
 
@@ -26,7 +26,7 @@ With MinGW-w64 GCC available, build it from cmd with:
 host\native\build-windows.cmd
 ```
 
-This writes `host/native-bin/windows-x86_64.v3.exe`. Set `CC` or `HOST_LINK_NATIVE_OUT` to override the compiler or output directory.
+This writes `host/native-bin/windows-x86_64.v4.exe`. Set `CC` or `HOST_LINK_NATIVE_OUT` to override the compiler or output directory.
 
 ## Serving and bootstrap behavior
 

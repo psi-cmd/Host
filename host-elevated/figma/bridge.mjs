@@ -1,8 +1,8 @@
 import http from "node:http";
 import {randomUUID} from "node:crypto";
-import {WebSocketServer,createWebSocketStream} from "ws";
-import {createHostLinkMessageDecoder,encodeHostLinkMessage} from "#host/link-message.mjs";
+import {WebSocketServer} from "ws";
 
+// One JSON message per WebSocket text message, in both directions.
 export function createBridge({port=9243,host="localhost"}={}){
   const clients=new Map(), sockets=new Set();
   const wss=new WebSocketServer({noServer:true,clientTracking:false,maxPayload:16*1024*1024});
@@ -10,29 +10,31 @@ export function createBridge({port=9243,host="localhost"}={}){
   let starting;
   server.on("upgrade",(req,socket,head)=>{
     if(req.url!=="/host-figma"){socket.destroy();return;}
-    wss.handleUpgrade(req,socket,head,ws=>attach(createWebSocketStream(ws)));
+    wss.handleUpgrade(req,socket,head,attach);
   });
-  function attach(stream){
-    sockets.add(stream);
+  function attach(ws){
+    sockets.add(ws);
     let client;
     const pending=new Map();
-    const decoder=createHostLinkMessageDecoder(msg=>{
+    ws.on("message",(data,isBinary)=>{
+      let msg;
+      try{msg=JSON.parse(isBinary?Buffer.from(data).toString("utf8"):data.toString());}
+      catch{ws.close(1007,"invalid JSON message");return;}
+      if(!msg||typeof msg!=="object")return;
       if(msg.type==="hello"&&typeof msg.session==="string"){
         if(client) return;
-        client={session:msg.session,fileKey:msg.fileKey,fileName:msg.fileName,page:msg.page,stream,pending};
+        client={session:msg.session,fileKey:msg.fileKey,fileName:msg.fileName,page:msg.page,ws,pending};
         const old=clients.get(client.session);
-        if(old)old.stream.destroy();
+        if(old)old.ws.terminate();
         clients.set(client.session,client);
       }else if(msg.type==="result"&&client){
         const p=pending.get(msg.id);
         if(p){pending.delete(msg.id);clearTimeout(p.timer);p.resolve(msg);}
       }
     });
-    stream.on("data",b=>{try{decoder.push(b);}catch(e){stream.destroy(e);}});
-    stream.on("error",()=>{});
-    stream.once("end",()=>stream.destroy());
-    stream.on("close",()=>{
-      sockets.delete(stream);
+    ws.on("error",()=>{});
+    ws.on("close",()=>{
+      sockets.delete(ws);
       if(client&&clients.get(client.session)===client)clients.delete(client.session);
       for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error("Figma plugin disconnected"));}
       pending.clear();
@@ -51,17 +53,17 @@ export function createBridge({port=9243,host="localhost"}={}){
     list(){return [...clients.values()].map(({session,fileKey,fileName,page})=>({session,fileKey,fileName,page}));},
     execute(session,source,timeoutMs=15000){
       const c=clients.get(session);
-      if(!c||c.stream.destroyed)throw Error("Figma plugin is not connected; call figma.open() again");
+      if(!c||c.ws.readyState!==c.ws.OPEN)throw Error("Figma plugin is not connected; call figma.open() again");
       const id=randomUUID();
       return new Promise((resolve,reject)=>{
         const timer=setTimeout(()=>{c.pending.delete(id);reject(Error("Figma execution timed out; code may still be running"));},timeoutMs);
         c.pending.set(id,{resolve,reject,timer});
-        c.stream.write(encodeHostLinkMessage({type:"execute",id,source}),err=>{
+        c.ws.send(JSON.stringify({type:"execute",id,source}),err=>{
           if(err){clearTimeout(timer);c.pending.delete(id);reject(err);}
         });
       });
     },
-    async close(){for(const s of sockets)s.destroy();if(server.listening)await new Promise(resolve=>server.close(resolve));}
+    async close(){for(const s of sockets)s.terminate();if(server.listening)await new Promise(resolve=>server.close(resolve));}
   };
 }
 

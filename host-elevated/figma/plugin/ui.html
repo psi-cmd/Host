@@ -3,21 +3,18 @@
 <style>body{font:12px system-ui;margin:12px;color:var(--figma-color-text);background:var(--figma-color-bg)}</style>
 <div id="status">Connecting to Host…</div>
 <script>
-let socket, stopped=false, hello, buffer="";
+let socket, stopped=false, hello;
 const status=document.getElementById("status");
-function send(msg){if(socket?.readyState===1)socket.send(JSON.stringify(msg)+"\n");}
+function send(msg){if(socket?.readyState===1)socket.send(JSON.stringify(msg));}
 function connect(){
   if(stopped)return;
   socket=new WebSocket("ws://localhost:9243/host-figma");
   socket.binaryType="arraybuffer";
-  socket.onopen=()=>{buffer="";status.textContent="Connected to Host";if(hello)send(hello);else parent.postMessage({pluginMessage:{type:"ready"}},"*");};
+  socket.onopen=()=>{status.textContent="Connected to Host";if(hello)send(hello);else parent.postMessage({pluginMessage:{type:"ready"}},"*");};
+  // One JSON message per WebSocket message.
   socket.onmessage=e=>{
-    buffer+=typeof e.data==="string"?e.data:new TextDecoder().decode(e.data);
-    let i;
-    while((i=buffer.indexOf("\n"))>=0){
-      const line=buffer.slice(0,i);buffer=buffer.slice(i+1);
-      if(line.trim())parent.postMessage({pluginMessage:JSON.parse(line)},"*");
-    }
+    const text=typeof e.data==="string"?e.data:new TextDecoder().decode(e.data);
+    parent.postMessage({pluginMessage:JSON.parse(text)},"*");
   };
   socket.onclose=()=>{status.textContent="Waiting for Host…";if(!stopped)setTimeout(connect,1000);};
 }

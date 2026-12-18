@@ -15,12 +15,20 @@ import { renderHostLinkPythonExecBootstrap } from "./link-exec-python-bootstrap.
 import { renderHostLinkWolframExecBootstrap } from "./link-exec-wolfram-bootstrap.mjs";
 import { resolvePublicOrigin } from "../public-origin.mjs";
 import { createHostLinkProfileAdapter, normalizeHostLinkShell } from "./link-profile.mjs";
-import { createHostLinkMessageDecoder, decodeHostLinkBytes, encodeHostLinkBytes, encodeHostLinkMessage } from "./link-message.mjs";
-import { acceptWebSocketUpgrade, isWebSocketUpgrade } from "./websocket-stream.mjs";
-import { newConnectionId, rejectAllPending, settlePendingResult } from "./link-endpoint.mjs";
+import { WebSocketServer } from "ws";
+import {
+  HOST_LINK_BINARY,
+  HOST_LINK_CHUNK_BYTES,
+  HOST_LINK_ERROR,
+  HOST_LINK_MAX_MESSAGE_BYTES,
+  HOST_LINK_SUBPROTOCOL,
+  HostLinkRpcError,
+  createHostLinkConnection,
+} from "./link-rpc.mjs";
+import { executionOutcome, executionTimeoutError, newConnectionId } from "./link-endpoint.mjs";
 import { createHttpPollExecutionEndpoint, handleHttpExecutionRequest as handleHttpExecution } from "./link-http-exec.mjs";
 
-export const HOST_LINK_PROTOCOL_VERSION = 1;
+export const HOST_LINK_PROTOCOL_VERSION = 2;
 export const HOST_LINK_PUBLIC_PREFIX = "/host-link";
 export const HOST_LINK_CONNECT_PATH = `${HOST_LINK_PUBLIC_PREFIX}/connect`;
 export const HOST_LINK_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec.js`;
@@ -30,8 +38,7 @@ export const HOST_LINK_HTTP_EXEC_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec-http`;
 const INTERACTIVE_BOOTSTRAP_PATHS = new Set([HOST_LINK_EXEC_BOOTSTRAP_PATH, HOST_LINK_PYTHON_EXEC_BOOTSTRAP_PATH, HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH]);
 export const HOST_LINK_INTERNAL_OPEN_PATH = "/__host-link/open";
 export const HOST_LINK_NATIVE_TARGETS = Object.freeze(["darwin-arm64", "darwin-x86_64", "windows-x86_64"]);
-export const HOST_LINK_NATIVE_PROTOCOL_VERSION = 3;
-const HOST_LINK_FILE_CHUNK_BYTES = 64 * 1024;
+export const HOST_LINK_NATIVE_PROTOCOL_VERSION = 4;
 
 const PROFILE_RE = /^[a-z][a-z0-9-]*$/;
 const LANGUAGE_RE = /^[a-z][a-z0-9+_.-]*$/;
@@ -49,59 +56,14 @@ function writeUpgradeAccepted(socket) {
   socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: hostlink\r\n\r\n");
 }
 
-function readHandshakeLine(socket, initial = Buffer.alloc(0), maxBytes = 4096) {
-  return new Promise((resolve, reject) => {
-    let buffer = Buffer.from(initial || Buffer.alloc(0));
-    const cleanup = () => {
-      socket.off("data", onData);
-      socket.off("error", onError);
-      socket.off("close", onClose);
-    };
-    const finishIfReady = () => {
-      if (buffer.length > maxBytes) {
-        cleanup();
-        reject(new Error("HostLink handshake exceeds 4096 bytes"));
-        return true;
-      }
-      const newline = buffer.indexOf(0x0a);
-      if (newline < 0) return false;
-      cleanup();
-      socket.pause();
-      resolve({
-        line: buffer.subarray(0, newline).toString("utf8").replace(/\r$/, ""),
-        rest: buffer.subarray(newline + 1),
-      });
-      return true;
-    };
-    const onError = (error) => { cleanup(); reject(error); };
-    const onClose = () => { cleanup(); reject(new Error("HostLink peer closed before handshake")); };
-    const onData = (chunk) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      finishIfReady();
-    };
-    if (finishIfReady()) return;
-    socket.on("data", onData);
-    socket.once("error", onError);
-    socket.once("close", onClose);
-    socket.resume();
-  });
+function isWebSocketUpgrade(req) {
+  const upgrade = String(req.headers.upgrade || "").trim().toLowerCase();
+  const connection = String(req.headers.connection || "").toLowerCase();
+  return upgrade === "websocket" && connection.split(",").some((part) => part.trim() === "upgrade");
 }
 
-function parseRemoteHandshake(line) {
-  const parts = String(line).trim().split(/\s+/);
-  if (parts[0] !== "HOSTLINK/1") throw new Error("expected HOSTLINK/1 handshake");
-  const name = String(parts[2] || "").toLowerCase();
-  if (!PROFILE_RE.test(name)) throw new Error("HostLink profile name must be lowercase letters, digits, and hyphens");
-  if (parts[1] === "SHELL") {
-    const features = parts.slice(4).map((value) => String(value).trim().toLowerCase()).filter(Boolean);
-    return { kind: "shell", name, shell: normalizeHostLinkShell(parts[3]), features };
-  }
-  if (parts[1] === "EXEC") {
-    const language = String(parts[3] || "").trim().toLowerCase();
-    if (!LANGUAGE_RE.test(language)) throw new Error("HostLink execution language is invalid");
-    return { kind: "execution", name, language };
-  }
-  throw new Error("expected HOSTLINK/1 SHELL <profile> <shell> [features...] or HOSTLINK/1 EXEC <profile> <language>");
+function offeredSubprotocols(req) {
+  return String(req.headers["sec-websocket-protocol"] || "").split(",").map((value) => value.trim()).filter(Boolean);
 }
 
 function publicRequestUrl(req, pathname, fallbackPort) {
@@ -169,298 +131,228 @@ export async function startHostLinkServer({
 } = {}) {
   const endpoints = new Map();
   const httpSessions = new Map();
+  const retiredHttpSessions = new Map();
   let closed = false;
   let boundPort = 0;
 
-  const removeEndpoint = (endpoint) => {
-    if (endpoints.get(endpoint.name) !== endpoint) return;
-    endpoints.delete(endpoint.name);
-    if (endpoint.sessionId) httpSessions.delete(endpoint.sessionId);
-    detachConnectedProfile(endpoint.name, endpoint.connectionId);
-    endpoint.rejectPending?.(new Error(`HostLink profile ${endpoint.name} disconnected`));
-    for (const stream of endpoint.streams?.values?.() || []) stream.proxy?.destroy();
-    endpoint.streams?.clear?.();
-    endpoint.closeTransport?.();
-    if (endpoint.socket && !endpoint.socket.destroyed) endpoint.socket.destroy();
+  // An HTTP session that was replaced or closed answers 410 (stop); one that
+  // expired or never existed answers 404 (register again).
+  const retireHttpSession = (sessionId, reason) => {
+    if (!sessionId) return;
+    retiredHttpSessions.set(sessionId, reason);
+    while (retiredHttpSessions.size > 256) retiredHttpSessions.delete(retiredHttpSessions.keys().next().value);
   };
 
-  // Feed a connected socket into its message decoder and retire the endpoint on
-  // decode failure or socket end/close/error.
-  const wireSocketEndpoint = (endpoint, socket, decoder, rest) => {
-    // Use WebSocket control frames rather than application messages so every
-    // client type can answer while the HostLink protocol remains unchanged.
-    // Three unanswered probes mean a silent network failure, not an idle shell.
+  // `reason` is "replaced" or "closed" when the remote must stop, else "".
+  const dropEndpoint = (endpoint, error, { reason = "" } = {}) => {
+    if (endpoints.get(endpoint.name) === endpoint) endpoints.delete(endpoint.name);
+    if (endpoint.sessionId) {
+      httpSessions.delete(endpoint.sessionId);
+      if (reason) retireHttpSession(endpoint.sessionId, reason);
+    }
+    detachConnectedProfile(endpoint.name, endpoint.connectionId);
+    endpoint.retire?.(error, { reason });
+  };
+
+  const removeEndpoint = (endpoint, error = new Error(`HostLink profile ${endpoint.name} disconnected`), { reason = "" } = {}) => {
+    if (endpoints.get(endpoint.name) !== endpoint) return;
+    dropEndpoint(endpoint, error, { reason });
+  };
+
+  const replaceEndpoint = (name) => {
+    const previous = endpoints.get(name);
+    if (!previous) return;
+    dropEndpoint(previous, new Error(`HostLink profile ${name} was replaced by a newer connection`), { reason: "replaced" });
+  };
+
+  // WebSocket Ping/Pong probes liveness; three unanswered probes mean a silent
+  // network failure, not an idle shell.
+  const startHeartbeat = (endpoint, ws) => {
     const unanswered = new Set();
     const onPong = (payload) => {
-      if (unanswered.has(payload.toString("hex"))) unanswered.clear();
+      if (unanswered.has(Buffer.from(payload).toString("hex"))) unanswered.clear();
     };
     const heartbeat = setInterval(() => {
-      if (socket.destroyed) return;
+      if (ws.readyState !== ws.OPEN) return;
       if (unanswered.size >= heartbeatMisses) {
+        // A dead peer never answers a close handshake: drop the socket.
         removeEndpoint(endpoint);
+        ws.terminate();
         return;
       }
       const token = crypto.randomBytes(8);
       unanswered.add(token.toString("hex"));
-      try { socket.ping(token); }
+      try { ws.ping(token); }
       catch { removeEndpoint(endpoint); }
     }, heartbeatIntervalMs);
     heartbeat.unref();
-    socket.on("pong", onPong);
-    socket.once("close", () => {
+    ws.on("pong", onPong);
+    ws.once("close", () => {
       clearInterval(heartbeat);
-      socket.off("pong", onPong);
+      ws.off("pong", onPong);
     });
-    socket.on("data", (chunk) => {
-      try { decoder.push(chunk); }
-      catch { removeEndpoint(endpoint); }
-    });
-    socket.resume();
-    if (rest?.length) {
-      try { decoder.push(rest); }
-      catch { removeEndpoint(endpoint); return; }
-    }
-    socket.once("end", () => removeEndpoint(endpoint));
-    socket.once("close", () => removeEndpoint(endpoint));
-    socket.once("error", () => removeEndpoint(endpoint));
   };
 
-  const replaceEndpoint = (name, { shellFeatures = null } = {}) => {
-    const previous = endpoints.get(name);
-    if (!previous) return true;
-    if (
-      shellFeatures !== null &&
-      previous.transport === "message" &&
-      previous.features?.includes("single-owner-v1") &&
-      !shellFeatures.includes("single-owner-v1")
-    ) {
-      return false;
+  // Close a WebSocket endpoint: fail its pending work with `error`, end its
+  // shell channels, and tell a replaced remote to stop instead of reconnecting.
+  const retireSocketEndpoint = (endpoint, error, { reason }) => {
+    const replaced = reason === "replaced";
+    for (const channel of endpoint.channels?.values?.() || []) channel.close(error);
+    endpoint.channels?.clear?.();
+    if (replaced) {
+      try { endpoint.connection.notify("hostlink.replaced", {}); } catch {}
     }
-    endpoints.delete(name);
-    if (previous.sessionId) httpSessions.delete(previous.sessionId);
-    detachConnectedProfile(name, previous.connectionId);
-    previous.rejectPending?.(new Error(`HostLink profile ${name} was replaced by a newer connection`));
-    for (const stream of previous.streams?.values?.() || []) stream.proxy?.destroy();
-    previous.streams?.clear?.();
-    previous.closeTransport?.();
-    if (previous.transport === "message" && previous.socket && !previous.socket.destroyed) {
-      try {
-        previous.socket.end(encodeHostLinkMessage({ type: "control.replaced", profile: name }));
-      } catch {
-        previous.socket.destroy();
-      }
-    } else {
-      previous.socket?.destroy?.();
-    }
-    return true;
+    endpoint.connection.abort(error, 1000, replaced ? "replaced" : "");
   };
 
-  const acceptMessageShellRemote = ({ name, shell, features = [] }, socket, rest) => {
-    if (!replaceEndpoint(name, { shellFeatures: features })) {
-      socket.destroy();
-      return;
-    }
-    const supportsFileRpc = features.includes("files-v1");
-    const streams = new Map();
-    const fileRequests = new Map();
+  const acceptShellRemote = ({ name, shell }, ws, connection) => {
+    replaceEndpoint(name);
+    const channels = new Map();
     const endpoint = {
       kind: "shell",
       transport: "message",
       name,
       shell,
-      features,
       connectionId: newConnectionId(),
-      socket,
-      streams,
-      nextStreamId: 1,
-      fileRequests,
-      nextFileId: 1,
+      connection,
+      ws,
+      channels,
       connectedAt: Date.now(),
-      send(message) {
-        if (socket.destroyed) throw new Error(`HostLink profile ${name} is disconnected`);
-        socket.write(encodeHostLinkMessage(message));
-      },
-      async sendAsync(message) {
-        if (socket.destroyed) throw new Error(`HostLink profile ${name} is disconnected`);
-        const payload = encodeHostLinkMessage(message);
-        if (socket.write(payload)) return;
-        await new Promise((resolve, reject) => {
-          const cleanup = () => {
-            socket.off("drain", onDrain);
-            socket.off("close", onClose);
-            socket.off("error", onError);
-          };
-          const onDrain = () => { cleanup(); resolve(); };
-          const onClose = () => { cleanup(); reject(new Error(`HostLink profile ${name} disconnected during file transfer`)); };
-          const onError = (error) => { cleanup(); reject(error); };
-          socket.once("drain", onDrain);
-          socket.once("close", onClose);
-          socket.once("error", onError);
-        });
-      },
-      rejectPending(error) {
-        rejectAllPending(fileRequests, error);
-      },
+      retire: (error, options) => retireSocketEndpoint(endpoint, error, options),
     };
 
     // The timeout bounds inactivity rather than total transfer time: every chunk
     // that moves re-arms it, so a large file over a slow link is not abandoned
-    // (and left streaming orphaned chunks) while it is still making progress.
-    const openFileRequest = (kind, { path = "", size = null, missingOk = false, timeoutMs = 60_000 } = {}) => {
-      const id = `f${endpoint.nextFileId++}`;
-      let request = null;
-      const promise = new Promise((resolve, reject) => {
-        request = {
-          id, kind, path, size, transferred: 0, startedAt: Date.now(),
-          missingOk, chunks: [], resolve, reject, timer: null, touch: null,
-        };
-        fileRequests.set(id, request);
+    // while it is still making progress.
+    const openFileRequest = (kind, method, params, { path: filePath = "", size = null, missingOk = false, timeoutMs = 60_000 } = {}) => {
+      const entry = connection.request(method, params, {
+        kind, path: filePath, size, missingOk, transferred: 0, startedAt: Date.now(), chunks: [], timer: null,
       });
-      request.touch = () => {
-        if (fileRequests.get(id) !== request) return;
-        clearTimeout(request.timer);
-        request.timer = setTimeout(() => {
-          if (fileRequests.get(id) !== request) return;
-          fileRequests.delete(id);
-          request.reject(new Error(`HostLink file ${kind} ${id} timed out after ${timeoutMs}ms without progress`));
+      const abort = new AbortController();
+      entry.abort = abort;
+      entry.promise.catch(() => {}).finally(() => abort.abort(new Error(`HostLink file ${kind} ${entry.id} ended`)));
+      entry.touch = () => {
+        if (entry.settled) return;
+        clearTimeout(entry.timer);
+        entry.timer = setTimeout(() => {
+          connection.cancel(entry.id, new Error(`HostLink file ${kind} ${entry.id} timed out after ${timeoutMs}ms without progress`));
         }, timeoutMs);
       };
-      request.touch();
-      return { id, promise, touch: request.touch, advance: (bytes) => { request.transferred += bytes; } };
+      entry.touch();
+      return entry;
     };
+
+    const fileError = (kind, error) => (error instanceof HostLinkRpcError
+      ? new Error(error.message || `HostLink file ${kind} failed with code ${error.code}`)
+      : error);
 
     const fileOps = Object.freeze({
       async readBytes(filePath, { missingOk = false } = {}) {
-        const request = openFileRequest("read", { path: String(filePath), missingOk });
-        await endpoint.sendAsync({ type: "file.read", id: request.id, path: String(filePath) });
-        return request.promise;
+        const entry = openFileRequest("read", "file.read", { path: String(filePath) }, { path: String(filePath), missingOk });
+        entry.onResult = (result) => {
+          const bytes = Buffer.concat(entry.chunks);
+          if (Number(result?.size) !== bytes.length) {
+            connection.settle(entry.id, new HostLinkRpcError(HOST_LINK_ERROR.protocol, `HostLink file read ${entry.id} announced ${result?.size} bytes but delivered ${bytes.length}`));
+            return;
+          }
+          connection.settle(entry.id, bytes, { isError: false });
+        };
+        entry.onError = (error) => {
+          if (error.code === HOST_LINK_ERROR.notFound && missingOk) connection.settle(entry.id, null, { isError: false });
+          else connection.settle(entry.id, fileError("read", error));
+        };
+        return entry.promise;
       },
       async writeBytes(filePath, value) {
         const bytes = Buffer.from(value);
-        const request = openFileRequest("write", { path: String(filePath), size: bytes.length });
-        await endpoint.sendAsync({ type: "file.write.open", id: request.id, path: String(filePath), size: bytes.length });
-        for (let offset = 0; offset < bytes.length; offset += HOST_LINK_FILE_CHUNK_BYTES) {
-          const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + HOST_LINK_FILE_CHUNK_BYTES));
-          await endpoint.sendAsync({ type: "file.write.data", id: request.id, data: encodeHostLinkBytes(chunk) });
-          request.advance(chunk.length);
-          request.touch();
-        }
-        await endpoint.sendAsync({ type: "file.write.commit", id: request.id });
-        request.touch();
-        await request.promise;
+        const entry = openFileRequest("write", "file.write", { path: String(filePath), size: bytes.length }, { path: String(filePath), size: bytes.length });
+        entry.onError = (error) => connection.settle(entry.id, fileError("write", error));
+        const sending = (async () => {
+          for (let offset = 0; offset < bytes.length; offset += HOST_LINK_CHUNK_BYTES) {
+            if (entry.settled) return;
+            const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + HOST_LINK_CHUNK_BYTES));
+            await connection.sendData(HOST_LINK_BINARY.file, entry.id, chunk, { signal: entry.abort.signal });
+            entry.transferred += chunk.length;
+            entry.touch();
+          }
+        })();
+        sending.catch((error) => connection.settle(entry.id, error));
+        await entry.promise;
       },
       async remove(filePath) {
-        const request = openFileRequest("remove");
-        await endpoint.sendAsync({ type: "file.remove", id: request.id, path: String(filePath) });
-        await request.promise;
+        const entry = openFileRequest("remove", "file.remove", { path: String(filePath) });
+        entry.onError = (error) => connection.settle(entry.id, fileError("remove", error));
+        await entry.promise;
       },
     });
 
-    const decoder = createHostLinkMessageDecoder((message) => {
-      const id = message?.id == null ? "" : String(message.id);
-      if (id && message?.type === "file.data") {
-        const request = fileRequests.get(id);
-        if (request?.kind === "read") {
-          const bytes = decodeHostLinkBytes(message.data);
-          request.chunks.push(bytes);
-          request.transferred += bytes.length;
-          request.touch();
-        }
-        return;
-      }
-      if (id && message?.type === "file.result") {
-        const request = fileRequests.get(id);
-        if (!request) return;
-        fileRequests.delete(id);
-        clearTimeout(request.timer);
-        const status = Number(message.status ?? 0);
-        if (status === 0) {
-          request.resolve(request.kind === "read" ? Buffer.concat(request.chunks) : undefined);
-        } else if (status === 44 && request.kind === "read" && request.missingOk) {
-          request.resolve(null);
-        } else {
-          request.reject(new Error(String(message.error || `HostLink file ${request.kind} failed with status ${status}`)));
-        }
-        return;
-      }
-      const stream = id ? streams.get(id) : null;
-      if (!stream) return;
-      if (message.type === "stream.data") {
-        const bytes = decodeHostLinkBytes(message.data);
-        if (bytes.length && !stream.proxy.destroyed) stream.proxy.write(bytes);
-        return;
-      }
-      if (message.type === "stream.exit" || message.type === "stream.error") {
-        stream.remoteClosed = true;
-        streams.delete(id);
-        if (!stream.proxy.destroyed) stream.proxy.end();
-      }
-    });
-
-    const transfers = () => [...fileRequests.values()]
-      .filter((request) => request.kind === "read" || request.kind === "write")
-      .map(({ id, kind, path, size, transferred, startedAt }) => ({
+    const transfers = () => [...connection.requests.values()]
+      .filter((entry) => entry.kind === "read" || entry.kind === "write")
+      .map(({ id, kind, path: filePath, size, transferred, startedAt }) => ({
         id,
         direction: kind,
-        path,
+        path: filePath,
         bytes: transferred,
         ...(size == null ? {} : { totalBytes: size }),
         startedAt,
       }));
 
+    connection.onBinary = ({ kind, channel, payload }) => {
+      if (kind === HOST_LINK_BINARY.shell) {
+        channels.get(channel)?.output(payload);
+        return;
+      }
+      if (kind === HOST_LINK_BINARY.file) {
+        const entry = connection.requests.get(channel);
+        if (entry?.kind !== "read") return;
+        entry.chunks.push(Buffer.from(payload));
+        entry.transferred += payload.length;
+        entry.touch();
+      }
+    };
+    connection.onNotification = (method, params) => {
+      if (method === "shell.exit") channels.get(Number(params?.channel))?.exited();
+    };
+
     const adapter = createHostLinkProfileAdapter({ name, shell, host, port: boundPort });
     attachConnectedProfile(name, adapter, {
       connectionId: endpoint.connectionId,
       shell,
-      files: true,
-      ...(supportsFileRpc ? { fileOps, transfers } : {}),
+      fileOps,
+      transfers,
       kind: "shell",
       language: shell === "pwsh" ? "powershell" : "shell",
       description: `connected HostLink ${shell} multiplexed profile`,
     });
     endpoints.set(name, endpoint);
-    wireSocketEndpoint(endpoint, socket, decoder, rest);
+    return endpoint;
   };
 
-  const acceptExecutionRemote = ({ name, language }, socket, rest) => {
+  const acceptExecutionRemote = ({ name, language }, ws, connection) => {
     replaceEndpoint(name);
-    const pending = new Map();
     const endpoint = {
       kind: "execution",
       name,
       language,
       shell: "",
       connectionId: newConnectionId(),
-      socket,
+      connection,
+      ws,
       connectedAt: Date.now(),
       busy: false,
-      nextRequestId: 1,
-      rejectPending(error) {
-        rejectAllPending(pending, error);
-      },
+      retire: (error, options) => retireSocketEndpoint(endpoint, error, options),
     };
 
-    const decoder = createHostLinkMessageDecoder((message) => {
-      settlePendingResult(pending, message);
-    });
-
     const execute = (source, { timeoutMs = 60_000 } = {}) => {
-      if (socket.destroyed) return Promise.reject(new Error(`HostLink profile ${name} is disconnected`));
-      const id = String(endpoint.nextRequestId++);
-      return new Promise((resolve, reject) => {
-        const effectiveTimeout = Math.max(1, Number(timeoutMs) || 60_000);
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(new Error(`HostLink execution ${id} timed out after ${effectiveTimeout}ms`));
-        }, effectiveTimeout);
-        pending.set(id, { resolve, reject, timer });
-        try {
-          socket.write(encodeHostLinkMessage({ type: "execute", id, source: String(source) }));
-        } catch (error) {
-          pending.delete(id);
-          clearTimeout(timer);
-          reject(error);
-        }
+      if (connection.closed) return Promise.reject(new Error(`HostLink profile ${name} is disconnected`));
+      const effectiveTimeout = Math.max(1, Number(timeoutMs) || 60_000);
+      const entry = connection.request("exec.run", { source: String(source) }, { kind: "exec" });
+      entry.timer = setTimeout(() => connection.cancel(entry.id, executionTimeoutError(entry.id, effectiveTimeout)), effectiveTimeout);
+      entry.onError = (error) => connection.settle(entry.id, error, { isError: false });
+      return entry.promise.then((outcome) => {
+        const mapped = executionOutcome(outcome);
+        if (mapped.reject) throw mapped.reject;
+        return mapped.resolve;
       });
     };
 
@@ -475,12 +367,12 @@ export async function startHostLinkServer({
       description: `connected ${language} interactive execution profile`,
     });
     endpoints.set(name, endpoint);
-
-    wireSocketEndpoint(endpoint, socket, decoder, rest);
+    return endpoint;
   };
 
   const handleHttpExecutionRequest = (req, res) => handleHttpExecution(req, res, {
     findSession: (sessionId) => httpSessions.get(sessionId),
+    retiredReason: (sessionId) => retiredHttpSessions.get(sessionId) || "",
     register: ({ name, language }) => {
       replaceEndpoint(name);
       const description = `connected ${language} interactive execution profile`;
@@ -496,36 +388,120 @@ export async function startHostLinkServer({
       endpoint.touch();
       return endpoint;
     },
-    remove: removeEndpoint,
+    close: (endpoint) => {
+      removeEndpoint(endpoint, new Error(`HostLink profile ${endpoint.name} closed its session`), { reason: "closed" });
+    },
   });
 
+  // A hello is the first message on every HostLink WebSocket. Until it is
+  // answered the remote sends nothing else.
+  const acceptRemote = (ws) => {
+    let endpoint = null;
+    const connection = createHostLinkConnection(ws, {
+      onBinary: (message) => endpoint?.connection.onBinary?.(message),
+      onNotification: (method, params) => endpoint?.connection.onNotification?.(method, params),
+      onRequest: (id, method, params) => {
+        if (endpoint || method !== "hostlink.hello") {
+          connection.abort(new Error("HostLink protocol error: unexpected request"), 1002, "unexpected request");
+          return;
+        }
+        clearTimeout(helloTimer);
+        const name = String(params?.profile || "").trim().toLowerCase();
+        const kind = String(params?.kind || "");
+        if (!PROFILE_RE.test(name)) {
+          connection.respondError(id, HOST_LINK_ERROR.invalidParams, "HostLink profile name must be lowercase letters, digits, and hyphens");
+          connection.close(1008, "invalid profile");
+          return;
+        }
+        try {
+          if (kind === "shell") {
+            endpoint = acceptShellRemote({ name, shell: normalizeHostLinkShell(params?.shell) }, ws, connection);
+          } else if (kind === "exec") {
+            const language = String(params?.language || "").trim().toLowerCase();
+            if (!LANGUAGE_RE.test(language)) throw new Error("HostLink execution language is invalid");
+            endpoint = acceptExecutionRemote({ name, language }, ws, connection);
+          } else {
+            throw new Error("HostLink hello kind must be shell or exec");
+          }
+        } catch (error) {
+          connection.respondError(id, HOST_LINK_ERROR.invalidParams, error.message);
+          connection.close(1008, "invalid hello");
+          return;
+        }
+        startHeartbeat(endpoint, ws);
+        connection.respond(id, { session: endpoint.connectionId });
+      },
+      onClose: () => {
+        clearTimeout(helloTimer);
+        if (endpoint) removeEndpoint(endpoint);
+      },
+    });
+    const helloTimer = setTimeout(() => connection.close(1008, "no hello"), 15_000);
+    helloTimer.unref?.();
+  };
+
+  // The local console proxy for one shell channel. Host picks the channel (the
+  // shell.open request id), so input pipelines right after the open; the
+  // channel outlives the request and ends with shell.exit or shell.close.
   const acceptMessageProxy = (endpoint, proxy, rest = Buffer.alloc(0)) => {
-    const id = `s${endpoint.nextStreamId++}`;
-    const stream = { id, proxy, remoteClosed: false };
-    endpoint.streams.set(id, stream);
-    proxy.write(`HOSTLINK/1 READY ${endpoint.shell}\n`);
-    endpoint.send({ type: "stream.open", id });
-
-    const sendData = (chunk) => {
-      if (!chunk?.length || endpoint.streams.get(id) !== stream) return;
-      endpoint.send({ type: "stream.data", id, data: encodeHostLinkBytes(chunk) });
+    const { connection, channels } = endpoint;
+    const channel = connection.allocateId();
+    const abort = new AbortController();
+    let ended = false;
+    const state = {
+      output(payload) {
+        if (payload.length && !proxy.destroyed) proxy.write(payload);
+      },
+      exited() {
+        if (ended) return;
+        ended = true;
+        channels.delete(channel);
+        abort.abort(new Error("HostLink shell exited"));
+        if (!proxy.destroyed) proxy.end();
+      },
+      close() {
+        state.exited();
+        proxy.destroy();
+      },
     };
-    const cleanup = () => {
-      if (endpoint.streams.get(id) !== stream) return;
-      endpoint.streams.delete(id);
-      if (!stream.remoteClosed && !endpoint.socket.destroyed) {
-        try { endpoint.send({ type: "stream.end", id }); } catch {}
-      }
+    channels.set(channel, state);
+    proxy.write(`HOSTLINK/2 READY ${endpoint.shell}\n`);
+    const opened = connection.request("shell.open", {}, { id: channel, kind: "shell" });
+    opened.promise.catch(() => state.close());
+
+    const sendInput = (chunk) => {
+      if (!chunk?.length || ended) return;
+      proxy.pause();
+      connection.lane(channel, async () => {
+        for (let offset = 0; offset < chunk.length && !ended; offset += HOST_LINK_CHUNK_BYTES) {
+          await connection.sendData(HOST_LINK_BINARY.shell, channel, chunk.subarray(offset, offset + HOST_LINK_CHUNK_BYTES), { signal: abort.signal });
+        }
+      }).then(() => { if (!ended) proxy.resume(); }, () => state.close());
+    };
+    const closeFromHost = () => {
+      if (ended) return;
+      ended = true;
+      channels.delete(channel);
+      // Queue behind pending input so the remote sees it before the close.
+      connection.lane(channel, async () => {
+        try { connection.notify("shell.close", { channel }); } catch {}
+      });
     };
 
-    proxy.on("data", sendData);
-    proxy.once("end", cleanup);
-    proxy.once("close", cleanup);
-    proxy.once("error", cleanup);
-    if (rest.length) sendData(rest);
+    proxy.on("data", sendInput);
+    proxy.once("end", closeFromHost);
+    proxy.once("close", closeFromHost);
+    proxy.once("error", closeFromHost);
+    if (rest.length) sendInput(Buffer.from(rest));
     proxy.resume();
   };
 
+  const webSocketServer = new WebSocketServer({
+    noServer: true,
+    clientTracking: false,
+    maxPayload: HOST_LINK_MAX_MESSAGE_BYTES,
+    handleProtocols: (protocols) => (protocols.has(HOST_LINK_SUBPROTOCOL) ? HOST_LINK_SUBPROTOCOL : false),
+  });
   const serverSockets = new Set();
   const server = http.createServer((req, res) => {
     let pathname;
@@ -541,9 +517,10 @@ export async function startHostLinkServer({
     // endpoint they point to accepts any origin anyway.
     if (pathname === HOST_LINK_HTTP_EXEC_PATH || INTERACTIVE_BOOTSTRAP_PATHS.has(pathname)) {
       res.setHeader("access-control-allow-origin", "*");
+      if (pathname === HOST_LINK_HTTP_EXEC_PATH) res.setHeader("access-control-expose-headers", "hostlink-session");
       if (req.method === "OPTIONS") {
-        res.setHeader("access-control-allow-methods", pathname === HOST_LINK_HTTP_EXEC_PATH ? "POST" : "GET");
-        res.setHeader("access-control-allow-headers", "content-type");
+        res.setHeader("access-control-allow-methods", pathname === HOST_LINK_HTTP_EXEC_PATH ? "POST, DELETE" : "GET");
+        res.setHeader("access-control-allow-headers", "content-type, hostlink-session");
         res.setHeader("access-control-max-age", "600");
         res.statusCode = 204;
         res.end();
@@ -551,8 +528,8 @@ export async function startHostLinkServer({
       }
     }
     if (pathname === HOST_LINK_HTTP_EXEC_PATH) {
-      if (req.method !== "POST") {
-        sendText(res, "Method Not Allowed\n", { status: 405, headers: { allow: "POST" } });
+      if (req.method !== "POST" && req.method !== "DELETE") {
+        sendText(res, "Method Not Allowed\n", { status: 405, headers: { allow: "POST, DELETE" } });
         return;
       }
       void handleHttpExecutionRequest(req, res);
@@ -658,17 +635,16 @@ export async function startHostLinkServer({
         writeHttpError(socket, "426 Upgrade Required", "HostLink requires a WebSocket Upgrade", { Upgrade: "websocket" });
         return;
       }
-      let stream;
-      try {
-        stream = await acceptWebSocketUpgrade(req, socket, head);
-        const { line, rest } = await readHandshakeLine(stream);
-        const handshake = parseRemoteHandshake(line);
-        if (handshake.kind === "execution") acceptExecutionRemote(handshake, stream, rest);
-        else acceptMessageShellRemote(handshake, stream, rest);
-      } catch {
-        if (stream) stream.destroy();
-        else socket.destroy();
+      // ws selects a subprotocol only when one is offered, so a client
+      // without hostlink.v2 is refused here, before the upgrade.
+      if (!offeredSubprotocols(req).includes(HOST_LINK_SUBPROTOCOL)) {
+        writeHttpError(socket, "426 Upgrade Required", `HostLink requires the WebSocket subprotocol ${HOST_LINK_SUBPROTOCOL}; download a current bootstrap from ${HOST_LINK_PUBLIC_PREFIX}/`, {
+          Upgrade: "websocket",
+          "Sec-WebSocket-Protocol": HOST_LINK_SUBPROTOCOL,
+        });
+        return;
       }
+      webSocketServer.handleUpgrade(req, socket, head, (ws) => acceptRemote(ws));
       return;
     }
 
@@ -685,7 +661,7 @@ export async function startHostLinkServer({
         return;
       }
       const endpoint = endpoints.get(name);
-      if (!endpoint || endpoint.disconnected || endpoint.socket?.destroyed) {
+      if (!endpoint || endpoint.transport === "http-poll" || endpoint.connection?.closed) {
         writeHttpError(socket, "404 Not Found", "HostLink profile not connected");
         return;
       }
@@ -736,8 +712,7 @@ export async function startHostLinkServer({
       closed = true;
       for (const endpoint of endpoints.values()) {
         detachConnectedProfile(endpoint.name, endpoint.connectionId);
-        endpoint.closeTransport?.();
-        endpoint.socket?.destroy?.();
+        endpoint.retire?.(new Error("HostLink server closed"), { reason: "" });
       }
       endpoints.clear();
       httpSessions.clear();

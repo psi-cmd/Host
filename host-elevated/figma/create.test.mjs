@@ -51,10 +51,11 @@ test("bridge routes replies to pinned sessions and rejects disconnected clients"
     const ws=new WebSocket("ws://127.0.0.1:"+port+"/host-figma");
     ws.binaryType="arraybuffer";
     await new Promise((res,rej)=>{ws.onopen=res;ws.onerror=rej;});
-    ws.send(JSON.stringify({type:"hello",session,fileName:session})+"\n");
+    ws.send(JSON.stringify({type:"hello",session,fileName:session}));
     ws.onmessage=e=>{
-      const msg=JSON.parse(new TextDecoder().decode(e.data));
-      ws.send(JSON.stringify({type:"result",id:msg.id,status:0,value:session+":"+msg.source})+"\n");
+      assert.equal(typeof e.data,"string","the bridge sends text messages");
+      const msg=JSON.parse(e.data);
+      ws.send(JSON.stringify({type:"result",id:msg.id,status:0,value:session+":"+msg.source}));
     };
     return ws;
   }
@@ -69,4 +70,41 @@ test("bridge routes replies to pinned sessions and rejects disconnected clients"
   for(let i=0;i<40&&bridge.list().length>1;i++)await delay(25);
   assert.throws(()=>bridge.execute("a","three"),/not connected/);
   assert.equal((await bridge.execute("b","four")).value,"b:four");
+});
+
+test("bridge frames one JSON object per WebSocket message, with no newline framing",async t=>{
+  const bridge=createBridge({port:0,host:"127.0.0.1"});
+  t.after(()=>bridge.close());
+  const port=await bridge.start();
+  const ws=new WebSocket("ws://127.0.0.1:"+port+"/host-figma");
+  t.after(()=>ws.close());
+  await new Promise((res,rej)=>{ws.onopen=res;ws.onerror=rej;});
+  const received=[];
+  ws.onmessage=e=>{
+    received.push(e.data);
+    const msg=JSON.parse(e.data);
+    // A source with newlines and a value with newlines must survive intact.
+    ws.send(JSON.stringify({type:"result",id:msg.id,status:0,value:msg.source+"\n-done\n"}));
+  };
+  ws.send(JSON.stringify({type:"hello",session:"s",fileName:"f"}));
+  for(let i=0;i<40&&bridge.list().length<1;i++)await delay(25);
+  const result=await bridge.execute("s","line1\nline2\n");
+  assert.equal(result.value,"line1\nline2\n\n-done\n");
+  assert.equal(received.length,1);
+  assert.equal(typeof received[0],"string");
+  assert.ok(!received[0].endsWith("\n"),"no trailing newline framing");
+  assert.equal(JSON.parse(received[0]).source,"line1\nline2\n");
+});
+
+test("bridge closes a connection that sends a message that is not JSON",async t=>{
+  const bridge=createBridge({port:0,host:"127.0.0.1"});
+  t.after(()=>bridge.close());
+  const port=await bridge.start();
+  const ws=new WebSocket("ws://127.0.0.1:"+port+"/host-figma");
+  await new Promise((res,rej)=>{ws.onopen=res;ws.onerror=rej;});
+  const closed=new Promise(res=>{ws.onclose=e=>res(e.code);});
+  // Two objects joined by a newline are one invalid message, not two.
+  ws.send(JSON.stringify({type:"hello",session:"x"})+"\n"+JSON.stringify({type:"hello",session:"y"}));
+  assert.equal(await closed,1007);
+  assert.equal(bridge.list().length,0);
 });

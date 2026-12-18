@@ -39,7 +39,7 @@ else
 @@NATIVE_CASES@@
   esac
   if [ -z "$NATIVE_URL" ] || [ -z "$NATIVE_SHA256" ]; then
-    echo "HostLink native helper $NATIVE_TARGET is not published by this server" >&2
+    echo "HostLink needs Python 3 here: this server publishes no HostLink/2 helper for $NATIVE_TARGET yet. On a fresh Mac, install the Command Line Tools (xcode-select --install) to get python3." >&2
     exit 127
   fi
   if ! command -v curl >/dev/null 2>&1; then

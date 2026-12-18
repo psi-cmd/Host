@@ -1,10 +1,5 @@
 import { applyChunksToText, parsePatch } from "./v4a.mjs";
-import { normalizeHostLinkShell } from "./link-profile.mjs";
-import { psSingleQuote, shSingleQuote } from "./shell-quote.mjs";
 import { assertReplaceArgs, replaceExactText } from "./text-replace.mjs";
-
-const REMOTE_MISSING_STATUS = 44;
-const REMOTE_IO_OUTPUT_CHARS = 12_000_000;
 
 function byteLength(text) {
   return Buffer.byteLength(String(text), "utf8");
@@ -22,78 +17,6 @@ function normalizePath(filePath) {
   if (!value) throw new Error("HostLink file path must be non-empty");
   if (value.includes("\0")) throw new Error("HostLink file path must not contain NUL");
   return value;
-}
-
-function encodedBody(body) {
-  return Buffer.from(String(body), "utf8").toString("base64");
-}
-
-export function hostLinkReadTextCommand(shell, filePath) {
-  const normalized = normalizeHostLinkShell(shell);
-  const p = normalizePath(filePath);
-  if (normalized === "pwsh") {
-    return [
-      `$p = ${psSingleQuote(p)}`,
-      `if (-not [IO.File]::Exists($p)) { exit ${REMOTE_MISSING_STATUS} }`,
-      `[Console]::Write([Convert]::ToBase64String([IO.File]::ReadAllBytes($p)))`,
-    ].join("; ");
-  }
-  const qp = shSingleQuote(p);
-  return `p=${qp}; if [ ! -f "$p" ]; then exit ${REMOTE_MISSING_STATUS}; fi; base64 < "$p" | tr -d '\\r\\n'`;
-}
-
-export function hostLinkWriteTextCommand(shell, filePath, body) {
-  const normalized = normalizeHostLinkShell(shell);
-  const p = normalizePath(filePath);
-  const b64 = encodedBody(body);
-  if (normalized === "pwsh") {
-    return [
-      `$p = ${psSingleQuote(p)}`,
-      `$dir = [IO.Path]::GetDirectoryName($p)`,
-      `if ($dir) { [IO.Directory]::CreateDirectory($dir) | Out-Null }`,
-      `$tmp = $p + '.hostlink.' + $PID`,
-      `try { [IO.File]::WriteAllBytes($tmp, [Convert]::FromBase64String('${b64}')); Move-Item -LiteralPath $tmp -Destination $p -Force } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } }`,
-    ].join("; ");
-  }
-  const qp = shSingleQuote(p);
-  const qdata = shSingleQuote(b64);
-  return [
-    `p=${qp}`,
-    `d=${'${p%/*}'}`,
-    `if [ "$d" = "$p" ]; then d=.; elif [ -z "$d" ]; then d=/; fi`,
-    `mkdir -p "$d" || exit $?`,
-    `tmp="${'${p}'}.hostlink.$$"`,
-    `data=${qdata}`,
-    `if printf '%s' "$data" | base64 -d > "$tmp" 2>/dev/null; then :; elif printf '%s' "$data" | base64 -D > "$tmp" 2>/dev/null; then :; else rm -f "$tmp"; exit 45; fi`,
-    `mv -f "$tmp" "$p"`,
-  ].join("; ");
-}
-
-export function hostLinkDeleteCommand(shell, filePath) {
-  const normalized = normalizeHostLinkShell(shell);
-  const p = normalizePath(filePath);
-  if (normalized === "pwsh") {
-    return `$p = ${psSingleQuote(p)}; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }`;
-  }
-  return `p=${shSingleQuote(p)}; if [ -e "$p" ] || [ -L "$p" ]; then rm -f "$p"; fi`;
-}
-
-function commandFailure(label, result) {
-  const detail = String(result?.stderr || result?.stdout || `exit ${result?.status ?? "unknown"}`).trim();
-  const error = new Error(`${label}: ${detail || "remote command failed"}`);
-  error.name = "HostLinkFileError";
-  return error;
-}
-
-function decodeRemoteText(result, filePath) {
-  if (result?.stdoutTruncated || result?.outputTruncated) {
-    throw new Error(`HostLink read output was truncated for ${filePath}`);
-  }
-  const b64 = String(result?.stdout || "").trim();
-  if (b64 && (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 !== 0)) {
-    throw new Error(`HostLink read returned invalid base64 for ${filePath}`);
-  }
-  return Buffer.from(b64, "base64").toString("utf8");
 }
 
 export async function applyHostLinkPatch(v4aText, backend) {
@@ -164,32 +87,10 @@ export async function applyHostLinkPatch(v4aText, backend) {
   return { added, modified, deleted };
 }
 
-export function createHostLinkFileOps({ shell, execute, fileOps = null }) {
-  const normalized = normalizeHostLinkShell(shell);
-  if (!fileOps && typeof execute !== "function") throw new TypeError("HostLink file ops require execute(command, options)");
-  const run = async (command, label, { maxOutputChars = 20000 } = {}) => {
-    const result = await execute(command, { maxOutputChars });
-    return { result, label };
-  };
-  const shellBackend = {
-    async readOptional(filePath) {
-      const { result } = await run(hostLinkReadTextCommand(normalized, filePath), `HostLink read failed for ${filePath}`, {
-        maxOutputChars: REMOTE_IO_OUTPUT_CHARS,
-      });
-      if (result?.status === REMOTE_MISSING_STATUS) return null;
-      if (result?.status !== 0 || result?.error) throw commandFailure(`HostLink read failed for ${filePath}`, result);
-      return decodeRemoteText(result, filePath);
-    },
-    async write(filePath, body) {
-      const { result } = await run(hostLinkWriteTextCommand(normalized, filePath, body), `HostLink write failed for ${filePath}`);
-      if (result?.status !== 0 || result?.error) throw commandFailure(`HostLink write failed for ${filePath}`, result);
-    },
-    async remove(filePath) {
-      const { result } = await run(hostLinkDeleteCommand(normalized, filePath), `HostLink delete failed for ${filePath}`);
-      if (result?.status !== 0 || result?.error) throw commandFailure(`HostLink delete failed for ${filePath}`, result);
-    },
-  };
-  const backend = fileOps ? {
+/** Host file operations over a remote's file RPC (`fileOps`: readBytes, writeBytes, remove). */
+export function createHostLinkFileOps({ fileOps }) {
+  if (!fileOps) throw new TypeError("HostLink file ops require the remote's file RPC");
+  const backend = {
     async readBytesOptional(filePath) {
       const value = await fileOps.readBytes(normalizePath(filePath), { missingOk: true });
       return value == null ? null : normalizeBytes(value);
@@ -206,15 +107,6 @@ export function createHostLinkFileOps({ shell, execute, fileOps = null }) {
     },
     async remove(filePath) {
       await fileOps.remove(normalizePath(filePath));
-    },
-  } : {
-    ...shellBackend,
-    async readBytesOptional(filePath) {
-      const text = await shellBackend.readOptional(filePath);
-      return text == null ? null : Buffer.from(text, "utf8");
-    },
-    async writeBytes(filePath, bytes) {
-      await shellBackend.write(filePath, normalizeBytes(bytes).toString("utf8"));
     },
   };
   return Object.freeze({

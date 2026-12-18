@@ -48,13 +48,13 @@ test("HostLink serves newly added and replaced native helper files without resta
   assert.equal(missing.status, 404);
 
   const added = Buffer.from("added-after-start\n");
-  await fsp.writeFile(path.join(nativeDir, "new-target.v3"), added);
+  await fsp.writeFile(path.join(nativeDir, "new-target.v4"), added);
   const first = await get({ port: server.port, requestPath: "/host-link/bin/new-target" });
   assert.equal(first.status, 200);
   assert.deepEqual(first.body, added);
 
   const windowsV1 = Buffer.from("windows-helper-v1\n");
-  await fsp.writeFile(path.join(nativeDir, "windows-x86_64.v3.exe"), windowsV1);
+  await fsp.writeFile(path.join(nativeDir, "windows-x86_64.v4.exe"), windowsV1);
   const cmdV1 = await get({ port: server.port, requestPath: "/host-link/connect.cmd" });
   const cmdTextV1 = cmdV1.body.toString("utf8");
   assert.equal(cmdV1.status, 200);
@@ -63,7 +63,7 @@ test("HostLink serves newly added and replaced native helper files without resta
   assert.match(cmdTextV1, new RegExp(crypto.createHash("sha256").update(windowsV1).digest("hex")));
 
   const windowsV2 = Buffer.from("windows-helper-v2\n");
-  await fsp.writeFile(path.join(nativeDir, "windows-x86_64.v3.exe"), windowsV2);
+  await fsp.writeFile(path.join(nativeDir, "windows-x86_64.v4.exe"), windowsV2);
   const cmdV2 = await get({ port: server.port, requestPath: "/host-link/connect.cmd" });
   assert.match(
     cmdV2.body.toString("utf8"),
@@ -76,7 +76,7 @@ test("HostLink serves newly added and replaced native helper files without resta
 test("Windows native HostLink helper exposes a cmd shell without PowerShell", {
   skip: process.platform !== "win32",
 }, async (t) => {
-  const helper = fileURLToPath(new URL("./native-bin/windows-x86_64.v3.exe", import.meta.url));
+  const helper = fileURLToPath(new URL("./native-bin/windows-x86_64.v4.exe", import.meta.url));
   try {
     await fsp.access(helper);
   } catch {
@@ -146,7 +146,7 @@ test("Windows native HostLink helper exposes a cmd shell without PowerShell", {
 test("connect.cmd bootstraps the native Windows helper without PowerShell", {
   skip: process.platform !== "win32",
 }, async (t) => {
-  const helper = fileURLToPath(new URL("./native-bin/windows-x86_64.v3.exe", import.meta.url));
+  const helper = fileURLToPath(new URL("./native-bin/windows-x86_64.v4.exe", import.meta.url));
   try {
     await fsp.access(helper);
   } catch {
@@ -212,7 +212,7 @@ test("connect.cmd bootstraps the native Windows helper without PowerShell", {
   assert.equal(result.status, 0);
   assert.match(result.stdout, /cmd-bootstrap-ok/);
 
-  const cachePath = path.join(tempDir, "windows-x86_64.v3.exe");
+  const cachePath = path.join(tempDir, "windows-x86_64.v4.exe");
   const [cachedHelper, sourceHelper] = await Promise.all([
     fsp.readFile(cachePath),
     fsp.readFile(helper),

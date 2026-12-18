@@ -3,17 +3,12 @@ import assert from "node:assert/strict";
 import {
   applyHostLinkPatch,
   createHostLinkFileOps,
-  hostLinkDeleteCommand,
-  hostLinkReadTextCommand,
-  hostLinkWriteTextCommand,
 } from "./link-files.mjs";
-import { resolveHostEnvironment } from "./environments.mjs";
 import {
   attachConnectedProfile,
   detachConnectedProfile,
   runHostEdit,
 } from "./runtime.mjs";
-import { missingRequirement } from "./testing/requirements.mjs";
 
 function memoryBackend(seed = {}) {
   const files = new Map(Object.entries(seed));
@@ -36,21 +31,6 @@ function memoryBackend(seed = {}) {
     },
   };
 }
-
-test("HostLink shell file commands keep payload bytes out of shell syntax", () => {
-  const body = "'single' \"double\" `tick` ${literal}\nsecond\n";
-  const sh = hostLinkWriteTextCommand("sh", "/tmp/a b.txt", body);
-  const pwsh = hostLinkWriteTextCommand("pwsh", "C:\\Temp\\a b.txt", body);
-  assert.doesNotMatch(sh, /single|double|literal/);
-  assert.doesNotMatch(pwsh, /single|double|literal/);
-  assert.match(sh, /base64 -d/);
-  assert.match(sh, /base64 -D/);
-  assert.match(pwsh, /FromBase64String/);
-  assert.match(hostLinkReadTextCommand("sh", "/tmp/a b.txt"), /base64/);
-  assert.match(hostLinkReadTextCommand("pwsh", "C:\\Temp\\a b.txt"), /ToBase64String/);
-  assert.match(hostLinkDeleteCommand("sh", "/tmp/a b.txt"), /rm -f/);
-  assert.match(hostLinkDeleteCommand("pwsh", "C:\\Temp\\a b.txt"), /Remove-Item/);
-});
 
 test("HostLink V4A patch preflights then applies add update delete and move", async () => {
   const backend = memoryBackend({
@@ -130,7 +110,7 @@ function memoryFileOps(seed = {}) {
 
 test("HostLink replace keeps host.replace's exact-match contract", async () => {
   const fileOps = memoryFileOps({ "/r/a.txt": "one two one\n", "/r/b.txt": "alpha\n" });
-  const ops = createHostLinkFileOps({ shell: "sh", fileOps });
+  const ops = createHostLinkFileOps({ fileOps });
   const text = (path) => fileOps.files.get(path).toString("utf8");
 
   assert.deepEqual(await ops.replace("/r/b.txt", "alpha", "beta"), { path: "/r/b.txt", bytes: 5, replaced: 1 });
@@ -156,25 +136,14 @@ test("HostLink replace keeps host.replace's exact-match contract", async () => {
   assert.equal(text("/r/a.txt"), "1 two 1\n");
 });
 
-test("host.replace routes to a connected profile instead of the Host filesystem", { skip: missingRequirement("git-bash") }, async (t) => {
+test("host.replace routes to a connected profile instead of the Host filesystem", async (t) => {
   const name = "replace-files-test";
   const connectionId = "replace-files-test-connection";
-  const shellExe = process.platform === "win32"
-    ? resolveHostEnvironment({ on: "windows-bash" }).exe
-    : "/bin/sh";
-  const shellArgs = process.platform === "win32"
-    ? (command) => ["--noprofile", "--norc", "-c", command]
-    : (command) => ["-c", command];
-  attachConnectedProfile(name, {
-    description: "test connected sh profile",
-    oneShot(command) {
-      return { exe: shellExe, args: shellArgs(command) };
-    },
-  }, { connectionId, shell: "sh" });
+  const fileOps = memoryFileOps({});
+  attachConnectedProfile(name, { description: "test connected profile", execute() { throw new Error("no shell in this test"); } }, { connectionId, shell: "sh", fileOps });
   t.after(() => detachConnectedProfile(name, connectionId));
 
-  const dir = `/tmp/host-link-replace-${process.pid}`;
-  const file = `${dir}/CMakeLists.txt`;
+  const file = "/remote/CMakeLists.txt";
   const on = JSON.stringify({ on: name });
   const source = [
     `! ${name} write ${file}`,
@@ -185,36 +154,25 @@ test("host.replace routes to a connected profile instead of the Host filesystem"
     `const replaced = await host.replace(${on}, ${JSON.stringify(file)}, "set(ARCH", "list(APPEND ARCH");`,
     "let ambiguous = null;",
     `try { await host.replace(${on}, ${JSON.stringify(file)}, "ARCH", "X"); } catch (error) { ambiguous = error.code; }`,
-    `const read = await host.run({ on: ${JSON.stringify(name)} }, ${JSON.stringify(`cat < '${file}'`)});`,
-    `await host.run({ on: ${JSON.stringify(name)} }, ${JSON.stringify(`rm -rf '${dir}'`)});`,
-    "return { replaced, ambiguous, text: read.stdout };",
+    `const read = await host.read(${on}, ${JSON.stringify(file)});`,
+    "return { replaced, ambiguous, text: read.text };",
   ].join("\n");
   const result = await runHostEdit(source);
   assert.equal(result.error ?? null, null);
   assert.deepEqual(result.value.replaced, { path: file, bytes: 58, replaced: 1 });
   assert.equal(result.value.ambiguous, "HOST_REPLACE_AMBIGUOUS_MATCH");
   assert.equal(result.value.text, "if(TQLLM_BW)\n  list(APPEND ARCH ${TQLLM_BW_ARCH})\nendif()\n");
+  assert.equal(fileOps.files.get(file).toString("utf8"), result.value.text);
 });
 
-test("connected profile raw bang write and patch lower through the profile shell", { skip: missingRequirement("git-bash") }, async (t) => {
+test("connected profile raw bang write and patch go through its file RPC", async (t) => {
   const name = "bang-files-test";
   const connectionId = "bang-files-test-connection";
-  const shellExe = process.platform === "win32"
-    ? resolveHostEnvironment({ on: "windows-bash" }).exe
-    : "/bin/sh";
-  const shellArgs = process.platform === "win32"
-    ? (command) => ["--noprofile", "--norc", "-c", command]
-    : (command) => ["-c", command];
-  attachConnectedProfile(name, {
-    description: "test connected sh profile",
-    oneShot(command) {
-      return { exe: shellExe, args: shellArgs(command) };
-    },
-  }, { connectionId, shell: "sh" });
+  const fileOps = memoryFileOps({});
+  attachConnectedProfile(name, { description: "test connected profile", execute() { throw new Error("no shell in this test"); } }, { connectionId, shell: "sh", fileOps });
   t.after(() => detachConnectedProfile(name, connectionId));
 
-  const dir = `/tmp/host-link-bang-files-${process.pid}`;
-  const file = `${dir}/raw body.txt`;
+  const file = "/remote/raw body.txt";
   const source = [
     `! ${name} write ${file}`,
     "'single' \"double\" `tick` ${literal}",
@@ -226,57 +184,15 @@ test("connected profile raw bang write and patch lower through the profile shell
     "@@",
     "-old",
     "+new",
-    "*** Add File: /tmp/host-link-bang-files-added.txt",
+    "*** Add File: /remote/added.txt",
     "+added",
     "*** End Patch",
     "! <EOF>",
-    `const row = host.profiles.get(${JSON.stringify(name)});`,
-    `const read = await host.run({ on: ${JSON.stringify(name)} }, ${JSON.stringify(`cat < '${file}'`)});`,
-    `await host.run({ on: ${JSON.stringify(name)} }, ${JSON.stringify(`rm -rf '${dir}' /tmp/host-link-bang-files-added.txt`)});`,
-    "return { row, status: read.status, text: read.stdout };",
+    `return host.profiles.get(${JSON.stringify(name)});`,
   ].join("\n");
   const result = await runHostEdit(source);
-  assert.deepEqual(result.value.row.capabilities, ["run", "write", "replace", "patch"]);
-  assert.equal(result.value.status, 0);
-  assert.equal(result.value.text, "'single' \"double\" `tick` ${literal}\nnew\n");
-});
-
-test("connected pwsh profile raw bang write and patch use built-in PowerShell file primitives", { skip: process.platform !== "win32" || missingRequirement("pwsh") }, async (t) => {
-  const name = "bang-files-pwsh-test";
-  const connectionId = "bang-files-pwsh-test-connection";
-  attachConnectedProfile(name, {
-    description: "test connected pwsh profile",
-    oneShot(command) {
-      return {
-        exe: "pwsh.exe",
-        args: ["-NoLogo", "-NoProfile", "-Command", command],
-      };
-    },
-  }, { connectionId, shell: "pwsh" });
-  t.after(() => detachConnectedProfile(name, connectionId));
-
-  const root = String(process.env.TEMP || "C:/Windows/Temp").replaceAll("\\", "/");
-  const dir = `${root}/host-link-pwsh-files-${process.pid}`;
-  const file = `${dir}/raw body.txt`;
-  const source = [
-    `! ${name} write ${file}`,
-    "alpha ${literal}",
-    "old",
-    "! <EOF>",
-    `! ${name} patch`,
-    "*** Begin Patch",
-    `*** Update File: ${file}`,
-    "@@",
-    "-old",
-    "+new",
-    "*** End Patch",
-    "! <EOF>",
-    `const read = await host.run({ on: ${JSON.stringify(name)} }, ${JSON.stringify(`[Console]::Write([IO.File]::ReadAllText('${file.replaceAll("'", "''")}'))`)});`,
-    `await host.run({ on: ${JSON.stringify(name)} }, ${JSON.stringify(`Remove-Item -LiteralPath '${dir.replaceAll("'", "''")}' -Recurse -Force`)});`,
-    "return { row: host.profiles.get('bang-files-pwsh-test'), status: read.status, text: read.stdout };",
-  ].join("\n");
-  const result = await runHostEdit(source);
-  assert.deepEqual(result.value.row.capabilities, ["run", "write", "replace", "patch"]);
-  assert.equal(result.value.status, 0);
-  assert.equal(result.value.text, "alpha ${literal}\nnew\n");
+  assert.equal(result.error ?? null, null);
+  assert.deepEqual(result.value.capabilities, ["run", "console", "read", "readBytes", "write", "writeBytes", "replace", "patch"]);
+  assert.equal(fileOps.files.get(file).toString("utf8"), "'single' \"double\" `tick` ${literal}\nnew\n");
+  assert.equal(fileOps.files.get("/remote/added.txt").toString("utf8"), "added\n");
 });
