@@ -5,6 +5,7 @@
   "requires": [
     {
       "kind": "platform",
+      "doc": "docs/setup/capabilities.md#solidworks",
       "name": "win32",
       "hint": "SOLIDWORKS automation runs on Windows."
     }

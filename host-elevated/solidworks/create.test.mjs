@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import create, { profileResult, checkCodeBase, dependencyError } from "./create.mjs";
+test("open identifies a missing COM client before starting SOLIDWORKS", async () => {
+  const sw = create({ host: {}, cacheDir: "solidworks-test-cache" }, { winax: "solidworks-test-cache/missing-winax" });
+  await assert.rejects(sw.open(), process.platform === "win32" && process.arch === "x64"
+    ? { code: "HOST_SW_WINAX_MISSING", message: /HOST_SW_WINAX/ }
+    : { code: "HOST_SW_PLATFORM", message: /Windows x64/ });
+});
 test("maps SwPy JSON value and stdout", () => {
   assert.deepEqual(profileResult({ok:true,stdout:"hello\n",result:"42",value:42}),{status:0,stdout:"hello\n",stderr:"",value:42,error:null});
   assert.equal(profileResult({ok:true,result:"<COM object>"}).value,"<COM object>");

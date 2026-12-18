@@ -1,12 +1,10 @@
-# Telegram (user-account MTProto)
+# Telegram user accounts
 
-User-account Telegram message search and messaging via teleproto. Writes are performed as the logged-in Telegram **user**, not as a bot. This capability does not join chats, forward messages, mark messages as read, or subscribe to updates. It uses Telegram's server-side search; Agent semantic relevance ranking remains outside the capability.
+Writes are performed as the logged-in Telegram **user**, not as a bot. This capability does not join chats, forward messages, mark messages as read, or subscribe to updates. It uses Telegram's server-side search; Agent semantic relevance ranking remains outside the capability.
 
-Setup once from the Host repository:
+For first-time setup see `docs/setup/capabilities.md#telegram`. If the session expires or the key is revoked, have the operator run `npm run telegram:login` in a terminal. A configured `TELEGRAM_SESSION` takes precedence over the new login.
 
-1. Create a Telegram API app at https://my.telegram.org and add `TELEGRAM_API_ID=<numeric id>` and `TELEGRAM_API_HASH=<hash>` to the ignored `secrets.env` file. These are Telegram **user API** credentials, not a bot token.
-2. Run `npm run telegram:login` in an interactive terminal. Enter phone, verification code and 2FA password when prompted. **Login always uses a fresh authorization**, even if the previous cached key was revoked (`AuthKeyDuplicatedError`); it overwrites the ignored `.cache/host-elevated/telegram/session.txt` only after success. Alternatively supply `TELEGRAM_SESSION` in `secrets.env` instead of the cached file for ordinary usage, but remove that override before running the login script because it otherwise takes precedence over the newly saved session.
-3. Load via `host.ns.tg = await host.elevated.load("telegram")`. Startup is lazy; `status()` does not contact Telegram. **Before reloading an already-connected capability, call `await host.ns.tg.disconnect()` first**. Do not open multiple MTProto clients using the same StringSession concurrently: Telegram can invalidate the shared auth key (`AuthKeyDuplicatedError`), requiring interactive login again. Coordinate session ownership across active Host flows.
+Load via `host.ns.tg = await host.elevated.load("telegram")`. Startup is lazy; `status()` does not contact Telegram. **Before reloading an already-connected capability, call `await host.ns.tg.disconnect()` first**. Do not open multiple clients using the same session concurrently: Telegram can invalidate the shared auth key (`AuthKeyDuplicatedError`), requiring interactive login again. Coordinate session ownership across active Host flows.
 
 Public surface:
 

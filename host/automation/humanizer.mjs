@@ -1,15 +1,24 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { makeRng, generateRandomSeed, planMove, planClick, planWheel, planType } from "@jwriter20/myuri";
+import { HostError } from "../errors.mjs";
 import { applyDeadlineGate } from "../apply/gate.mjs";
+
+let planner;
+function inputPlanner() {
+  return planner ??= import("@jwriter20/myuri").catch((cause) => {
+    planner = undefined;
+    if (cause.code !== "ERR_MODULE_NOT_FOUND") throw cause;
+    throw new HostError("HOST_BROWSER_UNAVAILABLE", "Humanized input needs @jwriter20/myuri. Run npm install in the Host repository or set host.humanize = false (see docs/setup/browser.md).", { cause });
+  });
+}
 
 export function humanizeEnabled(override) {
   return override ?? (applyDeadlineGate.getStore()?.hostApi?.humanize !== false);
 }
 
 const streams = new WeakMap();
-function rngFor(owner) {
+function rngFor(owner, { makeRng, generateRandomSeed }) {
   let rng = streams.get(owner);
   if (!rng) {
     rng = makeRng(generateRandomSeed());
@@ -29,16 +38,18 @@ async function play(steps, at, dispatch, wait) {
 
 async function move(owner, from, to, dispatch, wait, dragging = false) {
   if (from.x === to.x && from.y === to.y) return dispatch(to);
-  const points = planMove(from, to, rngFor(owner), dragging ? { overshoot: false } : {});
+  const api = await inputPlanner();
+  const points = api.planMove(from, to, rngFor(owner, api), dragging ? { overshoot: false } : {});
   return play(points, p => p.t, dispatch, wait);
 }
 
 // Preserve the requested displacement and axis. Myuri supplies the timing
 // and distribution, not a different scroll target or modifier chord.
 async function wheel(owner, dx, dy, dispatch, wait) {
+  const api = await inputPlanner();
   for (const [axis, delta] of [["y", dy], ["x", dx]]) {
     if (!delta) continue;
-    const events = planWheel(0, delta, rngFor(owner)).filter(s => s[0] === "wheel");
+    const events = api.planWheel(0, delta, rngFor(owner, api)).filter(s => s[0] === "wheel");
     const total = events.reduce((n, s) => n + s[2], 0);
     if (!total) {
       await dispatch(axis === "x" ? delta : 0, axis === "y" ? delta : 0);
@@ -85,7 +96,8 @@ export function installPlaywrightHumanizer(browser) {
     if (!enabled(this)) return rawClick.call(this, progress, x, y, options);
     const { delay, clickCount = 1 } = options;
     await this.move(progress, x, y, { forClick: true });
-    const plan = planClick(rngFor(this), { clickCount });
+    const api = await inputPlanner();
+    const plan = api.planClick(rngFor(this, api), { clickCount });
     await progress.wait(plan.dwellMs);
     const start = performance.now();
     for (const [i, [down, up]] of plan.presses.entries()) {
@@ -116,7 +128,8 @@ export function installPlaywrightHumanizer(browser) {
     if (!enabled(this) || options?.delay != null || this._pressedKeys.size ||
         /[\u0000-\u001f\u007f]/u.test(text))
       return rawType.call(this, progress, text, options);
-    const steps = planType(text, rngFor(this), { mistakeMultiplier: 0 });
+    const api = await inputPlanner();
+    const steps = api.planType(text, rngFor(this, api), { mistakeMultiplier: 0 });
     return play(steps, s => s[0], async ([, kind, key]) => {
       if (kind === "insert") await this.insertText(progress, key);
       else await this[kind](progress, key);
@@ -168,7 +181,8 @@ export function createCdpHumanizer(send) {
           p => next({ type: "mouseMoved", x: p.x, y: p.y, button: "none",
             buttons: state.buttons, modifiers: params.modifiers ?? 0 }), sleep, Boolean(state.buttons));
       }
-      const plan = planClick(rngFor(state));
+      const api = await inputPlanner();
+      const plan = api.planClick(rngFor(state, api));
       if (plan.dwellMs > 0) await sleep(plan.dwellMs);
       const result = await next(params);
       held.set(button, { at: performance.now(), ms: plan.presses[0][1] });

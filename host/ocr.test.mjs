@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import Module from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,24 @@ import { formatOcrResult, recognizeOcr } from "./ocr.mjs";
 const root = fileURLToPath(new URL("../native/system-ocr/", import.meta.url));
 const installed = process.platform === "win32" && fs.existsSync(path.join(root, "system-ocr.node"));
 const fixture = (name) => path.join(root, "fixtures", name);
+
+test("missing or incompatible OCR bindings report how to rebuild the addon", async (t) => {
+  const original = Module.prototype.require;
+  const failure = new Error("unavailable addon");
+  t.mock.method(Module.prototype, "require", function (name) {
+    if (name === path.join(root, "system-ocr.node")) throw failure;
+    return original.call(this, name);
+  });
+  for (const code of ["MODULE_NOT_FOUND", "ERR_DLOPEN_FAILED"]) {
+    failure.code = code;
+    await assert.rejects(recognizeOcr(Buffer.from("image")), (error) => {
+      assert.equal(error.code, "HOST_OCR_UNAVAILABLE");
+      assert.equal(error.cause, failure);
+      assert.match(error.message, /npm run ocr:build/);
+      return true;
+    });
+  }
+});
 
 function checkWordBoxes(result) {
   assert.ok(result.width > 0 && result.height > 0);

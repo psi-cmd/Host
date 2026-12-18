@@ -20,7 +20,7 @@ A restart keeps every handle on that profile valid, including handles held by lo
 
 ## Humanized browser input
 
-Browser and CDP input use Myuri by default. Set `host.humanize = false` to restore direct input for the current flow (including retained browser/CDP handles); set it back to true to re-enable without restarting the browser. The setting persists across applies in the same flow and does not affect other flows. Playwright mouse moves, clicks (including locator clicks), wheel and ordinary keyboard typing are covered; explicit multi-step moves, explicit typing delays, fill/insertText, and explicit key events retain their original behavior. CDP ordinary `Input.dispatchMouseEvent` calls are covered; pass `{ humanize: false }` as the third argument to `send` for an exact single protocol dispatch. Other CDP commands are unchanged. Camoufox's internal humanizer is disabled so movement is not processed twice. GUI/desktop input is unchanged.
+Browser and CDP input use humanized movement and typing by default. Set `host.humanize = false` to restore direct input for the current flow (including retained browser/CDP handles); set it back to true to re-enable without restarting the browser. The setting persists across applies in the same flow and does not affect other flows. Playwright mouse moves, clicks (including locator clicks), wheel and ordinary keyboard typing are covered; explicit multi-step moves, explicit typing delays, fill/insertText, and explicit key events retain their original behavior. CDP ordinary `Input.dispatchMouseEvent` calls are covered; pass `{ humanize: false }` as the third argument to `send` for an exact single protocol dispatch. Other CDP commands are unchanged. GUI/desktop input is unchanged.
 
 ## Discover and identify windows
 
@@ -78,4 +78,4 @@ desktop.process(...).window(...), desktop.windows(selector), and window.matches(
 
 ## Diagnostics
 
-host.gui.status() checks the worker. Optional local prerequisites are documented under docs/setup/. For the GUI worker, run bun install under host/automation/gui-worker/; HOST_BUN_BIN selects a non-PATH Bun executable.
+`await host.gui.status()` checks the GUI worker. For missing prerequisites see `docs/setup/gui.md`.

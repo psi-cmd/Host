@@ -4,6 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { processServices } from "#host/services.mjs";
+import { HostError } from "#host/errors.mjs";
 
 const exec = promisify(execFile);
 const PROFILE = "host-blender-py";
@@ -12,15 +13,24 @@ const marker = "HOST_BLENDER_STATE:";
 const sourceFile = new URL("./host_blender.py", import.meta.url);
 
 async function findExe(exe) {
-  if (exe) { await fs.access(exe); return exe; }
   const root = path.join(process.env.ProgramFiles || "C:/Program Files", "Blender Foundation");
-  const versions = (await fs.readdir(root)).filter(x => /^Blender \d/.test(x))
-    .sort((a,b) => b.localeCompare(a, undefined, {numeric:true}));
-  for (const version of versions) {
-    const candidate = path.join(root, version, "blender.exe");
-    try { await fs.access(candidate); return candidate; } catch {}
+  let cause;
+  try {
+    const candidates = exe ? [exe] : (await fs.readdir(root))
+      .filter(x => /^Blender \d/.test(x))
+      .sort((a,b) => b.localeCompare(a, undefined, {numeric:true}))
+      .map(version => path.join(root, version, "blender.exe"));
+    for (const candidate of candidates) {
+      try {
+        if ((await fs.stat(candidate)).isFile()) return candidate;
+      } catch (error) { cause = error; }
+    }
+  } catch (error) {
+    cause = error;
   }
-  throw new Error("Blender not found; load blender with {exe: absolutePath}");
+  throw new HostError("BLENDER_EXE_MISSING",
+    `No accessible Blender executable at ${exe || root}. Install Blender or load blender with {exe: absolutePath} (see docs/setup/capabilities.md#blender).`,
+    { cause, details: { path: exe || root } });
 }
 
 async function query(exe, script) {

@@ -36,4 +36,4 @@ Some capabilities read cookies from `secrets.env` instead of a browser (`BILIBIL
 - `npm run secrets:chrome` copies the Bilibili cookies from it into `secrets.env`.
 - `npm run secrets:youtube` opens a separate temporary YouTube window in that browser, waits while you sign in there, and saves that frozen session as `YOUTUBE_COOKIE`. A dedicated session is used because YouTube rotates cookies in a browser you keep using.
 
-Add `--dry-run` to see which keys would change without writing. You can also set these keys in `secrets.env` by hand from your browser's developer tools.
+Pass `--dry-run` after the npm argument separator, for example `npm run secrets:chrome -- --dry-run`, to see which keys would change without writing. You can also set these keys in `secrets.env` by hand from your browser's developer tools.

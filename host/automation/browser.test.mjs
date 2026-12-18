@@ -10,6 +10,7 @@ import {
   DEFAULT_CHROME_PROFILE_DIR,
   hostBrowserSessionCount,
   isCamoufoxInstalled,
+  launchHostBrowser,
   playwrightJsonStub,
   playwrightTimeoutForDeadline,
   playwrightLaunchTimeoutForDeadline,
@@ -633,6 +634,23 @@ test("camoufox Myuri input preserves locator clicks and switches on retained pag
   );
   assert.equal(second.value.filter(e => e.type === "mousemove").length, 1);
   assert.deepEqual(second.value.at(-1), { type: "mousemove", x: 40, y: 40 });
+});
+
+test("browser launch distinguishes missing dependencies from ordinary launch failures", async () => {
+  for (const [cause, remedy] of [
+    [new Error("Chromium distribution 'chrome' is not found at /chrome"), /Install Google Chrome/],
+    [Object.assign(new Error("Cannot find package 'playwright-core'"), { code: "ERR_MODULE_NOT_FOUND" }), /npm install/],
+    [new Error("Profile already in use"), null],
+  ]) {
+    setHostBrowserLaunchForTest(async () => { throw cause; });
+    await assert.rejects(launchHostBrowser({ engine: "chrome" }), (error) => {
+      if (!remedy) return error === cause;
+      assert.equal(error.code, "HOST_BROWSER_UNAVAILABLE");
+      assert.equal(error.cause, cause);
+      assert.match(error.message, remedy);
+      return true;
+    });
+  }
 });
 
 test("a missing Camoufox browser fails with HOST_BROWSER_UNAVAILABLE and the fetch command", async (t) => {

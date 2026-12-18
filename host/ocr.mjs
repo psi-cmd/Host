@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { imageBytesFromInput } from "./observe.mjs";
+import { HostError } from "./errors.mjs";
 
 const require = createRequire(import.meta.url);
 const nativeFile = fileURLToPath(new URL("../native/system-ocr/system-ocr.node", import.meta.url));
@@ -12,8 +13,8 @@ function engine() {
     try {
       native = require(nativeFile);
     } catch (error) {
-      if (error?.code === "MODULE_NOT_FOUND") {
-        throw new Error("Host OCR native module is missing. Run npm run ocr:build in the Host repository.", { cause: error });
+      if (error?.code === "MODULE_NOT_FOUND" || error?.code === "ERR_DLOPEN_FAILED") {
+        throw new HostError("HOST_OCR_UNAVAILABLE", "Host OCR could not load its native module. The pixel-coordinate API requires Windows. Run npm run ocr:build there (see docs/setup/native.md#ocr).", { cause: error });
       }
       throw error;
     }

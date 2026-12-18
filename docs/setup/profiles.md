@@ -1,0 +1,20 @@
+# Execution profiles
+
+Install only the execution targets you need. Check the resulting names with `host.profiles.list()`. Use the exact `on` value shown there.
+
+## Windows and WSL
+
+| Profile | Install or configure | Verify in the Host account's terminal |
+| --- | --- | --- |
+| `windows-bash` | Install Git for Windows with `winget install Git.Git`. For a custom location, set `HOST_GIT_BASH_EXE` to Git's Bash executable. | Run Git Bash and check `bash --version` there. |
+| `windows-pwsh`, `windows-pwsh-admin` | Install PowerShell 7 with `winget install Microsoft.PowerShell` or set `HOST_PWSH_EXE` to the executable. The admin console needs interactive UAC approval. | `pwsh.exe -Version` |
+| `wsl-<distro>` | Install WSL and a distribution, for example `wsl --install -d Ubuntu`. Complete the distribution's first launch and user setup. | `wsl.exe -l -q`, then `wsl.exe -d Ubuntu -- bash --version` for Ubuntu |
+
+Restart Host after adding a WSL distribution so it discovers the new profile. See the [profile manual](../../skills/host/profiles.md) for console and file restrictions.
+
+## Remote execution
+
+- **SSH adapters** need a working SSH client and an accessible server. Install OpenSSH Client for the default `ssh` and `scp` commands or supply `sshExe` and `scpExe`. Check `Get-Command ssh, scp` in PowerShell and confirm authentication and the remote shell work under the Host account. File transfers use SCP.
+- **Remote Host profiles** use a reachable Host MCP endpoint. Run `npm run host:remote -- add host-example --url <remote-mcp-url>` and complete the OAuth prompt. Check `npm run host:remote -- list`. This connection needs no SSH client.
+- **HostLink** targets connect back to Host. Follow the [HostLink guide](../hostlink.md) for the shell or execution bootstrap. Install the target runtime on the connecting machine. Verify the connected profile in `host.profiles.list()`.
+- **Nested MCP servers** need the executable and arguments or HTTP endpoint configured for that server. Start with [host_mcp.example.json](../../host_mcp.example.json) and the [MCP manual](../../skills/host/mcp.md).

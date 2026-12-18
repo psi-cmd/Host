@@ -1,25 +1,15 @@
 # GUI and desktop prerequisites
 
-Applies to:
+`host.gui` and `host.desktop` share one Windows desktop worker. Run Host in the interactive Windows session containing the target windows.
 
-- `host.gui`
-- `host.desktop`
+1. Install Bun for the Host account. Check `bun --version`. Host also accepts an absolute executable path in `HOST_BUN_BIN` or `BUN_BIN`.
+2. Install the worker's own dependencies from the package root.
 
-These APIs use the worker in `host/automation/gui-worker/`. They are optional and must not prevent the base Host runtime from starting.
+   ```powershell
+   Push-Location host/automation/gui-worker
+   try { bun install --frozen-lockfile } finally { Pop-Location }
+   ```
 
-Required local runtime:
+3. Run `return await host.gui.status()` in a Host edit. A working worker reports its PID, Bun version and platform.
 
-- Bun, available either through `HOST_BUN_BIN`, `BUN_BIN`, the conventional per-user Bun location, or `PATH`.
-
-Required worker packages:
-
-- `@bun-win32/user32` at the version declared by `host/automation/gui-worker/package.json`.
-- `umbriel` at the version declared by `host/automation/gui-worker/package.json`.
-
-The worker dependencies belong under `host/automation/gui-worker/node_modules/`. Host currently uses `host/automation/gui-worker/node_modules/umbriel/package.json` as the dependency-presence marker before launching the worker.
-
-Platform expectation:
-
-- The current GUI worker targets Windows desktop automation.
-
-Once these prerequisites are present, `host.gui` and `host.desktop` should become usable without changing the Host API. A Host restart may be useful after changing machine-level runtime discovery such as `PATH`, but the bootstrap documentation itself does not imply an installation mechanism.
+For `HOST_GUI_UNAVAILABLE`, check Windows support, Bun discovery and both `@bun-win32/user32` and `umbriel` under `host/automation/gui-worker/node_modules/`. Restart Host after changing its process environment. The root npm install does not populate this separate Bun package.

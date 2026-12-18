@@ -50,6 +50,8 @@ cd Host
 npm install
 ```
 
+See [Optional component setup](docs/setup/README.md) for execution profiles, native tools, application integrations and account sign-in.
+
 The Camoufox browser behind `host.browser` and the `doi-article` and `scholar-lab` capabilities is downloaded separately, once:
 
 ```bash

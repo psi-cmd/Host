@@ -336,7 +336,21 @@ async function startBrowser(engine, launchOpts, pwTimeout) {
   const launch = launchBrowserImpl || (engine === "chrome" ? defaultLaunchChrome : defaultLaunchFirefox);
   const headless = camoufoxHeadless(launchOpts);
   const launchHeadless = engine === "chrome" ? headless : camoufoxLaunchHeadless(launchOpts);
-  const browser = await launch({ ...launchOpts, headless: launchHeadless }, pwTimeout);
+  let browser;
+  try {
+    browser = await launch({ ...launchOpts, headless: launchHeadless }, pwTimeout);
+  } catch (cause) {
+    let remedy;
+    if (cause?.code === "ERR_MODULE_NOT_FOUND" || cause?.code === "MODULE_NOT_FOUND") {
+      remedy = "Run npm install in the Host repository.";
+    } else if (/Chromium distribution 'chrome' is not found|executable doesn't exist at/i.test(cause?.message)) {
+      remedy = launchOpts.executablePath ? "Check the configured executablePath."
+        : engine === "chrome" ? "Install Google Chrome." : "Run npm run browser:camoufox.";
+    } else {
+      throw cause;
+    }
+    throw new HostError("HOST_BROWSER_UNAVAILABLE", `Cannot launch ${engine}. ${remedy} See docs/setup/browser.md. ${cause.message}`, { cause, details: { engine } });
+  }
   let context;
   try {
     const existing = typeof browser.contexts === "function" ? browser.contexts() : [];

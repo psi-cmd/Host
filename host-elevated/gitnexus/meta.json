@@ -7,6 +7,7 @@
       "kind": "exe",
       "name": "gitnexus",
       "optional": true,
+      "doc": "docs/setup/capabilities.md#gitnexus",
       "hint": "Install the GitNexus CLI with npm install -g gitnexus on Windows for Windows repositories; repositories under WSL need it inside that WSL distribution instead."
     }
   ]

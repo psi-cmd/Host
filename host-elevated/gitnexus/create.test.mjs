@@ -9,6 +9,21 @@ import { fileURLToPath } from 'node:url';
 import createGitNexus, { GitNexusBackendClient } from './create.mjs';
 import { missingRequirement } from "#host/testing/requirements.mjs";
 
+test("a missing GitNexus CLI identifies the environment that needs installation", async () => {
+  const host = {
+    ns: {},
+    profiles: { list: () => [{ on: "wsl-ubuntu", distro: "Ubuntu" }] },
+    run: async ({ on }) => on === "wsl-ubuntu"
+      ? { status: 127, stderr: "gitnexus: command not found" }
+      : { status: 0, stdout: "[]" },
+  };
+  const gitnexus = await createGitNexus({ host });
+  await assert.rejects(gitnexus.list(), {
+    code: "GITNEXUS_CLI_UNAVAILABLE", on: "wsl-ubuntu", status: 127,
+    message: /wsl-ubuntu.*npm install -g gitnexus.*command not found/,
+  });
+});
+
 function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, codingStatus = status, statusError = null, codingStatusError = null, metadataPresent = true, metadata = { pdg: true, stats: { embeddings: 1 } }, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true, repoRoot = null, hooksDir = null, queryResult = { definitions: [] }, sourceFiles = {}, npmRootFailures = 0 } = {}) {
   const calls = [];
   const backendCalls = [];

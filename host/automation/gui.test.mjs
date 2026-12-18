@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 import { createHostDesktopApi } from "./desktop.mjs";
@@ -14,6 +16,21 @@ function withFakeRequest(t, fn) {
   setHostGuiRequestForTest(fn);
   t.after(() => setHostGuiRequestForTest());
 }
+
+test("GUI startup identifies the missing prerequisite and setup guide", async (t) => {
+  const exists = fs.existsSync;
+  t.mock.method(fs, "existsSync", (file) => {
+    if (file.endsWith(path.join("umbriel", "package.json"))) return true;
+    if (file.endsWith(path.join("@bun-win32", "user32", "package.json"))) return false;
+    return exists(file);
+  });
+  await assert.rejects(createHostGuiApi().status(), (error) => {
+    assert.equal(error.code, "HOST_GUI_UNAVAILABLE");
+    assert.match(error.message, /docs\/setup\/gui\.md/);
+    assert.match(error.message, process.platform === "win32" ? /@bun-win32\/user32.*bun install/ : /Windows/);
+    return true;
+  });
+});
 
 test("GUI selectors preserve regular expressions from the apply VM across RPC", async (t) => {
   const foreign = vm.runInNewContext("({ title: /^Open File$/i, process: /notepad/i })");

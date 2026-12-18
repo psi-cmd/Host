@@ -17,7 +17,7 @@ async function loadFrida() {
   if (fridaImpl) return fridaImpl;
   fridaModule ??= import("frida").then((m) => m.default ?? m, (error) => {
     fridaModule = null;
-    throw new HostError("HOST_FRIDA_UNAVAILABLE", `host.frida needs the frida npm package with its native binding; run npm install in the Host repository (${error?.message || error}).`, { cause: error });
+    throw new HostError("HOST_FRIDA_UNAVAILABLE", `host.frida needs the frida npm package with its native binding. Run npm install in the Host repository (see docs/setup/native.md#frida). ${error?.message || error}`, { cause: error });
   });
   return fridaModule;
 }

@@ -5,6 +5,19 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import create from "./create.mjs";
 
+test("missing Blender installation and explicit executable give actionable errors", async (t) => {
+  const old = process.env.ProgramFiles;
+  t.after(() => { if (old === undefined) delete process.env.ProgramFiles; else process.env.ProgramFiles = old; });
+  process.env.ProgramFiles = fileURLToPath(new URL("./missing-programs", import.meta.url));
+  const host = { profiles: { list: () => [] } };
+  for (const exe of [undefined, process.env.ProgramFiles + "/blender.exe"]) {
+    const blender = create({ host }, { exe });
+    await assert.rejects(blender.open(), {
+      code: "BLENDER_EXE_MISSING", message: /exe: absolutePath.*docs\/setup\/capabilities\.md/,
+    });
+  }
+});
+
 test("open reuses an existing local Blender Python profile without launching", async () => {
   const host = { profiles: { list: () => [{ on: "host-blender-py", language: "python" }] } };
   const blender = create({ host }, { exe: "nonexistent-blender.exe" });

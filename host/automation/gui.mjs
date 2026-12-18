@@ -83,9 +83,13 @@ class HostGuiWorkerClient {
   }
 
   start() {
-    const dependencyMarker = path.join(WORKER_DIR, "node_modules", "umbriel", "package.json");
-    if (!fs.existsSync(dependencyMarker)) {
-      throw new Error("host.gui worker dependencies are missing; see docs/setup/gui.md for the required local tools and packages.");
+    if (process.platform !== "win32") {
+      throw new HostError("HOST_GUI_UNAVAILABLE", "host.gui and host.desktop require Windows (see docs/setup/gui.md).");
+    }
+    for (const name of ["umbriel", "@bun-win32/user32"]) {
+      if (!fs.existsSync(path.join(WORKER_DIR, "node_modules", name, "package.json"))) {
+        throw new HostError("HOST_GUI_UNAVAILABLE", `Missing ${name}. Run bun install in ${WORKER_DIR} (see docs/setup/gui.md).`);
+      }
     }
     const bun = resolveHostGuiBun();
     const child = spawn(bun, [WORKER_PATH], {
@@ -105,7 +109,15 @@ class HostGuiWorkerClient {
         this.stderr = this.stderr.slice(this.stderr.length - MAX_GUI_WORKER_STDERR_CHARS);
       }
     });
-    child.on("error", (error) => this.failAll(error));
+    child.on("error", (error) => {
+      if (child.pid == null) {
+        this.closed = true;
+        if (workerClient === this) workerClient = null;
+        this.failAll(new HostError("HOST_GUI_UNAVAILABLE", `Could not start Bun (${bun}). Install Bun or set HOST_BUN_BIN (see docs/setup/gui.md). ${error.message}`, { cause: error }));
+      } else {
+        this.failAll(error);
+      }
+    });
     child.on("exit", (code, signal) => {
       if (!this.closed) {
         const suffix = this.stderr.trim() ? `\n${this.stderr.trim()}` : "";

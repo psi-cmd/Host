@@ -18,9 +18,9 @@ bpy.data.images["Render Result"]
 return await host.observe.image(r.value);
 ~~~
 
-The same applies to other `bpy.data.images` entries, including images nested in a returned dictionary. The serializer runs on Blender's main thread, uses `Image.save_render()` with the scene's PNG/JPEG/WebP output settings (PNG fallback for other formats), and reads and removes its temporary output internally. No manual file export or base64 conversion is needed. The result is a JS image value, not an automatic observation.
+This also works for images nested in dictionaries. The result uses the scene’s PNG, JPEG or WebP output settings, with PNG as the fallback. Pass the returned image to `host.observe.image` to see it.
 
-Both the temporary launch script and the installed add-on register this adapter when bootstrapping a Python runtime. Older live bootstraps or installed add-ons need the corresponding update to gain image passthrough.
+If images are unavailable on an older connection, update the installed add-on or relaunch with the latest helper.
 
 ### Design controls
 
@@ -64,7 +64,7 @@ Groups, native properties and sliders also accept `icon`: a Blender built-in ico
 
 Groups, native property bindings and sliders accept an optional `when(context)` predicate. It is evaluated against the actual viewport draw context on every redraw; return a truthy value to show the group or item. Predicates must be fast and side-effect free. An item is shown only if both its own predicate and its group's predicate pass. Empty groups are omitted.
 
-Groups may contain other groups and controls in any order. Each ancestor's `when(context)` condition applies to all its descendants. A nested group is indented and has its own expandable header. Root groups use native region-local panel state; nested groups use runtime boolean state. The initial value is set by `default_closed`. For example:
+Groups may contain other groups and controls in any order. Each ancestor's `when(context)` condition applies to all its descendants. A nested group is indented and has its own expandable header. For example:
 
 ~~~python
 scene = bpy.context.scene
@@ -112,13 +112,6 @@ Only call `install()` if the user wants persistent automatic Host connection whe
 
 ### Undo and Redo
 
-Native ID-backed properties store the owner's session UID and RNA path, resolving live objects on every access; embedded shader trees resolve through their owning ID. Undo and Redo suspend drawing and callbacks during replacement of data. Deleted targets are unavailable until their identity returns. Unavailable controls report null in values() and an error in describe(). Arbitrary callback closures cannot be rewritten safely: after Undo/Redo they remain unavailable (including callback-conditioned groups) unless the panel explicitly opts in with `show(..., undo_safe_callbacks=True)`. Opt in only if every getter, setter, predicate and context_target resolves fresh Blender data at invocation time, never captures an RNA instance, and stores mutable model parameters in undo-managed Blender data rather than Python dictionaries. Native UI undo granularity depends on Blender's operator/property behavior; the helper does not inject undo steps. Publishing fresh definitions with `show()` resets the callback epoch; do not reuse closures with stale RNA references. The panel definition itself remains runtime-only.
+Undo and Redo suspend drawing and callbacks during replacement of data. Deleted targets are unavailable until their identity returns. Unavailable controls report null in values() and an error in describe(). Arbitrary callback closures cannot be rewritten safely: after Undo/Redo they remain unavailable (including callback-conditioned groups) unless the panel explicitly opts in with `show(..., undo_safe_callbacks=True)`. Opt in only if every getter, setter, predicate and context_target resolves fresh Blender data at invocation time, never captures an RNA instance, and stores mutable model parameters in undo-managed Blender data rather than Python dictionaries. Native UI undo granularity depends on Blender's operator/property behavior; the helper does not inject undo steps. Publishing fresh definitions with `show()` restores callbacks; do not reuse closures with stale RNA references. The panel definition itself remains runtime-only.
 
-
-### Native UI lifetime
-
-The panel and its PropertyGroup are registered once per Blender process. `show()` changes the active control registry, not the registered classes or pointer properties. Existing custom slider slots are reused when the key, binding callbacks, scene and RNA metadata are unchanged. Changing a range, precision, label or binding creates a new native FloatProperty slot without deleting the previous one. The previous slot is immediately retired: any late native UI get returns zero and set does nothing, rather than dispatching to a different control. The active panel's title is drawn dynamically in its header. Group expansion state has its own persistent RNA slots.
-
-`clear()` and file load retire the layout, not its native type. Native types and allocated slots remain until Blender exits, so this mechanism trades a small amount of process-lifetime RNA metadata per distinct schema revision for avoiding dangling UI references. It does not retain retired model callbacks. Agent code should use `show()` to publish a replacement, and not mutate RNA definitions or unregister the classes manually. Changing values with `set()` or reordering unchanged controls creates no new slider slots. A currently held slider whose schema changes may stop applying edits until released and dragged again; it must not edit a different binding.
-
-Restart Blender to load changes to the adapter itself; the running native types are intentionally not hot-unregistered. The regular test suite exercises real RNA property reads/writes, stale slot access, scene reload and Undo/Redo in a separate background Blender process. Native interactive regression also requires a foreground Blender window (e.g. press a slider, change its range through Host, move/release, then drag the new slider).
+If you change the range or binding of a slider while dragging it, release and drag again. Replace controls through `show()`. Leave Blender’s registered classes and properties intact. Restart Blender to load changes to the adapter.

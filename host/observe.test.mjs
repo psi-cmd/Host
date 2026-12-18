@@ -171,6 +171,18 @@ test("mcpContentFromHostEdit emits audio content", () => {
   assert.equal(mcp.content[1].data, WAV_EMPTY.toString("base64"));
 });
 
+test("missing ffmpeg affects conversions but leaves WAV passthrough available", async (t) => {
+  const { prepareObservedAudio } = await import("./observe-audio.mjs");
+  const decoded = { mimeType: "audio/wav", bytes: WAV_EMPTY };
+  const previous = process.env.PATH;
+  t.after(() => { if (previous === undefined) delete process.env.PATH; else process.env.PATH = previous; });
+  process.env.PATH = "";
+  assert.deepEqual(await prepareObservedAudio(decoded), [decoded]);
+  await assert.rejects(prepareObservedAudio(decoded, { sampleRate: 16000 }), {
+    code: "HOST_FFMPEG_UNAVAILABLE", message: /ffmpeg.*docs\/setup\/native\.md/,
+  });
+});
+
 test("audio observations convert FLAC once into ordered, gain-matched PCM16 channels", { skip: missingRequirement("ffmpeg") }, async () => {
   const { execFileSync } = await import("node:child_process");
   const { prepareObservedAudio } = await import("./observe-audio.mjs");

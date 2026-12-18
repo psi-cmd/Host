@@ -45,3 +45,7 @@ A Chrome or Edge started by hand for `host.cdp` uses whatever `--user-data-dir` 
 ## Runtime behavior
 
 Once the relevant prerequisites are present, `host.browser.launch({ engine: "camoufox" })` should become usable without changing the Host API. Installing or fetching Camoufox is deliberately not a Host startup action.
+
+## Humanized input
+
+Host uses `@jwriter20/myuri` for humanized input. If a browser launches but a humanized action reports `HOST_BROWSER_UNAVAILABLE`, run `npm install` at the Host package root to restore the planner. Set `host.humanize = false` in the edit to use ordinary input when the planner is unavailable.

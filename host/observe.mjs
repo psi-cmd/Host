@@ -1,4 +1,5 @@
 import { playwrightJsonStub } from "./automation/browser.mjs";
+import { HostError } from "./errors.mjs";
 
 export function sniffImageMime(bytes) {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
@@ -107,7 +108,11 @@ export async function cropObservedImage(decoded, crop, unit = "normalized") {
       (unit === "px" && !crop.every(Number.isInteger))) {
     throw new RangeError("image crop must be a non-empty rectangle within the image; pixel coordinates must be integers.");
   }
-  const { default: sharp } = await import("sharp");
+  const { default: sharp } = await import("sharp").catch((cause) => {
+    throw new HostError("HOST_SHARP_UNAVAILABLE",
+      `Image cropping requires sharp with its native binding. Run npm install in the Host repository (see docs/setup/native.md). ${cause.message}`,
+      { cause });
+  });
   const image = sharp(decoded.bytes);
   const metadata = await image.metadata();
   const { width: sourceWidth, height: sourceHeight } = metadata.autoOrient;
