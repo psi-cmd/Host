@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { hostCachePath } from "./cache-paths.mjs";
 import { HostError, registerErrorMessageCode } from "./errors.mjs";
 import { installPlaywrightHumanizer } from "./humanizer.mjs";
 
@@ -26,8 +27,17 @@ function loadTurnstileGuard() {
 }
 
 export const DEFAULT_CAMOUFOX_INSTALL_DIR = path.join(os.homedir(), ".cache", "camoufox");
-export const DEFAULT_CAMOUFOX_PROFILE_DIR = path.join(os.homedir(), ".cache", "camoufox-profiles", "main");
-export const DEFAULT_CHROME_PROFILE_DIR = path.join(os.homedir(), ".cache", "chrome-profiles", "main");
+// Browser profiles (cookies, logins, site storage) belong to the deployment:
+// they live under its .cache (the Host directory, or HOST_HOME). The Camoufox
+// browser files above are the same for every deployment and stay per user.
+export const BROWSER_PROFILES_DIR = hostCachePath("browser-profiles");
+export const DEFAULT_CAMOUFOX_PROFILE_DIR = path.join(BROWSER_PROFILES_DIR, "camoufox", "main");
+export const DEFAULT_CHROME_PROFILE_DIR = path.join(BROWSER_PROFILES_DIR, "chrome", "main");
+// Where the default profiles lived before they moved into the deployment.
+const LEGACY_DEFAULT_PROFILE_DIRS = {
+  camoufox: () => path.join(os.homedir(), ".cache", "camoufox-profiles", "main"),
+  chrome: () => path.join(os.homedir(), ".cache", "chrome-profiles", "main"),
+};
 export const PLAYWRIGHT_TIMEOUT_SLACK_MS = 3_000;
 export const MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS = 20_000;
 
@@ -89,8 +99,38 @@ export function resolveBrowserProfileDir(engine, opts = {}) {
   const envProfileDir = engine === "chrome" ? process.env.CHROME_USER_DATA_DIR : process.env.CAMOUFOX_USER_DATA_DIR;
   const raw = bag.user_data_dir ?? bag.userDataDir ?? envProfileDir;
   const defaultDir = engine === "chrome" ? DEFAULT_CHROME_PROFILE_DIR : DEFAULT_CAMOUFOX_PROFILE_DIR;
-  const text = raw == null || String(raw).trim() === "" ? defaultDir : String(raw).trim();
-  return path.resolve(text);
+  let text = raw == null || String(raw).trim() === "" ? defaultDir : String(raw).trim();
+  if (text === "~" || /^~[\\/]/.test(text)) text = path.join(os.homedir(), text.slice(1));
+  // A name or relative path is a profile of this engine under the deployment's
+  // browser-profiles folder, wherever the Host process was started from.
+  return path.isAbsolute(text) ? path.resolve(text) : path.resolve(BROWSER_PROFILES_DIR, engine === "chrome" ? "chrome" : "camoufox", text);
+}
+
+/**
+ * Move a default profile from its old home-directory location the first time
+ * the new location is used, so existing logins carry over. If the move fails
+ * (the old profile is in use, or on another drive), keep using it where it is.
+ * Returns the directory to launch with.
+ */
+export function adoptLegacyProfile(target, legacy, log = (line) => console.error(line)) {
+  if (!legacy || fs.existsSync(target) || !fs.existsSync(legacy)) return target;
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.renameSync(legacy, target);
+    log(`host.browser: moved the browser profile ${legacy} to ${target}`);
+    return target;
+  } catch (error) {
+    log(`host.browser: could not move the browser profile ${legacy} to ${target} (${error.code || error.message}); using it where it is`);
+    return legacy;
+  }
+}
+
+function launchProfileDir(engine, launchOpts) {
+  const profileDir = resolveBrowserProfileDir(engine, launchOpts);
+  const defaultDir = engine === "chrome" ? DEFAULT_CHROME_PROFILE_DIR : DEFAULT_CAMOUFOX_PROFILE_DIR;
+  const dir = profileDir === defaultDir ? adoptLegacyProfile(profileDir, LEGACY_DEFAULT_PROFILE_DIRS[engine]()) : profileDir;
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
 export function camoufoxHeadless(opts = {}) {
@@ -173,8 +213,7 @@ async function defaultLaunchFirefox(launchOpts, pwTimeout) {
   const { launchOptions } = await import("camoufox-js");
   const { firefox } = await import("playwright-core");
   const { user_data_dir: _userDataDir, userDataDir: _userDataDirCamel, ...rest } = launchOpts;
-  const profileDir = resolveCamoufoxProfileDir(launchOpts);
-  fs.mkdirSync(profileDir, { recursive: true });
+  const profileDir = launchProfileDir("camoufox", launchOpts);
   const fromOptions = await launchOptions({
     ...rest, humanize: false,
     config: rest.config ? { ...rest.config, humanize: false } : undefined,
@@ -194,8 +233,7 @@ async function defaultLaunchFirefox(launchOpts, pwTimeout) {
 async function defaultLaunchChrome(launchOpts, pwTimeout) {
   const { chromium } = await import("playwright-core");
   const { user_data_dir: _userDataDir, userDataDir: _userDataDirCamel, channel: _channel, ...rest } = launchOpts;
-  const profileDir = resolveBrowserProfileDir("chrome", launchOpts);
-  fs.mkdirSync(profileDir, { recursive: true });
+  const profileDir = launchProfileDir("chrome", launchOpts);
   const context = await chromium.launchPersistentContext(profileDir, {
     ...rest,
     channel: "chrome",

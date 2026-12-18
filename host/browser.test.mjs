@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  adoptLegacyProfile,
+  BROWSER_PROFILES_DIR,
   DEFAULT_CAMOUFOX_PROFILE_DIR,
   DEFAULT_CHROME_PROFILE_DIR,
   hostBrowserSessionCount,
@@ -19,6 +21,7 @@ import {
   BROWSER_RESTARTED_CODE,
   BROWSER_RESTARTED_MESSAGE,
 } from "./browser.mjs";
+import { hostCachePath } from "./cache-paths.mjs";
 import { errorCodeOf } from "./errors.mjs";
 import { freezeJsonValue } from "./observe.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
@@ -129,6 +132,50 @@ test("resolveCamoufoxProfileDir defaults to the fixed main profile", () => {
   assert.equal(resolveCamoufoxProfileDir(), DEFAULT_CAMOUFOX_PROFILE_DIR);
   const custom = path.join(os.tmpdir(), "camoufox-alt");
   assert.equal(resolveCamoufoxProfileDir({ user_data_dir: custom }), path.resolve(custom));
+});
+
+test("default profiles live in the deployment cache; names, relative paths and ~ resolve predictably", () => {
+  assert.equal(BROWSER_PROFILES_DIR, hostCachePath("browser-profiles"));
+  assert.equal(DEFAULT_CAMOUFOX_PROFILE_DIR, path.join(BROWSER_PROFILES_DIR, "camoufox", "main"));
+  assert.equal(DEFAULT_CHROME_PROFILE_DIR, path.join(BROWSER_PROFILES_DIR, "chrome", "main"));
+  // Independent of the Host process's working directory.
+  assert.equal(resolveCamoufoxProfileDir({ userDataDir: "work" }), path.join(BROWSER_PROFILES_DIR, "camoufox", "work"));
+  assert.equal(resolveBrowserProfileDir("chrome", { userDataDir: "a/b" }), path.join(BROWSER_PROFILES_DIR, "chrome", "a", "b"));
+  assert.equal(resolveBrowserProfileDir("chrome", { userDataDir: "~/.cache/chrome-cdp" }), path.join(os.homedir(), ".cache", "chrome-cdp"));
+});
+
+test("adoptLegacyProfile moves an old default profile once and never overwrites", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-profile-move-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const legacy = path.join(dir, "home", "camoufox-profiles", "main");
+  const target = path.join(dir, "deploy", "browser-profiles", "camoufox", "main");
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, "cookies.sqlite"), "logins");
+  const lines = [];
+  assert.equal(adoptLegacyProfile(target, legacy, (line) => lines.push(line)), target);
+  assert.equal(fs.readFileSync(path.join(target, "cookies.sqlite"), "utf8"), "logins");
+  assert.equal(fs.existsSync(legacy), false);
+  assert.match(lines[0], /moved the browser profile/);
+
+  // An existing target is never replaced, even if an old profile reappears.
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, "cookies.sqlite"), "older");
+  assert.equal(adoptLegacyProfile(target, legacy, (line) => lines.push(line)), target);
+  assert.equal(fs.readFileSync(path.join(target, "cookies.sqlite"), "utf8"), "logins");
+  assert.equal(lines.length, 1);
+});
+
+test("adoptLegacyProfile keeps using the old profile when the move fails", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-profile-stay-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const legacy = path.join(dir, "old");
+  fs.mkdirSync(legacy);
+  // The target's parent is a file, so the move cannot happen.
+  fs.writeFileSync(path.join(dir, "blocker"), "");
+  const lines = [];
+  assert.equal(adoptLegacyProfile(path.join(dir, "blocker", "main"), legacy, (line) => lines.push(line)), legacy);
+  assert.ok(fs.existsSync(legacy));
+  assert.match(lines[0], /could not move .* using it where it is/);
 });
 
 test("resolveBrowserProfileDir gives Chrome its own persistent profile", () => {

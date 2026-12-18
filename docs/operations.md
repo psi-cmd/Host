@@ -50,9 +50,12 @@ ChatGPT connector testing requires a reachable HTTPS endpoint. Point `MCP_PUBLIC
 - `.cache/host-apply/history.jsonl` — Host apply history (rotated into `history-<UTC>.jsonl` archives at `HOST_APPLY_LOG_MAX_BYTES`, default 64 MiB).
 - `.cache/host-mail/history.jsonl` — persistent Host receive-mail history.
 - `.cache/host-elevated/<name>/` — ignored project capability runtime data.
+- `.cache/browser-profiles/<engine>/<name>/` — `host.browser` profiles (cookies, logins); `main` is the default. See [host/bootstrap/browser.md](../host/bootstrap/browser.md).
 - `secrets.env` — ignored credentials and local tokens.
 
-Gateway data remains anchored by root `config.mjs`; Host cache paths above are anchored to the project root.
+Gateway data remains anchored by root `config.mjs`; Host cache paths above are anchored to the operator root.
+
+Logins and other state in `.cache/` are lost when the operator root is deleted: re-cloning the checkout, or `git clean -fdX`, which removes ignored files. For a long-lived deployment, set `HOST_HOME` to a stable folder outside the checkout (for example `%LOCALAPPDATA%\Host`) and move `secrets.env`, the MCP configuration files, `data/` and `.cache/` there. Do not keep the operator root in a OneDrive-synced folder: browser profiles are large, change constantly and are locked while a browser runs.
 
 ## Host defaults
 

@@ -8,7 +8,7 @@
 
 ## Browser profiles and headless mode
 
-`host.browser.launch` keeps one live browser per engine and profile directory (`userDataDir`, default the shared main profile). A second launch of the same profile returns a `shared` handle on that browser; capabilities and flows that use the default profile share its logins.
+`host.browser.launch` keeps one live browser per engine and profile directory (`userDataDir`). A profile holds the browser's cookies and logins and persists across launches and Host restarts. Without `userDataDir` the engine's shared `main` profile is used; capabilities and flows that use it share its logins, so keep it unless the user asks for a separate identity. A name or relative path such as `userDataDir: "work"` selects a named profile of that engine in the Host deployment's `.cache/browser-profiles/<engine>/`; an absolute path or `~/...` is used as given. A second launch of the same profile returns a `shared` handle on that browser.
 
 A profile runs either headless or headed. Launching it in the other mode throws unless you choose:
 
