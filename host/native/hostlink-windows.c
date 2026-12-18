@@ -1299,7 +1299,7 @@ static int connect_websocket(HLConnection *connection, const wchar_t *websocket_
 
   stage = "open session";
   connection->session = WinHttpOpen(
-    L"HostLink/1 Windows native",
+    L"HostLink/2 Windows native",
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
     WINHTTP_NO_PROXY_NAME,
     WINHTTP_NO_PROXY_BYPASS,
