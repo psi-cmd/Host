@@ -11,7 +11,7 @@ async function startServer(t, env) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "passcode-limit-"));
   const config = path.join(temp, "gateway_mcp.json");
   fs.writeFileSync(config, '{"sources":[]}');
-  const child = spawn(process.execPath, [fileURLToPath(new URL("../../server.mjs", import.meta.url))], {
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../server.mjs", import.meta.url))], {
     cwd: temp,
     env: {
       ...process.env,

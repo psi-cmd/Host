@@ -13,7 +13,7 @@ import {
   detachConnectedProfile,
   runHostEdit,
 } from "./runtime.mjs";
-import { missingRequirement } from "../test/requirements.mjs";
+import { missingRequirement } from "./testing/requirements.mjs";
 
 function memoryBackend(seed = {}) {
   const files = new Map(Object.entries(seed));

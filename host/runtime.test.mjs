@@ -20,7 +20,7 @@ import {
   readHostFlowApplyActivity,
   runHostEdit,
 } from "./runtime.mjs";
-import { missingRequirement } from "../test/requirements.mjs";
+import { missingRequirement } from "./testing/requirements.mjs";
 
 let mailStoreTestDir = "";
 let previousMailStoreFile;

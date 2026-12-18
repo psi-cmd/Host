@@ -12,7 +12,7 @@ import {
   wslEnvironmentOn,
 } from "./environments.mjs";
 import { normalizeSpawnProfile, runHostEdit } from "./runtime.mjs";
-import { missingRequirement } from "../test/requirements.mjs";
+import { missingRequirement } from "./testing/requirements.mjs";
 
 test("wslEnvironmentOn slugs the real distro name", () => {
   assert.equal(wslEnvironmentOn("Ubuntu"), "wsl-ubuntu");

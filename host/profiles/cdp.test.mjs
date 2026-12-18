@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { closeAllHostSessions, runHostEdit } from "../runtime.mjs";
-import { startFakeCdpServer } from "../../test/gateway/fixtures/fake-cdp-server.mjs";
+import { startFakeCdpServer } from "../testing/fake-cdp-server.mjs";
 import { PROFILE_HELPERS } from "./helpers.mjs";
 
 test("CDP helper only accepts attached Host CDP handles", () => {

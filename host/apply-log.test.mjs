@@ -18,7 +18,7 @@ import {
 } from "./apply-log.mjs";
 import { handleHostApplyTool, handleReadmeFirstTool, resolveReadmeFirst } from "./mcp.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
-import { missingRequirement } from "../test/requirements.mjs";
+import { missingRequirement } from "./testing/requirements.mjs";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",

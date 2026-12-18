@@ -14,7 +14,7 @@ import {
   renderElevatedCatalog,
 } from "./elevated.mjs";
 import { closeAllHostSessions, HostEditError, runHostEdit } from "./runtime.mjs";
-import { missingRequirement } from "../test/requirements.mjs";
+import { missingRequirement } from "./testing/requirements.mjs";
 
 const SEARCH_FACTORY = `async ({ host }) => {
   const label = "alpha";

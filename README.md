@@ -22,11 +22,11 @@ The repository root is intentionally limited to entrypoints, operator configurat
 - `load-secrets.mjs` — shared `secrets.env` loader.
 - `gateway_mcp.json` — loopback HTTP/stdio MCP mounts exposed by scope.
 - `host_mcp.json` — optional MCP servers mounted inside `host.ns.mcp`.
-- `gateway/` — gateway assembly, OAuth, logging, and the page write bridge.
+- `gateway/` — gateway assembly, OAuth, trusted proxies, and logging.
 - `host/` — Host MCP runtime, files, consoles, browser/CDP, observations, and tests.
 - `host-elevated/` — capability-owned implementation, tests, documentation, and resources.
 - `scripts/` — operator scripts and standalone prototypes.
-- `test/` — gateway and configuration integration tests.
+- `e2e/` — tests that start the whole server (each module's own tests sit beside it).
 - `skills/` — tracked manuals served through `README_FIRST`.
 - `docs/` — detailed operator and protocol documentation.
 - `data/` — runtime logs and OAuth state; not a source-code home.

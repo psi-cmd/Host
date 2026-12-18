@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import test from "node:test";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { missingRequirement } from "../../test/requirements.mjs";
+import { missingRequirement } from "../testing/requirements.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-remote-test-"));
 process.env.HOST_REMOTE_FILE = path.join(dir, "hosts.json");

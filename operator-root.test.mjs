@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { PACKAGE_ROOT, resolveOperatorRoot } from "../../operator-root.mjs";
+import { PACKAGE_ROOT, resolveOperatorRoot } from "./operator-root.mjs";
 
 test("operator root defaults to the package root and follows HOST_HOME", () => {
   assert.equal(resolveOperatorRoot({}), PACKAGE_ROOT);

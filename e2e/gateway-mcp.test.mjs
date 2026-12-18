@@ -15,8 +15,8 @@ import {
   loadOptionalGatewayMcpConfigFile,
   parseGatewayMcpConfig,
   toolAllowedByExport,
-} from "../../gateway/mcp/config.mjs";
-import { normalizeScopeList, registerMountScopes } from "../../config.mjs";
+} from "../gateway/mcp/config.mjs";
+import { normalizeScopeList, registerMountScopes } from "../config.mjs";
 import {
   callGatewayTool,
   closeAllGatewaySessions,
@@ -30,15 +30,15 @@ import {
   restartGatewayMcpSessions,
   setGatewayMcpSources,
   stdioTransportEnv,
-} from "../../gateway/mcp/gateway.mjs";
+} from "../gateway/mcp/gateway.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { missingRequirement } from "../requirements.mjs";
+import { missingRequirement } from "../host/testing/requirements.mjs";
 
 test("default gateway MCP paths remain anchored at the repository root", () => {
-  const expectedConfig = fileURLToPath(new URL("../../gateway_mcp.json", import.meta.url));
+  const expectedConfig = fileURLToPath(new URL("../gateway_mcp.json", import.meta.url));
   assert.equal(DEFAULT_GATEWAY_MCP_FILE, expectedConfig);
   assert.equal(REPO_ROOT, path.dirname(expectedConfig));
 
@@ -233,7 +233,7 @@ test("source tool request timeout is explicit, bounded, and defaults to SDK beha
 });
 
 test("slow tool timeout preserves shared upstream state; configured longer wait succeeds without replay", async () => {
-  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const owner = {
     id: "bounded-owner", scope: "local.bounded-owner", requestTimeoutMs: 40,
     ensure: { restart: true, disconnectHint: "STATE LOST" },
@@ -570,7 +570,7 @@ test("health probe reports UP tools and DOWN unreachable sources", async () => {
 });
 
 test("gateway lists and calls a stdio upstream", async () => {
-  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const source = {
     id: "fake-stdio",
     title: "FakeStdio",
@@ -601,7 +601,7 @@ test("gateway lists and calls a stdio upstream", async () => {
 });
 
 test("a media-style scope shares its owner's process but exposes only its own tools", async () => {
-  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-shared-"));
   const starts = path.join(dir, "starts.txt");
   const upstream = {
@@ -641,7 +641,7 @@ test("a media-style scope shares its owner's process but exposes only its own to
 });
 
 test("a sharing scope forwards its upstreamMeta as tools/call _meta", async () => {
-  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const upstream = { command: process.execPath, args: [fixture], env: { FAKE_STDIO_SHARED_STATE: "true" } };
   const realm = { "host/realm": { name: "lab", workspace: { on: "windows-bash", cwd: "C:/lab" } } };
   const { sources } = parseGatewayMcpConfig({ sources: [
@@ -671,7 +671,7 @@ test("a sharing scope forwards its upstreamMeta as tools/call _meta", async () =
 });
 
 test("gateway automatically respawns a stdio upstream after it exits", async () => {
-  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-ensure-"));
   const startFile = path.join(dir, "starts.txt");
   const source = {
@@ -735,7 +735,7 @@ test("gateway automatically respawns a stdio upstream after it exits", async () 
 });
 
 test("gateway recycles an ensured stdio upstream after an MCP request timeout", async () => {
-  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-timeout-ensure-"));
   const startFile = path.join(dir, "starts.txt");
   const reserved = net.createServer();
@@ -829,7 +829,7 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
 });
 
 test("ensured stdio upstream retries after a temporarily occupied port", async () => {
-  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-retry-ensure-"));
   const startFile = path.join(dir, "starts.txt");
   const occupied = net.createServer();
@@ -887,7 +887,7 @@ test("ensured stdio upstream retries after a temporarily occupied port", async (
 });
 
 test("js-shell stdio mount exposes native host_apply with an edit argument", async (t) => {
-  const fixture = fileURLToPath(new URL("../../host/mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../host/mcp.mjs", import.meta.url));
   const mailTestDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-gateway-mail-"));
   const source = {
     id: "js-shell",
@@ -1062,7 +1062,7 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
 });
 
 test("restartGatewayMcpSessions respawns a stdio upstream without dropping the catalog", async () => {
-  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const source = {
     id: "fake-stdio",
     title: "FakeStdio",
@@ -1095,7 +1095,7 @@ test("restartGatewayMcpSessions respawns a stdio upstream without dropping the c
 });
 
 test("reloadGatewayMcpConfig rereads a file and keeps mounts on invalid JSON", async () => {
-  const fixture = fileURLToPath(new URL("./fixtures/fake-stdio-mcp.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-reload-"));
   const filePath = path.join(dir, "gateway_mcp.json");
   fs.writeFileSync(

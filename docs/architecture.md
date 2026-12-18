@@ -93,7 +93,12 @@ driver (or an adapter), not a branch in the runtime.
   as one-off diagnostics, are written with `host/atomic-file.mjs`. Runtime
   data lives under ignored `.cache/`, never beside tracked source.
 - **Tests.** Test behavior through injected seams (fake transports, temp
-  directories). Never assert on a module's source text.
+  directories). Never assert on a module's source text. A module's tests sit
+  beside it (`foo.test.mjs` next to `foo.mjs`); a capability keeps its tests in
+  its own directory. Tests that start the whole server go in `e2e/`. Helpers
+  shared by tests of several layers (the machine-requirement skips, fake CDP
+  and stdio MCP servers) are in `host/testing/`; capabilities import them as
+  `#host/testing/...`.
 - **Size.** Keep modules under 800 lines; split by responsibility, not by
   moving blocks with long parameter lists.
 - **Naming.** "Elevated" means a Host capability. Administrator privilege is

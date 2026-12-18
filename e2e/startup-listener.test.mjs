@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../../", import.meta.url));
+const root = fileURLToPath(new URL("..", import.meta.url));
 const windows = process.platform === "win32";
 const launchers = [
   { name: "node", args: [path.join(root, "server.mjs")] },

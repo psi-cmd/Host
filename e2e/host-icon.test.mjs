@@ -8,8 +8,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createJsShellMcpServer } from "../../host/mcp.mjs";
-import { HOST_ICON_FILE, HOST_ICON_PATH, hostIcons } from "../../host-brand.mjs";
+import { createJsShellMcpServer } from "../host/mcp.mjs";
+import { HOST_ICON_FILE, HOST_ICON_PATH, hostIcons } from "../host-brand.mjs";
 
 const png = fs.readFileSync(HOST_ICON_FILE);
 
@@ -44,7 +44,7 @@ test("HTTP gateway serves public image bytes and advertises HTTPS URL", { timeou
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "host-icon-test-"));
   const config = path.join(temp, "gateway_mcp.json");
   fs.writeFileSync(config, '{"sources":[]}');
-  const child = spawn(process.execPath, [fileURLToPath(new URL("../../server.mjs", import.meta.url))], {
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../server.mjs", import.meta.url))], {
     cwd: temp,
     env: {
       ...process.env,

@@ -1,13 +1,13 @@
 // Tools some tests need from the machine. A test that needs one this machine
 // lacks is skipped with a "requirement missing" reason naming it, instead of
-// failing; test/requirements.test.mjs lists every missing one at the end of
+// failing; requirements.test.mjs lists every missing one at the end of
 // a run.
 //
 //   test("…", { skip: missingRequirement("git-bash") }, async () => { … });
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { findWindowsShellExe, listWslDistros, resolveGitBashExe } from "../host/environments.mjs";
+import { findWindowsShellExe, listWslDistros, resolveGitBashExe } from "../environments.mjs";
 
 const windows = process.platform === "win32";
 

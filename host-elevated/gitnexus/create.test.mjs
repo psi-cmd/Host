@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import createGitNexus, { GitNexusBackendClient } from './create.mjs';
-import { missingRequirement } from "../../test/requirements.mjs";
+import { missingRequirement } from "#host/testing/requirements.mjs";
 
 function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, codingStatus = status, statusError = null, codingStatusError = null, metadataPresent = true, metadata = { pdg: true, stats: { embeddings: 1 } }, gitHead = 'head', gitDirty = ' M file.js', cliVersion = '1.6.11', workerAlive = true, repoRoot = null, hooksDir = null, queryResult = { definitions: [] }, sourceFiles = {}, npmRootFailures = 0 } = {}) {
   const calls = [];

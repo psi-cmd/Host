@@ -15,7 +15,7 @@ import {
 } from "./mcp.mjs";
 import { readHostDoc } from "./docs.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
-import { missingRequirement } from "../test/requirements.mjs";
+import { missingRequirement } from "./testing/requirements.mjs";
 
 function runInlineModule(source) {
   return new Promise((resolve, reject) => {

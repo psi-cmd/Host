@@ -14,7 +14,7 @@ import {
   withPathLocks,
 } from "./fs.mjs";
 import { applyChunksToText, detectNewline, parsePatch, PatchParseError, seekSequence } from "./v4a.mjs";
-import { missingRequirement } from "../test/requirements.mjs";
+import { missingRequirement } from "./testing/requirements.mjs";
 
 const UBUNTU_FILE_ENV = Object.freeze({ on: "wsl-ubuntu", platform: "wsl", distro: "Ubuntu", user: "dev" });
 const WINDOWS_FILE_ENV = Object.freeze({ on: "windows-bash", platform: "windows", distro: "Windows", user: "Windows" });
