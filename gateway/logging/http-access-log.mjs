@@ -41,7 +41,9 @@ export function summarizeHttpAccess(req, res, { ms = 0 } = {}) {
     cfConnectingIp: headerValue(headers, "cf-connecting-ip"),
     cfRay: headerValue(headers, "cf-ray"),
     mcpProtocol: headerValue(headers, "mcp-protocol-version"),
-    ip: req.socket?.remoteAddress || req.ip || "",
+    // The client after MCP_TRUST_PROXY, and the address that connected.
+    ip: req.ip || req.socket?.remoteAddress || "",
+    peer: req.socket?.remoteAddress || "",
     status: res.statusCode || 0,
     wwwAuthenticate,
     ms,

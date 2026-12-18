@@ -14,6 +14,9 @@ import {
   AUTH_COOKIE_NAME,
   AUTH_COOKIE_TTL_MS,
   AUTH_PASSCODE,
+  MCP_TRUST_PROXY,
+  PASSCODE_LIMIT_FAILURES,
+  PASSCODE_LIMIT_WINDOW_MS,
   authEnabled,
   host,
   MCP_LOOPBACK_ENABLED,
@@ -40,7 +43,8 @@ import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-s
 import { loadOptionalGatewayMcpConfigFile, describeUpstream } from "./gateway/mcp/config.mjs";
 import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/discovery.mjs";
 import { httpAccessLog, MCP_HTTP_LOG_FILE } from "./gateway/logging/http-access-log.mjs";
-import { createIpBanGuard } from "./gateway/security/ip-ban.mjs";
+import { rateLimit } from "express-rate-limit";
+import { trustProxySetting } from "./gateway/security/trust-proxy.mjs";
 import {
   closeAllGatewaySessions,
   formatGatewayMcpHealthLog,
@@ -229,7 +233,6 @@ function sendProtectedResourceMetadata(req, res) {
 }
 
 function sendAuthError(req, res, status, errorCode, message) {
-  if (status === 401) ipBanGuard.recordInvalidBearerAuth(req, res);
   res.set(
     "WWW-Authenticate",
     formatBearerChallenge({
@@ -323,11 +326,11 @@ const mcpUrl = new URL(MCP_PATH, publicOrigin);
 const issuerUrl = new URL(publicOrigin);
 const oauthStore = new PersistentOAuthStore(OAUTH_STORE_FILE);
 const oauthProvider = new LocalOAuthProvider(mcpUrl, oauthStore, { issuerUrl, authPasscode: AUTH_PASSCODE });
-const ipBanGuard = createIpBanGuard();
 // The SDK's createMcpExpressApp({ host }) with its body parsing kept off forwarded routes: its express.json() (100 kb)
 // ran first on every request, so a pasted screenshot sent to /pi-web got 413 before the forwarder saw it. The
 // forwarder streams a forwarded request's body through unread; everything else is parsed as before.
 const app = express();
+app.set("trust proxy", trustProxySetting(MCP_TRUST_PROXY));
 const jsonBody = express.json();
 const formBody = express.urlencoded({ extended: false });
 const unlessForwarded = (parser) => (req, res, next) => (httpForwarder.matches(req) ? next() : parser(req, res, next));
@@ -335,11 +338,24 @@ app.use(unlessForwarded(jsonBody));
 if (["127.0.0.1", "localhost", "::1"].includes(host)) app.use(localhostHostValidation());  // DNS rebinding, as the SDK
 
 app.use(httpAccessLog);
-app.use(ipBanGuard.middleware);
 app.use(sendCors);
 app.use(unlessForwarded(formBody));
 
-app.post("/oauth-passcode", (req, res) => {
+// Wrong passcodes are limited per client address (see MCP_TRUST_PROXY);
+// successful sign-ins do not count.
+const passcodeLimit = rateLimit({
+  windowMs: PASSCODE_LIMIT_WINDOW_MS,
+  limit: PASSCODE_LIMIT_FAILURES,
+  skipSuccessfulRequests: true,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  handler: (req, res) => {
+    const returnTo = safeAuthorizeReturnTo(req.body?.returnTo ?? "/authorize", issuerUrl);
+    renderPasscodePage(res, returnTo, "Too many wrong passcodes. Try again in 15 minutes.", 429);
+  },
+});
+
+app.post("/oauth-passcode", passcodeLimit, (req, res) => {
   if (!AUTH_PASSCODE) {
     res.status(404).type("text/plain").send("Not Found");
     return;
@@ -351,7 +367,6 @@ app.post("/oauth-passcode", (req, res) => {
   const ok = submitted.length === expected.length && crypto.timingSafeEqual(submitted, expected);
 
   if (!ok) {
-    ipBanGuard.recordInvalidAuth(req, res);
     renderPasscodePage(res, returnTo, "Invalid passcode.");
     return;
   }
@@ -472,7 +487,6 @@ app.get(MCP_PATH, authMiddleware, handleMcpRequest);
 app.delete(MCP_PATH, authMiddleware, handleMcpRequest);
 
 app.use((req, res) => {
-  ipBanGuard.banUnauthenticatedScan(req, res);
   res.status(404).type("text/plain").send("Not Found");
 });
 

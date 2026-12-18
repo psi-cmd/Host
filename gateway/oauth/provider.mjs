@@ -241,8 +241,8 @@ export function safeAuthorizeReturnTo(returnTo, issuerUrl) {
   }
 }
 
-export function renderPasscodePage(res, returnTo, error = "") {
-  res.status(error ? 401 : 200).type("html").send(`<!doctype html>
+export function renderPasscodePage(res, returnTo, error = "", status = error ? 401 : 200) {
+  res.status(status).type("html").send(`<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />

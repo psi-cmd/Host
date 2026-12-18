@@ -44,6 +44,10 @@ export function normalizeScopeList(scopes, { knownOnly = true } = {}) {
 }
 
 export const AUTH_PASSCODE = process.env.MCP_AUTH_PASSCODE ?? "";
+// Reverse proxies in front of the gateway (see gateway/security/trust-proxy.mjs).
+export const MCP_TRUST_PROXY = process.env.MCP_TRUST_PROXY ?? "";
+export const PASSCODE_LIMIT_FAILURES = 5;
+export const PASSCODE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 export const AUTH_COOKIE_NAME = "mcp_oauth_ok";
 export const AUTH_COOKIE_TTL_MS = 10 * 60 * 1000;
 export const NON_EXPIRING_TOKEN_EXPIRES_AT = 253402300799;

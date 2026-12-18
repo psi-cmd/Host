@@ -29,7 +29,19 @@ The loopback MCP listener keeps its separate loopback default.
 
 ## OAuth
 
-OAuth is enabled by default. Discovery, dynamic registration, authorization, token, and revocation routes are served by the gateway. `/authorize` displays a passcode form; the passcode belongs in `secrets.env`, not in the public issuer URL.
+OAuth is enabled by default. Discovery, dynamic registration, authorization, token, and revocation routes are served by the gateway. `/authorize` displays a passcode form; the passcode belongs in `secrets.env`, not in the public issuer URL. It is the one secret on the public endpoint that a person could guess, so make it long and random, for example `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`. Wrong passcodes are limited to 5 per client address in 15 minutes; successful sign-ins do not count.
+
+### Reverse proxies
+
+The gateway sees the address that connected to it. When it sits behind a reverse proxy, every request comes from the proxy, so name the proxy in `MCP_TRUST_PROXY` and the client address is taken from `X-Forwarded-For` instead (this is Express's `trust proxy`). The value is a comma-separated list:
+
+- `loopback` for a proxy on the same machine: a `cloudflared` tunnel, nginx, Caddy.
+- `cloudflare` for a gateway reached directly through Cloudflare's proxy (Cloudflare's published address ranges).
+- `uniquelocal`, `linklocal`, IP addresses or CIDR ranges for other proxies.
+
+Leave it empty when clients connect directly. Never list addresses you do not control: a trusted proxy can claim any client address. The access log (`data/mcp-http.log.jsonl`) records both the resolved client (`ip`) and the connecting address (`peer`).
+
+The gateway does not ban addresses itself. To block scanners or repeated failures, use the proxy's own firewall (for example Cloudflare's WAF rules) or a log-based tool such as fail2ban or CrowdSec reading the access log.
 
 OAuth clients and access tokens persist at `data/oauth-store.json` by default. Authorization codes remain short-lived and in memory. `MCP_PUBLIC_ORIGIN` is the canonical public URL setting. The older `MCP_SERVER_URL`, `MCP_PUBLIC_URL`, and `MCP_OAUTH_ISSUER_URL` variables are accepted only as compatibility fallbacks and are reduced to their origin before any public URL is derived.
 
