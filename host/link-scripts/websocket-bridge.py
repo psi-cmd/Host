@@ -88,6 +88,15 @@ def recv_exact(count):
     del pending[:count]
     return out
 
+# XORs the payload with the repeating 4-byte mask as one big integer, which
+# runs in C instead of a per-byte Python loop.
+def apply_mask(payload, mask):
+    length = len(payload)
+    if not length:
+        return b""
+    key = (mask * (length // 4 + 1))[:length]
+    return (int.from_bytes(payload, "big") ^ int.from_bytes(key, "big")).to_bytes(length, "big")
+
 def send_frame(payload, opcode=2):
     payload = bytes(payload)
     mask = os.urandom(4)
@@ -98,7 +107,7 @@ def send_frame(payload, opcode=2):
         header = bytes((0x80 | opcode, 0x80 | 126)) + struct.pack("!H", length)
     else:
         header = bytes((0x80 | opcode, 0x80 | 127)) + struct.pack("!Q", length)
-    masked = bytes(value ^ mask[index & 3] for index, value in enumerate(payload))
+    masked = apply_mask(payload, mask)
     with send_lock:
         sock.sendall(header + mask + masked)
 
@@ -119,7 +128,7 @@ def recv_message():
         mask = recv_exact(4) if (second & 0x80) else None
         payload = recv_exact(length)
         if mask:
-            payload = bytes(value ^ mask[index & 3] for index, value in enumerate(payload))
+            payload = apply_mask(payload, mask)
         if opcode == 8:
             try:
                 send_frame(payload[:125], 8)
