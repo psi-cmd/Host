@@ -27,6 +27,7 @@ function mockHost({ status = { schemaVersion: 1, status: 'up-to-date' }, codingS
     },
   });
   const host = {
+    profiles: { list: () => [{ on: 'windows-bash' }, { on: 'wsl-ubuntu', distro: 'Ubuntu' }, { on: 'wsl-debian', distro: 'Debian' }] },
     ns: {},
     async read(_profile, filePath, opts = {}) {
       if (files.has(filePath)) {
@@ -625,4 +626,23 @@ test('analyze ignores a stale detached-worker marker', async () => {
   assert.equal(result.status, 'ready');
   assert.equal(result.index.detail.source, 'metadata-fast-path');
   assert.equal(result.refresh, null);
+});
+
+test('the absolute repository path alone decides where GitNexus runs', async () => {
+  const { host } = mockHost();
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
+  assert.equal(g.repo('C:/repo/atlas').profile, 'windows-bash');
+  assert.equal(g.repo('/mnt/c/repo/atlas').profile, 'windows-bash', '/mnt/<drive> is the Windows folder');
+  assert.equal(g.repo('/home/me/repo').profile, 'wsl-ubuntu', 'POSIX paths use the first (default) WSL distribution');
+  const debian = g.repo('\\\\wsl.localhost\\Debian\\home\\me\\repo');
+  assert.equal(debian.profile, 'wsl-debian');
+  for (const bad of ['repo', 'projects/atlas', './atlas', '']) {
+    assert.throws(() => g.repo(bad), bad ? /absolute repository path/ : /non-empty/);
+  }
+  await assert.rejects(() => g.query('runD2', { repo: 'atlas' }), /absolute repository path/);
+  assert.throws(() => g.repo('\\\\wsl$\\Alpine\\src'), /WSL distribution "Alpine" is not installed/);
+
+  host.profiles = { list: () => [{ on: 'windows-bash' }] };
+  assert.throws(() => g.repo('/home/me/repo'), /no WSL distribution/);
+  assert.equal(g.repo('D:/work').profile, 'windows-bash');
 });

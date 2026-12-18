@@ -1,6 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -191,11 +190,24 @@ export default async ({ host, backendFactory, background } = {}) => {
   if (!host) throw new Error("GitNexus elevated factory requires host");
   const backendClients = host.ns.gitnexusBackendClients instanceof Map ? host.ns.gitnexusBackendClients : new Map();
   host.ns.gitnexusBackendClients = backendClients;
-  const WSL = "wsl-ubuntu";
   const WIN = "windows-bash";
-  const DEFAULT_WSL_CWD = "/home/" + (String(process.env.MCP_WSL_USER || "").trim() || os.userInfo().username) + "/projects";
-  const DEFAULT_WIN_CWD = path.join(os.homedir(), "projects").replace(/\\/g, "/");
-  const isWindowsPath = (p) => /^[A-Za-z]:[\\/]/.test(String(p || "")) || /^\\\\/.test(String(p || ""));
+  // GitNexus runs on the side that owns the repository, so the Windows and WSL
+  // installs never read each other's files: Windows paths (including /mnt/<d>/)
+  // run on Windows, POSIX paths in WSL. Only absolute paths are accepted.
+  const WSL_UNC = /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)(?:[\\/](.*))?$/i;
+  const wslProfiles = () => (host.profiles?.list?.() ?? [])
+    .filter((p) => /^wsl-/.test(p.on) && p.distro && !p.unavailable);
+  const wslProfileFor = (distro) => {
+    const profiles = wslProfiles();
+    const found = distro == null ? profiles[0] : profiles.find((p) => p.distro.toLowerCase() === distro.toLowerCase());
+    if (!found) {
+      throw new Error(distro == null
+        ? "GitNexus needs WSL for a POSIX repository path, and this machine has no WSL distribution"
+        : `GitNexus: WSL distribution ${JSON.stringify(distro)} is not installed`);
+    }
+    return found.on;
+  };
+  const isWindowsPath = (p) => (/^[A-Za-z]:[\\/]/.test(String(p || "")) || /^\\\\/.test(String(p || ""))) && !WSL_UNC.test(String(p || ""));
   const isMntWindowsPath = (p) => /^\/mnt\/[A-Za-z](?:\/|$)/.test(String(p || ""));
   const mntToWindows = (p) => {
     const s = String(p || "");
@@ -203,9 +215,12 @@ export default async ({ host, backendFactory, background } = {}) => {
     return m ? (m[1].toUpperCase() + ":/" + (m[2] || "")) : s;
   };
   const runtimeForPath = (p) => {
-    const s = String(p || "");
+    const s = String(p || "").trim();
     if (isWindowsPath(s) || isMntWindowsPath(s)) return { on: WIN, cwd: isMntWindowsPath(s) ? mntToWindows(s) : s };
-    return { on: WSL, cwd: s || DEFAULT_WSL_CWD };
+    const unc = WSL_UNC.exec(s);
+    if (unc) return { on: wslProfileFor(unc[1]), cwd: "/" + (unc[2] || "").replace(/\\/g, "/") };
+    if (s.startsWith("/")) return { on: wslProfileFor(), cwd: s };
+    throw new Error(`GitNexus needs an absolute repository path (C:/..., /mnt/c/..., /home/..., or \\\\wsl.localhost\\<distro>\\...), not ${JSON.stringify(s)}`);
   };
   const windowsGitRoot = (target) => {
     if (!isWindowsPath(target)) return null;
@@ -355,55 +370,7 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
     if (r.status !== 0) throw new Error(r.error?.message || (r.stderr || "").trim() || out || "GitNexus coding status failed");
     try { return JSON.parse(out); } catch { throw new Error("GitNexus coding status returned invalid JSON"); }
   };
-  let repoMapPromise;
-  const parseList = (text, on) => {
-    const map = new Map();
-    const lines = String(text || "").split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const m = lines[i].match(/^\s{2}([^\s].*?)\s*$/);
-      if (!m || m[1].includes(":")) continue;
-      const name = m[1].trim();
-      let path = "";
-      for (let j = i + 1; j < Math.min(lines.length, i + 8); j++) {
-        const pm = lines[j].match(/^\s+Path:\s*(.+?)\s*$/);
-        if (pm) { path = pm[1].trim(); break; }
-        if (/^\s{2}[^\s]/.test(lines[j])) break;
-      }
-      if (path) map.set(name, { name, path, on });
-    }
-    return map;
-  };
-  const repoMap = async () => {
-    if (!repoMapPromise) repoMapPromise = (async () => {
-      const [wsl, win] = await Promise.all([
-        exec(WSL, DEFAULT_WSL_CWD, ["gitnexus", "list"]).catch(() => ""),
-        exec(WIN, DEFAULT_WIN_CWD, ["gitnexus", "list"]).catch(() => ""),
-      ]);
-      const all = new Map();
-      for (const rec of parseList(wsl, WSL).values()) all.set(rec.name, rec);
-      for (const rec of parseList(win, WIN).values()) {
-        const prev = all.get(rec.name);
-        if (!prev || isWindowsPath(rec.path) || isMntWindowsPath(rec.path)) all.set(rec.name, rec);
-      }
-      return all;
-    })();
-    return repoMapPromise;
-  };
-  const runtimeFor = async (o = {}) => {
-    if (o.cwd) return runtimeForPath(o.cwd);
-    if (o.repo) {
-      const repo = String(o.repo);
-      if (isWindowsPath(repo) || isMntWindowsPath(repo) || repo.startsWith('/')) {
-        return runtimeForPath(repo);
-      }
-      const rec = (await repoMap()).get(repo);
-      if (rec) {
-        const rt = runtimeForPath(rec.path);
-        return { on: rt.on, cwd: rt.on === WIN ? (isMntWindowsPath(rec.path) ? mntToWindows(rec.path) : rec.path) : rec.path };
-      }
-    }
-    return { on: WSL, cwd: DEFAULT_WSL_CWD };
-  };
+  const runtimeFor = async (o = {}) => runtimeForPath(o.cwd || o.repo);
   const run = async (argv, o = {}) => {
     if (!o.cwd && !o.repo) {
       throw new Error("GitNexus repository is not bound; use gitnexus.repo(path) or pass an explicit repo/cwd");
@@ -534,12 +501,6 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
       },
     };
   };
-  const runShell = async (line) => {
-    const r = await host.run({ on: WSL, cwd: DEFAULT_WSL_CWD, timeoutMs: 20000, maxOutputChars: 100000 }, line);
-    const out = (r.stdout || "").trim(); const err = (r.stderr || "").trim();
-    if (r.status !== 0) throw new Error(err || out || ("command exited " + r.status));
-    return out;
-  };
   const repoFlags = (args, o = {}) => {
     flag(args, "--repo", o.repo);
     flag(args, "--branch", o.branch);
@@ -579,31 +540,35 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
     return { status: "installed", path: ".gitnexus/", ignoredVia: excludePath };
   };
 
-  let skillsRootPromise;
-  const skillsRoot = async () => {
-    if (!skillsRootPromise) {
-      skillsRootPromise = (async () => {
-        const launcher = await runShell("type -P -a gitnexus | grep -v '^/mnt/' | head -n 1");
-        if (!launcher) throw new Error("native WSL gitnexus executable not found");
-        const cli = await runShell("readlink -f " + q(launcher));
-        const parts = cli.split("/");
-        parts.splice(-3);
-        return parts.join("/") + "/skills";
-      })();
+  // The upstream example documents ship inside the GitNexus package. Read them
+  // from the Windows install if there is one, else from the default WSL one.
+  const examplesRuntime = async () => {
+    const sides = [{ on: WIN }];
+    try { sides.push({ on: wslProfileFor() }); } catch {}
+    let lastError;
+    for (const rt of sides) {
+      try { return { rt, root: (await gitnexusPackageRoot(rt)) + "/skills" }; }
+      catch (error) { lastError = error; }
     }
-    return skillsRootPromise;
+    throw new Error("GitNexus is not installed on Windows or in WSL" + (lastError ? ": " + lastError.message : ""));
   };
   const runNode = async (script, args = []) => {
-    const root = await skillsRoot();
-    const cmd = ["node", "-e", script, root, ...args].map(q).join(" ");
-    const text = await runShell(cmd);
-    return text ? JSON.parse(text) : null;
+    const { rt, root } = await examplesRuntime();
+    const text = await exec(rt.on, undefined, ["node", "-e", script, root, ...args]);
+    return typeof text === "string" ? (text ? JSON.parse(text) : null) : text;
   };
   const manifestScript = 'const fs=require("fs"),path=require("path");const root=process.argv[1];const out=[];for(const ent of fs.readdirSync(root,{withFileTypes:true})){let file=null,name=null;if(ent.isFile()&&ent.name.endsWith(".md")){file=path.join(root,ent.name);name=ent.name.slice(0,-3);}else if(ent.isDirectory()){const p=path.join(root,ent.name,"SKILL.md");if(fs.existsSync(p)){file=p;name=ent.name;}}if(!file)continue;const text=fs.readFileSync(file,"utf8");const m=text.match(/^---\\s*\\n([\\s\\S]*?)\\n---/);let description="";if(m){const d=m[1].match(/^description:\\s*(.*)$/m);if(d)description=d[1].trim().replace(/^(["\\\'])|(["\\\'])$/g,"");}out.push({name,description,bytes:Buffer.byteLength(text)});}out.sort((a,b)=>a.name.localeCompare(b.name));process.stdout.write(JSON.stringify(out));';
   const readSkillScript = 'const fs=require("fs"),path=require("path");const root=process.argv[1],name=process.argv[2];const flat=path.join(root,name+".md"),nested=path.join(root,name,"SKILL.md");const file=fs.existsSync(nested)?nested:(fs.existsSync(flat)?flat:null);if(!file){process.stderr.write("unknown GitNexus skill: "+name);process.exit(2);}process.stdout.write(JSON.stringify({name,path:file,text:fs.readFileSync(file,"utf8")}));';
 
   const api = {
-    list: async () => { const [windows, wsl] = await Promise.all([exec(WIN, DEFAULT_WIN_CWD, ["gitnexus", "list"]), exec(WSL, DEFAULT_WSL_CWD, ["gitnexus", "list"])]); return { windows, wsl }; },
+    list: async () => {
+      const wsl = wslProfiles()[0]?.on;
+      const [windows, wslList] = await Promise.all([
+        exec(WIN, undefined, ["gitnexus", "list"]),
+        wsl ? exec(wsl, undefined, ["gitnexus", "list"]) : Promise.resolve(""),
+      ]);
+      return { windows, wsl: wslList };
+    },
     repo: (path) => {
       const target = String(path || "").trim();
       if (!target) throw new Error("repo(path) requires a non-empty repository path");
