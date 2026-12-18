@@ -75,16 +75,17 @@ All of them change in one step:
 | PowerShell shell | `host/link-scripts/connect.ps1.tmpl` | .NET `ClientWebSocket` | `Options.AddSubProtocol`, binary messages |
 | POSIX shell | `connect.sh.tmpl` + `websocket-bridge.py` | hand-written, Python stdlib only | subprotocol header, opcode 2 |
 | Windows native (cmd, WinPE/WinRE) | `host/native/hostlink-windows.c` | WinHTTP | rebuilt here with MinGW as `windows-x86_64.v4.exe` |
-| macOS native | `host/native/hostlink-darwin.m` | `NSURLSessionWebSocketTask` | source updated; binaries need a Mac (below) |
+| macOS native | `host/native/hostlink-darwin.m` | `NSURLSessionWebSocketTask` | built on a Mac as `darwin-arm64.v4` and `darwin-x86_64.v4` |
 | JavaScript execution | `host/link-exec-bootstrap.mjs` | built-in `WebSocket` | `new WebSocket(url, ["hostlink.v2"])` |
 | Python execution | `host/link-exec-python-bootstrap.mjs` | hand-written, Python stdlib only | as the POSIX bridge |
 | Wolfram execution | `host/link-exec-wolfram-bootstrap.mjs`, `host/link-http-exec.mjs` | none: HTTPS long-poll | see Wolfram |
 
-**macOS without Python.** The `darwin-*.v3` binaries speak HostLink/1 and are
-deleted. Until `darwin-*.v4` is built on a Mac or in macOS CI, `connect.sh` on a
-Mac without a working `python3` stops with a message saying so. A fresh Mac is
-such a machine: its `python3` is a stub that asks to install the developer
-tools.
+**macOS without Python.** The `darwin-*.v3` binaries spoke HostLink/1 and are
+deleted; `darwin-*.v4` replace them and are built on a Mac. A server without
+them makes `connect.sh` on a Mac without a working `python3` stop with a
+message. Through Cloudflare the native helper's NSURLSession WebSocket is slow
+(a second or more per message, stalled transfers) where the Python bridge is
+not, so native macOS clients should use a LAN or direct origin.
 
 **Figma.** The Figma bridge borrows HostLink/1's newline-delimited codec
 (`#host/link-message.mjs`) for its plugin connection. It moves to one JSON
@@ -371,8 +372,9 @@ The HTTP transport carries no binary data; execution results are JSON.
   tests use.
 - The Figma bridge tests check that each WebSocket message is one JSON object
   and that newline-joined objects are rejected, not split.
-- Not run here: the macOS native helper (needs a Mac) and the POSIX bridge's
-  shells (need a POSIX system). The Wolfram bootstrap was checked by hand
+- The macOS native helper and the POSIX bridge's shells were checked by hand
+  on a Mac (macOS 15, arm64): runs, concurrent runs, consoles, exact-byte and
+  empty files, patch, and missing files, over a LAN origin. The Wolfram bootstrap was checked by hand
   against wolframscript: runs, state across runs, an error result, and stopping
   for good after replacement.
 - New cases:

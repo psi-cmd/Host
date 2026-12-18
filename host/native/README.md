@@ -12,7 +12,9 @@ Build the Darwin artifacts on macOS with Xcode Command Line Tools:
 host/native/build-darwin.sh all
 ```
 
-This writes `host/native-bin/darwin-arm64.v4` and `host/native-bin/darwin-x86_64.v4`. Until they are built and committed, `connect.sh` on a Mac needs Python 3.
+This writes `host/native-bin/darwin-arm64.v4` and `host/native-bin/darwin-x86_64.v4`.
+
+Through a Cloudflare-proxied origin the helper is slow: each message takes a second or more and file transfers can stall, although the HostLink logic is the same one that answers in tens of milliseconds over a LAN `ws://` origin. The Python bridge does not show this on the same path. Use a LAN or direct origin for the native macOS client.
 
 ## Windows / WinPE / WinRE
 
