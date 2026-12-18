@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { hostIcons } from "../host-brand.mjs";
 import {
   APP_NAME,
   APP_VERSION,
@@ -74,11 +75,12 @@ export function missingToolScopeForMcpBody(body, grantedScopes = [], exposedScop
 export async function createToolsServer({
   enabledAuth = authEnabled,
   exposedScopes = [],
+  publicOrigin,
 } = {}) {
   const exposedList = normalizeScopeList(exposedScopes);
   const instructions = getInstructionsForExposedScopes(exposedList);
   const server = new McpServer(
-    { name: APP_NAME, version: APP_VERSION },
+    { name: APP_NAME, version: APP_VERSION, icons: hostIcons(publicOrigin) },
     instructions ? { instructions } : undefined,
   );
   const scopedRequireToolScope = (extra, scope) => requireToolScope(extra, scope, { enabled: enabledAuth });

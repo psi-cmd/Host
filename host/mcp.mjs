@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { hostIcons } from "../host-brand.mjs";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { HOST_DOC_INDEX_TOKEN, renderHostDocIndex } from "./docs.mjs";
@@ -263,7 +264,7 @@ export async function handleHostApplyTool({ edit, timeout, id }, { meta } = {}) 
 }
 
 export function createJsShellMcpServer() {
-  const server = new McpServer({ name: "js-shell", version: "0.1.0" });
+  const server = new McpServer({ name: "js-shell", version: "0.1.0", icons: hostIcons() });
   server.registerTool(
     README_FIRST_TOOL_NAME,
     {

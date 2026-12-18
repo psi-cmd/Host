@@ -39,6 +39,7 @@ import { startPageBridgeServer } from "./gateway/page-bridge.mjs";
 import { startLoopbackMcpServer } from "./gateway/loopback-mcp.mjs";
 import { createHttpForwarder } from "./gateway/http-forward.mjs";
 import { resolvePublicOrigin } from "./public-origin.mjs";
+import { HOST_ICON_FILE, HOST_ICON_PATH } from "./host-brand.mjs";
 import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
 import { loadOptionalGatewayMcpConfigFile, describeUpstream } from "./gateway/mcp/config.mjs";
 import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/discovery.mjs";
@@ -298,6 +299,7 @@ async function handleMcpRequest(req, res) {
   const server = await createToolsServer({
     enabledAuth: authEnabled,
     exposedScopes: exposedScopesFromRequest(req),
+    publicOrigin,
   });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
@@ -404,6 +406,8 @@ app.get(["/", "/healthz"], (_req, res) => {
     `${APP_NAME} ${APP_VERSION}\nMCP endpoint: ${MCP_PATH}\nOAuth: ${authEnabled ? "enabled" : "disabled"}\nPage bridge: ${PAGE_BRIDGE_ENABLED ? `http://${PAGE_BRIDGE_HOST}:${PAGE_BRIDGE_PORT}` : "disabled"}\n`,
   );
 });
+
+app.get(HOST_ICON_PATH, (_req, res) => res.sendFile(HOST_ICON_FILE));
 
 app.get("/v1/gateway-mcp/reload", requireLoopback, handleGatewayMcpReload);
 app.post("/v1/gateway-mcp/reload", requireLoopback, express.json({ limit: "32kb" }), handleGatewayMcpReload);

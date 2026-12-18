@@ -9,6 +9,10 @@
 - `logging/` contains HTTP access and page-bridge JSONL logging.
 - `http-forward.mjs` provides generic configured HTTP/Upgrade forwarding to loopback services. It has no HostLink-specific behavior.
 
+## MCP icon
+
+The public `GET /assets/host-icon.png` serves the transparent 64×64 Host icon without MCP authentication. MCP server metadata uses its absolute same-origin HTTPS URL when `MCP_PUBLIC_ORIGIN` is HTTPS; plain HTTP, loopback discovery and direct stdio use the same PNG as an embedded data URI. The icon has no theme restriction. Clients decide whether and where to render it.
+
 ## HostLink reverse profiles
 
 This section covers how the gateway and the Host sidecar serve HostLink. The protocol and runtime internals of each profile kind are in [hostlink.md](hostlink.md).
