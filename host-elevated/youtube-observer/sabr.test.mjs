@@ -4,6 +4,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   HeadlessSparsePlayerAdapter,
+  collectSabrAudioSegments,
   forgetSabrPlayback,
   gopCoversTimeMs,
   pickSabrAudioFormat,
@@ -30,6 +31,28 @@ test("pickSabrAudioFormat prefers an original non-DRC audio track", () => {
     { itag: 250, mimeType: "audio/webm", bitrate: 64000, isOriginal: true, isDrc: false },
   ];
   assert.equal(pickSabrAudioFormat(formats).itag, 251);
+});
+
+test("SABR audio seeks just past the segment end when a boundary returns the preceding segment", async () => {
+  const requests = [];
+  const data = Uint8Array.of(1);
+  const result = await collectSabrAudioSegments(30_000, 40_000, async (timeMs) => {
+    requests.push(timeMs);
+    const startMs = requests.length === 1 ? 20_001 : 30_001;
+    return { segment: { startMs, durationMs: 10_000 }, data };
+  });
+  assert.deepEqual(requests, [30_000, 30_002]);
+  assert.deepEqual(result.segments.map(segment => segment.startMs), [20_001, 30_001]);
+  assert.deepEqual(result.mediaParts, [data, data]);
+});
+
+test("SABR audio stops when a repeated segment cannot extend the requested window", async () => {
+  let requests = 0;
+  await assert.rejects(collectSabrAudioSegments(30_000, 40_000, async () => {
+    requests += 1;
+    return { segment: { startMs: 20_001, durationMs: 10_000 }, data: Uint8Array.of(1) };
+  }), /stopped advancing/);
+  assert.equal(requests, 2);
 });
 
 test("gopCoversTimeMs accepts only short content segments covering the target", () => {

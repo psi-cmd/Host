@@ -760,6 +760,28 @@ export async function fetchSabrVideoGops(videoId, timesSec, opts = {}) {
   return gops;
 }
 
+export async function collectSabrAudioSegments(startMs, endMs, readSegment) {
+  const segments = [];
+  const mediaParts = [];
+  let cursorMs = Math.round(startMs);
+  let coveredUntilMs = -Infinity;
+  while (coveredUntilMs < endMs) {
+    if (segments.length >= 128) throw new Error("SABR audio window exceeded segment request guard.");
+    const { segment, data } = await readSegment(cursorMs);
+    const segmentEndMs = segment.startMs + segment.durationMs;
+    if (segmentEndMs <= coveredUntilMs) {
+      throw new Error("SABR audio segments stopped advancing before the requested end.");
+    }
+    mediaParts.push(data);
+    segments.push({ ...segment, bytes: data.byteLength });
+    coveredUntilMs = segmentEndMs;
+    // A boundary request can return the preceding segment. Seek just past
+    // its end so that a rounded timestamp never skips the next segment.
+    cursorMs = Math.max(cursorMs, coveredUntilMs) + 1;
+  }
+  return { segments, mediaParts };
+}
+
 export async function fetchSabrAudioWindow(videoId, startSeconds, endSeconds, opts = {}) {
   const start = Math.max(0, Number(startSeconds) || 0);
   const requestedEnd = Number(endSeconds);
@@ -806,16 +828,13 @@ export async function fetchSabrAudioWindow(videoId, startSeconds, endSeconds, op
     throw error;
   }
 
-  const mediaParts = [];
-  const segments = [];
-  const seen = new Set();
-  let cursor = start;
   let requests = 0;
   const trace = [];
+  let window;
   try {
-    while (cursor < end - 0.001) {
-      if (++requests > 128) throw new Error("SABR audio window exceeded segment request guard.");
-      const result = await requestAudioSegment(session, videoFormat, audioFormat, cursor, { init: false });
+    window = await collectSabrAudioSegments(start * 1000, end * 1000, async (cursorMs) => {
+      requests += 1;
+      const result = await requestAudioSegment(session, videoFormat, audioFormat, cursorMs / 1000, { init: false });
       trace.push(...result.trace);
       const media = [...result.trace]
         .reverse()
@@ -824,23 +843,11 @@ export async function fetchSabrAudioWindow(videoId, startSeconds, endSeconds, op
       if (!result.data?.byteLength || !media?.durationMs) {
         throw new Error("SABR request returned no complete target audio segment.");
       }
-      const seq = Number(media.sequenceNumber || 0);
-      const key = `${media.itag || audioFormat.itag}:${seq}:${media.startMs}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        mediaParts.push(result.data);
-        segments.push({
-          itag: Number(audioFormat.itag),
-          startMs: Number(media.startMs || 0),
-          durationMs: Number(media.durationMs || 0),
-          sequenceNumber: seq,
-          bytes: result.data.byteLength,
-        });
-      }
-      const next = (Number(media.startMs || 0) + Number(media.durationMs || 0)) / 1000;
-      if (!(next > cursor + 0.001)) cursor += Math.max(0.25, Number(media.durationMs || 0) / 1000 || 0.5);
-      else cursor = next + 0.001;
-    }
+      return {
+        segment: { itag: Number(audioFormat.itag), startMs: media.startMs, durationMs: media.durationMs, sequenceNumber: media.sequenceNumber },
+        data: result.data,
+      };
+    });
   } catch (error) {
     rememberDiagnostic({
       type: "sabr-audio-failure",
@@ -855,7 +862,7 @@ export async function fetchSabrAudioWindow(videoId, startSeconds, endSeconds, op
     throw error;
   }
 
-  if (!segments.length) throw new Error("SABR audio window produced no media segments.");
+  const { segments, mediaParts } = window;
   const first = segments[0];
   const last = segments[segments.length - 1];
   const summary = summarizeTrace(trace);

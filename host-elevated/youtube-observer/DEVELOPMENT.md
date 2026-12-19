@@ -17,6 +17,7 @@ There is deliberately no custom buffered-range hole rewrite and no parallel SABR
 ## Audio
 
 `audio` uses the same upstream SABR transport with the selected audio format as the active track, fetches complete source segments covering the requested interval, and encodes the clip (WAV for speech, FLAC for music). The result's provenance describes the SABR source.
+The server can return the preceding segment for a seek at a segment boundary. A follow-up seek goes one millisecond past the returned end, and collection stops when returned segments stop extending coverage. The transcode trims on the WebM input's original timeline.
 
 ## Transcript
 
