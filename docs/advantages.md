@@ -103,6 +103,14 @@ One important distinction is between workflow guidance and executable routines. 
 
 The resulting capability ecosystem can evolve in response to repeated practical demands instead of having to anticipate every possible agent task in advance.
 
+### Share a method as a script
+
+Some methods are worth sharing even when they are too specific to justify a dedicated tool. Host exposes basic operations such as reading files, running commands and querying applications as JavaScript functions and methods. A short script can therefore preserve how an agent broke a problem into parts and combined the results.
+
+Consider the file search in Section 3. A handoff that says “check the logs for warnings” leaves the next agent to reconstruct the procedure. The script records which reads can run in parallel, how to retain useful results when one read fails, and how much context to return from each file. Another agent can reuse those decisions while changing just the search pattern or the excerpt size.
+
+Host records the source of each apply in its history. A person or agent can extract a useful fragment and share it along with a brief explanation of when and why to use it. The explanation conveys the judgment behind the approach. The script gives others an executable starting point they can inspect, run and adapt in a compatible environment.
+
 ## 5. Decouple capability infrastructure from the agent harness
 
 A local agent harness manages the model's interaction loop, conversation state, tool selection and user interaction. Host does not need to own that loop.
