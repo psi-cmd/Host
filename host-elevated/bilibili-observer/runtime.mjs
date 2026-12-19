@@ -2,17 +2,10 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { createAsrJobs } from "./asr-jobs.mjs";
-import * as mediabunny from "mediabunny";
-import { ALL_FORMATS, BufferSource, CustomSource, Input, LogLevel, Logging, VideoSampleSink } from "mediabunny";
-import { registerMediabunnyServer } from "@mediabunny/server";
-import sharp from "sharp";
 import { audioOutputMetadata, normalizeAudioClipRange } from "../shared/audio-profile.mjs";
-import { transcodeAudioClip } from "../shared/audio-transcode.mjs";
+import { mediaJpegDataUrl, runMediaOperation } from "../shared/media-process.mjs";
 import { clipSegmentsToRange, clipTimestampedText, normalizeTranscriptRange } from "../shared/transcript-range.mjs";
-import { createDashRangeReader } from "./dash-range.mjs";
-
-registerMediabunnyServer();
-Logging.level = LogLevel.Errors;
+import { createDashRangeReader } from "../shared/dash-range.mjs";
 
 let loadedSecrets = Object.freeze({});
 
@@ -203,62 +196,6 @@ const formatTime = (s) => {
   const ms = Math.round((s - Math.floor(s)) * 1000);
   return (h ? String(h).padStart(2, "0") + ":" : "") + String(m).padStart(2, "0") + ":" + String(sec).padStart(2, "0") + (ms ? "." + String(ms).padStart(3, "0") : "");
 };
-function u32(b, o) {
-  return ((b[o] * 0x1000000) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3]) >>> 0;
-}
-function u64(b, o) {
-  return Number(BigInt(u32(b, o)) * 4294967296n + BigInt(u32(b, o + 4)));
-}
-function parseSidx(buf, absStart) {
-  let o = 0;
-  let box = null;
-  while (o + 8 <= buf.length) {
-    const size = u32(buf, o);
-    const type = String.fromCharCode(buf[o + 4], buf[o + 5], buf[o + 6], buf[o + 7]);
-    if (type === "sidx") {
-      box = { o, size };
-      break;
-    }
-    if (!size) break;
-    o += size;
-  }
-  if (!box) throw new Error("DASH index did not contain sidx");
-  o = box.o + 8;
-  const ver = buf[o];
-  o += 4;
-  o += 4;
-  const timescale = u32(buf, o);
-  o += 4;
-  let earliest;
-  let firstOffset;
-  if (ver === 0) {
-    earliest = u32(buf, o);
-    firstOffset = u32(buf, o + 4);
-    o += 8;
-  } else {
-    earliest = u64(buf, o);
-    firstOffset = u64(buf, o + 8);
-    o += 16;
-  }
-  o += 2;
-  const count = (buf[o] << 8) | buf[o + 1];
-  o += 2;
-  let byte = absStart + box.o + box.size + firstOffset;
-  let time = earliest / timescale;
-  const entries = [];
-  for (let i = 0; i < count; i++) {
-    const ri = u32(buf, o);
-    const refType = ri >>> 31;
-    const size = ri & 0x7fffffff;
-    const dur = u32(buf, o + 4);
-    if (!refType) entries.push({ i, start: byte, end: byte + size - 1, t0: time, t1: time + dur / timescale, size });
-    byte += size;
-    time += dur / timescale;
-    o += 12;
-  }
-  return entries;
-}
-
 async function metadata(raw, opts) {
   const { p, d, pg, referer } = await baseMeta(raw, opts);
   let tags = [];
@@ -388,66 +325,10 @@ async function grabFrames(raw, times, opts) {
     vids.filter((x) => Number(x.id) <= maxQ).sort((a, b) => Number(b.id) - Number(a.id) || Number(b.bandwidth) - Number(a.bandwidth))[0] ||
     vids[0];
   if (!v) throw new Error("No DASH video representation");
-  const sb = v.segment_base || v.SegmentBase;
-  if (!sb || !sb.initialization || !sb.index_range) throw new Error("DASH SegmentBase index unavailable");
-  const reader = createDashRangeReader(v, { headers: { "user-agent": UA, referer } });
-  const pa = String(sb.initialization).split("-").map(Number);
-  const pi = String(sb.index_range).split("-").map(Number);
-  const counter = { bytes: 0 };
-  const read = async (a, b) => {
-    const bytes = await reader.read(a, b);
-    counter.bytes += bytes.length;
-    return bytes;
-  };
-  const init = await read(pa[0], pa[1]);
-  const idx = await read(pi[0], pi[1]);
-  const entries = parseSidx(idx, pi[0]);
-  if (!entries.length) throw new Error("DASH sidx contained no media references");
-  const initInput = new Input({ formats: ALL_FORMATS, source: new BufferSource(init) });
   const quality = Math.max(1, Math.min(Number(opts.quality || 85), 100));
-  const out = [];
-  try {
-    for (let k = 0; k < requested.length; k++) {
-      const t = requested[k];
-      const last = entries[entries.length - 1];
-      const seg = entries.find((e) => t >= e.t0 && t < e.t1) || (t >= last.t1 && t <= Number(pg.duration) + 0.5 ? last : null);
-      if (!seg) throw new Error("No DASH fragment covers timestamp " + t);
-      const media = await read(seg.start, seg.end);
-      const mi = new Input({ formats: ALL_FORMATS, source: new BufferSource(media), initInput });
-      const track = await mi.getPrimaryVideoTrack();
-      if (!track) {
-        await mi.dispose();
-        throw new Error("No video track in DASH fragment");
-      }
-      const first = await track.getFirstTimestamp();
-      const end = await track.computeDuration({ skipLiveWait: true });
-      const sink = new VideoSampleSink(track, { hardwareAcceleration: "prefer-software" });
-      const query = t < first ? first : t >= end ? Infinity : t;
-      const sample = await sink.getSample(query);
-      if (!sample) {
-        await mi.dispose();
-        throw new Error("Could not decode frame at " + t);
-      }
-      const w = sample.displayWidth;
-      const h = sample.displayHeight;
-      const n = sample.allocationSize({ format: "RGBA" });
-      const rgba = new Uint8Array(n);
-      await sample.copyTo(rgba, { format: "RGBA" });
-      const jpeg = await sharp(rgba, { raw: { width: w, height: h, channels: 4 } }).jpeg({ quality }).toBuffer();
-      out.push({
-        requested: t,
-        actual: sample.timestamp,
-        width: w,
-        height: h,
-        jpeg: "data:image/jpeg;base64," + jpeg.toString("base64"),
-        segment: { index: seg.i, start: seg.t0, end: seg.t1, bytes: media.length },
-      });
-      sample.close();
-      await mi.dispose();
-    }
-  } finally {
-    await initInput.dispose();
-  }
+  const result = await runMediaOperation("dash-frames", {
+    track: v, headers: { "user-agent": UA, referer }, requested, quality, duration: Number(pg.duration),
+  });
   return {
     bvid: d.bvid,
     title: d.title,
@@ -455,8 +336,8 @@ async function grabFrames(raw, times, opts) {
     cid: pg.cid,
     duration: pg.duration,
     stream: { qualityId: v.id, codecs: v.codecs, width: v.width, height: v.height, bandwidth: v.bandwidth },
-    networkBytes: counter.bytes,
-    frames: out,
+    networkBytes: result.networkBytes,
+    frames: result.frames.map(frame => ({ ...frame, jpeg: mediaJpegDataUrl(frame.jpeg) })),
   };
 }
 
@@ -503,16 +384,8 @@ async function grabAudio(raw, opts = {}) {
   const { p, referer, d, pg } = await baseMeta(raw, opts);
   const clip = normalizeAudioClipRange(opts, pg.duration);
   const track = await resolveAudioTrack(p.bvid, pg.cid, referer);
-  const reader = createDashRangeReader(track, { headers: { "user-agent": UA, referer } });
-  const source = new CustomSource({
-    getSize: () => reader.getSize(),
-    read: (start, end) => reader.read(start, end - 1),
-    dispose: () => reader.dispose(),
-    prefetchProfile: "network",
-    maxCacheSize: 16 * 1024 * 1024,
-  });
-  const audioBuffer = await transcodeAudioClip(mediabunny, {
-    source,
+  const audioBuffer = await runMediaOperation("audio", {
+    source: { track, headers: { "user-agent": UA, referer } },
     profile: clip.profile,
     startSeconds: clip.startSeconds,
     endSeconds: clip.endSeconds,

@@ -6,7 +6,7 @@ import {
 } from "./captions.mjs";
 import { audioOutputMetadata, normalizeAudioClipRange } from "../shared/audio-profile.mjs";
 import { clipSegmentsToRange, normalizeTranscriptRange } from "../shared/transcript-range.mjs";
-import { transcodeAudioClip } from "../shared/audio-transcode.mjs";
+import { mediaJpegDataUrl, runMediaOperation } from "../shared/media-process.mjs";
 
 const PLAYER = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const MAX_FRAMES = 8;
@@ -236,119 +236,6 @@ export async function nativeTranscript(value, options = {}) {
   };
 }
 
-function packRgba(bytes, layouts, width, height) {
-  const layout = Array.isArray(layouts) && layouts[0] ? layouts[0] : null;
-  const stride = Number(layout?.stride || width * 4);
-  const offset = Number(layout?.offset || 0);
-  const rowBytes = width * 4;
-  if (stride === rowBytes && offset === 0 && bytes.byteLength === height * rowBytes) return bytes;
-  const packed = new Uint8Array(height * rowBytes);
-  for (let y = 0; y < height; y++) {
-    const start = offset + y * stride;
-    packed.set(bytes.subarray(start, start + rowBytes), y * rowBytes);
-  }
-  return packed;
-}
-
-async function sampleToJpegDataUrl(sample, { maxWidth, jpegQuality = 0.85 } = {}) {
-  const displayW = Number(sample.displayWidth || sample.codedWidth || 0);
-  let working = sample;
-  let cloned = false;
-  if (maxWidth && displayW > maxWidth) {
-    working = await sample.transform({ width: maxWidth });
-    cloned = true;
-  }
-  try {
-    const width = Number(working.displayWidth || working.codedWidth);
-    const height = Number(working.displayHeight || working.codedHeight);
-    if (!width || !height) throw new Error("Decoded frame has no display size.");
-    const rgba = new Uint8Array(working.allocationSize({ format: "RGBA" }));
-    const layouts = await working.copyTo(rgba, { format: "RGBA" });
-    const packed = packRgba(rgba, layouts, width, height);
-    const { default: sharp } = await import("sharp");
-    const buf = await sharp(packed, { raw: { width, height, channels: 4 } })
-      .jpeg({ quality: Math.round(jpegQuality * 100) })
-      .toBuffer();
-    return {
-      jpeg: "data:image/jpeg;base64," + buf.toString("base64"),
-      width,
-      height,
-    };
-  } finally {
-    if (cloned && working && typeof working.close === "function") working.close();
-  }
-}
-
-let mediabunnyReady = false;
-async function ensureMediabunny() {
-  if (mediabunnyReady) return;
-  const { registerMediabunnyServer } = await import("@mediabunny/server");
-  registerMediabunnyServer();
-  mediabunnyReady = true;
-}
-
-async function decodeFramesFromInput(input, wanted, { quality, maxHeight, transport, itag, VideoSampleSink, gopStartMs }) {
-  const frames = [];
-  const maxWidth = maxHeight >= 1080 ? 1920 : maxHeight <= 360 ? 640 : 1280;
-  try {
-    const videoTrack = await input.getPrimaryVideoTrack();
-    if (!videoTrack) throw new Error("No video track in the media.");
-    let timestamps = wanted;
-    if (transport !== "sabr") {
-      const duration = Number(await videoTrack.computeDuration()) || 0;
-      timestamps = wanted.map((t) => (duration > 0 && t >= duration ? Math.max(0, duration * 0.5) : t));
-    } else {
-      const startSec = Number(gopStartMs || 0) / 1000;
-      timestamps = wanted.map((t) => {
-        if (startSec > 0 && t >= startSec) return t;
-        return Math.max(0, t);
-      });
-    }
-    const sink = new VideoSampleSink(videoTrack);
-    let index = 0;
-    for await (const sample of sink.samplesAtTimestamps(timestamps)) {
-      const t = wanted[index++];
-      const started = Date.now();
-      if (!sample) {
-        frames.push({ t, ok: false, error: "no frame at timestamp", ms: Date.now() - started });
-        continue;
-      }
-      try {
-        const encoded = await sampleToJpegDataUrl(sample, { maxWidth });
-        frames.push({
-          t,
-          ok: true,
-          actualSeconds: sample.timestamp,
-          ms: Date.now() - started,
-          q: quality,
-          width: encoded.width,
-          height: encoded.height,
-          jpeg: encoded.jpeg,
-          path: transport,
-          itag,
-        });
-      } catch (error) {
-        frames.push({ t, ok: false, error: String(error && error.message ? error.message : error), ms: Date.now() - started });
-      } finally {
-        if (typeof sample.close === "function") sample.close();
-      }
-    }
-  } finally {
-    if (input && typeof input.dispose === "function") input.dispose();
-  }
-  return frames;
-}
-
-function withTimeout(promise, ms, message) {
-  let timer;
-  return Promise.race([
-    promise.finally(() => clearTimeout(timer)),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), ms);
-    }),
-  ]);
-}
-
 export async function nativeFrames(value, times, opts = {}) {
   const videoId = parseVideoId(value);
   const wanted = normalizeTimes(times);
@@ -369,9 +256,6 @@ export async function nativeFrames(value, times, opts = {}) {
   }
   const format = resolved ? pickHttpsVideoFormat(resolved.json?.streamingData, { maxHeight, minHeight }) : null;
 
-  await ensureMediabunny();
-  const { ALL_FORMATS, BufferSource, Input, UrlSource, VideoSampleSink } = await import("mediabunny");
-
   let frames;
   let transport = "https";
   let itag = format?.itag;
@@ -379,51 +263,21 @@ export async function nativeFrames(value, times, opts = {}) {
 
   if (format?.url && !forceSabr) {
     const spec = resolved.client === "WEB" ? WEB_CLIENT : resolved.client === "IOS" ? IOS_CLIENT : ANDROID_CLIENT;
-    const input = new Input({
-      source: new UrlSource(format.url, {
-        requestInit: { headers: { "user-agent": spec.ua } },
-        maxCacheSize: 32 * 1024 * 1024,
-      }),
-      formats: ALL_FORMATS,
-    });
-    frames = await decodeFramesFromInput(input, wanted, {
-      quality,
-      maxHeight,
-      transport: "https",
-      itag: format.itag,
-      VideoSampleSink,
+    frames = await runMediaOperation("sparse-frames", {
+      batches: [{ source: { url: format.url, headers: { "user-agent": spec.ua } }, times: wanted, itag }],
+      quality, maxHeight, transport,
     });
   } else {
-  const { fetchSabrVideoGops } = await import("./sabr.mjs?observer=" + YOUTUBE_SABR_RUNTIME_VERSION);
+    const { fetchSabrVideoGops } = await import("./sabr.mjs?observer=" + YOUTUBE_SABR_RUNTIME_VERSION);
     const credentialCookie = youtubeCookieFromOptions(opts);
     const webPlayerFetcher = credentialCookie
       ? (id) => innertubePlayer(id, WEB_CLIENT, webAuthHeaders(credentialCookie))
       : undefined;
     const videoQuality = maxHeight >= 1080 ? "1080p" : maxHeight <= 360 ? "360p" : "720p";
-    const decodeGops = async (gops) => {
-      const out = [];
-      for (const gop of gops) {
-        const input = new Input({
-          source: new BufferSource(gop.bytes),
-          formats: ALL_FORMATS,
-        });
-        out.push(
-          ...(await withTimeout(
-            decodeFramesFromInput(input, gop.times, {
-              quality,
-              maxHeight,
-              transport: "sabr",
-              itag: gop.itag,
-              VideoSampleSink,
-              gopStartMs: gop.startMs,
-            }),
-            8000,
-            `SABR decode timeout itag=${gop.itag}`,
-          )),
-        );
-      }
-      return out;
-    };
+    const decodeGops = gops => runMediaOperation("sparse-frames", {
+      batches: gops.map(gop => ({ source: { bytes: gop.bytes }, times: gop.times, itag: gop.itag })),
+      quality, maxHeight, transport: "sabr",
+    }, { timeoutMs: 8000 * Math.max(1, gops.length), stepTimeoutMs: 8000 });
     let gops;
     try {
       gops = await fetchSabrVideoGops(videoId, wanted, {
@@ -442,6 +296,7 @@ export async function nativeFrames(value, times, opts = {}) {
       frames = await decodeGops(gops);
       if (frames.some((f) => !f.ok)) throw new Error(frames.find((f) => !f.ok)?.error || "SABR frame decode failed");
     } catch (error) {
+      if (error?.code === "HOST_MEDIA_TIMEOUT" || error?.code === "HOST_MEDIA_WORKER_FAILED") throw error;
       const mime = String(gops[0]?.mimeType || "");
       if (!/av01|\bav1\b|vp09|\bvp9\b|webm/i.test(mime) && gops[0]?.itag !== 398 && gops[0]?.itag !== 247) throw error;
       gops = await fetchSabrVideoGops(videoId, wanted, {
@@ -471,15 +326,13 @@ export async function nativeFrames(value, times, opts = {}) {
     client: transport === "sabr" ? "WEB-SABR" : resolved?.client,
     path: transport,
     itag,
-    frames,
+    frames: frames.map(frame => frame.jpeg ? { ...frame, jpeg: mediaJpegDataUrl(frame.jpeg) } : frame),
   };
 }
 
 export async function nativeAudio(value, opts = {}) {
   const videoId = parseVideoId(value);
   const clip = normalizeAudioClipRange(opts);
-  await ensureMediabunny();
-  const mediabunny = await import("mediabunny");
   const { fetchSabrAudioWindow } = await import("./sabr.mjs?observer=" + YOUTUBE_SABR_RUNTIME_VERSION);
   const credentialCookie = youtubeCookieFromOptions(opts);
   const webPlayerFetcher = credentialCookie
@@ -491,8 +344,8 @@ export async function nativeAudio(value, opts = {}) {
     debug: !!opts.debug,
   });
   const actualEnd = Number(window.durationSeconds) > 0 ? Math.min(clip.endSeconds, Number(window.durationSeconds)) : clip.endSeconds;
-  const audioBuffer = await transcodeAudioClip(mediabunny, {
-    source: new mediabunny.BufferSource(window.bytes),
+  const audioBuffer = await runMediaOperation("audio", {
+    source: { bytes: window.bytes },
     profile: clip.profile,
     startSeconds: clip.startSeconds,
     endSeconds: actualEnd,

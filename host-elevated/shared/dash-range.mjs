@@ -1,4 +1,4 @@
-// One reader per DASH representation: race the initial read, then reuse the winner.
+// One reader per DASH representation. Race the initial read, then reuse the winner.
 export function createDashRangeReader(representation, { headers, fetchFn = fetch } = {}) {
   const urls = [...new Set([
     representation.baseUrl, representation.base_url,
@@ -95,4 +95,53 @@ export function createDashRangeReader(representation, { headers, fetchFn = fetch
     },
     dispose() { lifetime.abort(); },
   };
+}
+
+function u32(bytes, offset) {
+  return ((bytes[offset] * 0x1000000) + (bytes[offset + 1] << 16) + (bytes[offset + 2] << 8) + bytes[offset + 3]) >>> 0;
+}
+
+function u64(bytes, offset) {
+  return Number(BigInt(u32(bytes, offset)) * 4294967296n + BigInt(u32(bytes, offset + 4)));
+}
+
+export function parseSidx(bytes, absoluteStart) {
+  let offset = 0;
+  let box;
+  while (offset + 8 <= bytes.length) {
+    const size = u32(bytes, offset);
+    const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
+    if (type === "sidx") {
+      box = { offset, size };
+      break;
+    }
+    if (!size) break;
+    offset += size;
+  }
+  if (!box) throw new Error("DASH index did not contain sidx");
+  offset = box.offset + 8;
+  const version = bytes[offset];
+  offset += 8;
+  const timescale = u32(bytes, offset);
+  offset += 4;
+  const width = version === 0 ? 4 : 8;
+  const readTime = version === 0 ? u32 : u64;
+  const earliest = readTime(bytes, offset);
+  const firstOffset = readTime(bytes, offset + width);
+  offset += 2 * width + 2;
+  const count = (bytes[offset] << 8) | bytes[offset + 1];
+  offset += 2;
+  let byte = absoluteStart + box.offset + box.size + firstOffset;
+  let time = earliest / timescale;
+  const entries = [];
+  for (let index = 0; index < count; index += 1) {
+    const reference = u32(bytes, offset);
+    const size = reference & 0x7fffffff;
+    const duration = u32(bytes, offset + 4) / timescale;
+    if (!(reference >>> 31)) entries.push({ i: index, start: byte, end: byte + size - 1, t0: time, t1: time + duration });
+    byte += size;
+    time += duration;
+    offset += 12;
+  }
+  return entries;
 }

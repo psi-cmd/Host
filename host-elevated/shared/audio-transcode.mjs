@@ -1,6 +1,5 @@
 // Transcode one trimmed audio clip into the profile's WAV/FLAC container.
-// The caller passes its own `mediabunny` module and source object so each
-// capability keeps its existing module resolution.
+// The caller provides the registered Mediabunny backend and its input source.
 export async function transcodeAudioClip(mediabunny, { source, profile, startSeconds, endSeconds, label }) {
   const { ALL_FORMATS, BufferTarget, Conversion, FlacOutputFormat, Input, Output, WavOutputFormat } = mediabunny;
   const input = new Input({ source, formats: ALL_FORMATS });

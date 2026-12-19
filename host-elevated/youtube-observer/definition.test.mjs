@@ -46,8 +46,6 @@ test("youtube observer runtime stays Node/SABR-only and keeps one transcript bod
   assert.equal(native.includes("wait for the Node SABR client"), false);
   assert.equal(native.includes("host.observe.image"), false);
   assert.equal(native.includes("host.observe.audio"), false);
-  assert.match(native, /transcodeAudioClip\(mediabunny, \{/);
-  assert.match(native, /clip: new Uint8Array\(audioBuffer\)/);
   assert.equal(/transcript: segmentsToTimestampedText\(segments\),\s*segments,/.test(native), false);
 });
 
