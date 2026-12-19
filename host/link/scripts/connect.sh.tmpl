@@ -23,8 +23,9 @@ trap 'rm -f "$HOSTLINK_DEVICE_KEY_FILE"' EXIT HUP INT TERM
 OS=$(uname -s 2>/dev/null || true)
 ARCH=$(uname -m 2>/dev/null || true)
 # Git Bash, MSYS2 and Cygwin are Windows: the Python bridge's /bin/sh process
-# groups do not exist there, so they run the native Windows helper (cmd.exe
-# shells in a kill-on-close Job Object), the same one connect.cmd runs.
+# groups do not exist there, so they run the native Windows helper that
+# connect.cmd runs, told through HOSTLINK_SHELL to open this environment's bash
+# instead of cmd.exe (each in a kill-on-close Job Object).
 case "$OS" in
   MINGW*|MSYS*|CYGWIN*) HOSTLINK_ON_WINDOWS=1 ;;
   *) HOSTLINK_ON_WINDOWS=0 ;;
@@ -91,6 +92,15 @@ else
     exit 1
   fi
   chmod 700 "$NATIVE_BIN"
+  if [ "$HOSTLINK_ON_WINDOWS" = 1 ] && [ -z "${HOSTLINK_SHELL:-}" ] && command -v cygpath >/dev/null 2>&1; then
+    for HOSTLINK_POSIX_SHELL in /usr/bin/bash /bin/bash /usr/bin/sh /bin/sh; do
+      if [ -x "$HOSTLINK_POSIX_SHELL" ]; then
+        HOSTLINK_SHELL=$(cygpath -w "$HOSTLINK_POSIX_SHELL")
+        export HOSTLINK_SHELL
+        break
+      fi
+    done
+  fi
   while :; do
     set +e
     "$NATIVE_BIN" "$WS_URL" "$PROFILE"

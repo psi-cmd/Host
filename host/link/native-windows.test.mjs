@@ -221,7 +221,7 @@ test("connect.cmd bootstraps the native Windows helper without PowerShell", {
   assert.deepEqual(cachedHelper, sourceHelper);
 });
 
-test("connect.sh in Git Bash bootstraps the native Windows helper", {
+test("connect.sh in Git Bash runs the native Windows helper with Git Bash's bash", {
   skip: process.platform !== "win32",
 }, async (t) => {
   const helper = fileURLToPath(new URL("./native-bin/windows-x86_64.v5.exe", import.meta.url));
@@ -282,11 +282,20 @@ test("connect.sh in Git Bash bootstraps the native Windows helper", {
   });
 
   host = createHostApi("host-link-windows-sh-bootstrap-test-flow");
-  assert.equal(host.profiles.get("win-sh-bootstrap-test").shell, "cmd");
+  // Git Bash's own bash runs the commands, so the profile is a POSIX shell.
+  assert.equal(host.profiles.get("win-sh-bootstrap-test").shell, "sh");
   const result = await host.run(
     { on: "win-sh-bootstrap-test", timeoutMs: 5000 },
-    "echo sh-bootstrap-ok",
+    "printf 'sh-bootstrap-%s\\n' \"$((40 + 2))\" | tr a-z A-Z",
   );
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /sh-bootstrap-ok/);
+  assert.match(result.stdout, /SH-BOOTSTRAP-42/);
+  const nonzero = await host.run({ on: "win-sh-bootstrap-test", timeoutMs: 5000 }, "exit 7");
+  assert.equal(nonzero.status, 7);
+
+  const consoleHandle = await host.open({ on: "win-sh-bootstrap-test" });
+  await consoleHandle.run("export HOSTLINK_SH_TEST=persisted");
+  const persisted = await consoleHandle.run("echo \"$HOSTLINK_SH_TEST\"");
+  assert.match(persisted.stdout, /persisted/);
+  await consoleHandle.close();
 });

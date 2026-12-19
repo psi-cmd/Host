@@ -20,7 +20,7 @@ Through a Cloudflare-proxied origin every HostLink client is slow (about a secon
 
 `hostlink-windows.c` is the native x64 Windows client used by `connect.cmd`. It does not require PowerShell, Node.js, Python, or .NET. The built helper imports only Windows system DLLs (`KERNEL32`, `WINHTTP`, and the CRT), uses WinHTTP WebSocket transport, and launches `cmd.exe` logical shells inside kill-on-close Job Objects.
 
-It speaks HostLink/2 as a `cmd` shell profile, so a WinPE/WinRE profile has `run`, `console`, exact-byte file read/write, and patch support even when PowerShell is absent.
+It speaks HostLink/2 as a `cmd` shell profile, so a WinPE/WinRE profile has `run`, `console`, exact-byte file read/write, and patch support even when PowerShell is absent. When `HOSTLINK_SHELL` names an existing file, each channel runs that POSIX shell instead and the profile registers as `sh`; `connect.sh` sets it to Git Bash's (or MSYS2's or Cygwin's) bash. File RPC still uses Windows paths.
 
 With MinGW-w64 GCC available, build it from cmd with:
 

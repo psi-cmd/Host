@@ -112,6 +112,12 @@ struct HLConnection {
 static char *g_password = NULL;
 static char *g_device_key = NULL;
 
+/* The shell each channel runs: cmd.exe (%ComSpec%) by default, or the POSIX
+ * shell that HOSTLINK_SHELL names (connect.sh sets it to Git Bash's bash),
+ * in which case the profile registers as `sh`. */
+static wchar_t g_posix_shell[32768];
+static BOOL g_use_posix_shell = FALSE;
+
 static char *dup_text(const char *value) {
   size_t length = value ? strlen(value) : 0;
   char *copy = (char *)malloc(length + 1);
@@ -582,19 +588,27 @@ static BOOL open_stream(HLConnection *connection, const char *id) {
   startup.hStdError = output_write;
 
   wchar_t comspec[32768];
-  DWORD n = GetEnvironmentVariableW(
-    L"ComSpec", comspec, (DWORD)(sizeof(comspec) / sizeof(comspec[0])));
-  if (!n || n >= sizeof(comspec) / sizeof(comspec[0])) wcscpy(comspec, L"cmd.exe");
+  if (g_use_posix_shell) {
+    wcscpy(comspec, g_posix_shell);
+  } else {
+    DWORD n = GetEnvironmentVariableW(
+      L"ComSpec", comspec, (DWORD)(sizeof(comspec) / sizeof(comspec[0])));
+    if (!n || n >= sizeof(comspec) / sizeof(comspec[0])) wcscpy(comspec, L"cmd.exe");
+  }
 
   size_t command_capacity = wcslen(comspec) + 64;
   wchar_t *command = (wchar_t *)calloc(command_capacity, sizeof(wchar_t));
   if (!command) goto fail;
-  swprintf(
-    command,
-    command_capacity,
-    L"\"%ls\" /D /Q /K \"@echo off & prompt $H\"",
-    comspec
-  );
+  if (g_use_posix_shell) {
+    swprintf(command, command_capacity, L"\"%ls\"", comspec);
+  } else {
+    swprintf(
+      command,
+      command_capacity,
+      L"\"%ls\" /D /Q /K \"@echo off & prompt $H\"",
+      comspec
+    );
+  }
 
   BOOL created = CreateProcessW(
     comspec,
@@ -1192,7 +1206,7 @@ static void handle_message(HLConnection *connection, const char *json) {
     BOOL exists = find_stream_locked(connection, id) != NULL;
     LeaveCriticalSection(&connection->state_lock);
     if (exists) send_rpc_error(connection, id, 5, "shell channel is already open");
-    else if (!open_stream(connection, id)) send_rpc_error(connection, id, 5, "failed to start cmd.exe");
+    else if (!open_stream(connection, id)) send_rpc_error(connection, id, 5, g_use_posix_shell ? "failed to start the HOSTLINK_SHELL shell" : "failed to start cmd.exe");
   } else if (strcmp(method, "shell.close") == 0) {
     unsigned long long channel = 0;
     if (json_get_uint(json, "channel", &channel)) {
@@ -1471,9 +1485,10 @@ static int run_connection(const wchar_t *url, const char *profile) {
     hello,
     hello_capacity,
     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hostlink.hello\",\"params\":"
-    "{\"profile\":\"%s\",\"kind\":\"shell\",\"shell\":\"cmd\","
+    "{\"profile\":\"%s\",\"kind\":\"shell\",\"shell\":\"%s\","
     "\"client\":{\"name\":\"hostlink-windows\",\"version\":\"3\"}%s%s%s%s%s%s}}",
     escaped_profile,
+    g_use_posix_shell ? "sh" : "cmd",
     *escaped_password ? ",\"password\":\"" : "", escaped_password, *escaped_password ? "\"" : "",
     *escaped_key ? ",\"deviceKey\":\"" : "", escaped_key, *escaped_key ? "\"" : ""
   );
@@ -1588,6 +1603,17 @@ int wmain(int argc, wchar_t **argv) {
     if (ask_length == 1 && ask[0] == L'1') g_password = read_console_password(profile);
   }
   SecureZeroMemory(password_buffer, sizeof(password_buffer));
+
+  DWORD shell_length = GetEnvironmentVariableW(
+    L"HOSTLINK_SHELL", g_posix_shell, (DWORD)(sizeof(g_posix_shell) / sizeof(g_posix_shell[0])));
+  if (shell_length > 0 && shell_length < sizeof(g_posix_shell) / sizeof(g_posix_shell[0])) {
+    DWORD attributes = GetFileAttributesW(g_posix_shell);
+    if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+      g_use_posix_shell = TRUE;
+    } else {
+      fwprintf(stderr, L"hostlink: HOSTLINK_SHELL %ls is not a file; using cmd.exe\n", g_posix_shell);
+    }
+  }
 
   /* Reconnect promptly after a dropped session, but back off (with jitter)
    * while the endpoint keeps refusing, instead of hammering the edge proxy. */
