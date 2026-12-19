@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
-import { ClientTokens } from "./client-tokens.mjs";
+import { CLIENT_TOKEN_NEVER_EXPIRES_AT, ClientTokens } from "./client-tokens.mjs";
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "host-token-"));
@@ -56,4 +56,16 @@ test("token CLI rejects disabled auth, invalid durations and unknown mounts befo
     assert.match(result.stderr, pattern);
   }
   await assert.rejects(fs.stat(file + ".tokens"), { code: "ENOENT" });
+});
+
+test("a client token issued with no lifetime never expires but can be revoked", async t => {
+  const file = path.join(await fixture(t), "oauth.json");
+  const store = new ClientTokens(file, new URL("https://example.org/mcp"));
+  const token = await store.issue({ name: "always-on", scope: "host", ttl: null });
+  const [grant] = await store.list();
+  assert.equal(grant.expiresAt, CLIENT_TOKEN_NEVER_EXPIRES_AT);
+  t.mock.method(Date, "now", () => Date.UTC(9000, 0, 1));
+  assert.deepEqual((await store.verify(token)).scopes, ["host"]);
+  await store.revoke(grant.id);
+  await assert.rejects(store.verify(token), InvalidTokenError);
 });

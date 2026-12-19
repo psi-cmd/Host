@@ -4,6 +4,8 @@ import path from "node:path";
 import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
 const idPattern = /^[a-f0-9]{32}$/;
+// A token issued with ttl null never expires; it stores this time instead.
+export const CLIENT_TOKEN_NEVER_EXPIRES_AT = 253402300799;
 const digest = token => createHash("sha256").update(token).digest();
 
 // CLI and gateway run in separate processes. Each grant owns one file, so
@@ -23,7 +25,8 @@ export class ClientTokens {
     const id = randomBytes(16).toString("hex");
     const token = `host_${id}.${randomBytes(32).toString("base64url")}`;
     const issuedAt = Math.floor(Date.now() / 1000);
-    const grant = { name, scope, resource: this.resource, issuedAt, expiresAt: issuedAt + ttl, digest: digest(token).toString("hex") };
+    const expiresAt = ttl == null ? CLIENT_TOKEN_NEVER_EXPIRES_AT : issuedAt + ttl;
+    const grant = { name, scope, resource: this.resource, issuedAt, expiresAt, digest: digest(token).toString("hex") };
     await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
     await fs.writeFile(this.file(id), JSON.stringify(grant) + "\n", { flag: "wx", mode: 0o600 });
     return token;

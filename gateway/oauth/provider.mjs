@@ -1,19 +1,21 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { InvalidGrantError, InvalidRequestError, InvalidTokenError, UnsupportedGrantTypeError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { InvalidGrantError, InvalidRequestError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextprotocol/sdk/shared/auth-utils.js";
 import {
+  ACCESS_TOKEN_TTL_SECONDS,
   AUTH_COOKIE_NAME,
   AUTH_PASSCODE,
   normalizeScopeList,
   NON_EXPIRING_TOKEN_EXPIRES_AT,
+  REFRESH_TOKEN_IDLE_SECONDS,
 } from "../config.mjs";
 
 export class PersistentOAuthStore {
   constructor(file) {
     this.file = path.resolve(file);
-    this.data = { clients: {}, tokens: {} };
+    this.data = { clients: {}, tokens: {}, refreshTokens: {} };
     this.writeQueue = Promise.resolve();
     this.ready = this.load();
   }
@@ -25,6 +27,7 @@ export class PersistentOAuthStore {
       this.data = {
         clients: parsed && typeof parsed.clients === "object" && !Array.isArray(parsed.clients) ? parsed.clients : {},
         tokens: parsed && typeof parsed.tokens === "object" && !Array.isArray(parsed.tokens) ? parsed.tokens : {},
+        refreshTokens: parsed && typeof parsed.refreshTokens === "object" && !Array.isArray(parsed.refreshTokens) ? parsed.refreshTokens : {},
       };
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
@@ -73,7 +76,19 @@ export class PersistentOAuthStore {
   async deleteToken(token) {
     await this.ready;
     delete this.data.tokens[token];
+    delete this.data.refreshTokens[token];
     await this.save();
+  }
+
+  /**
+   * Change the tokens in one step and write once. The mutator runs
+   * synchronously on the loaded data; if it throws, nothing is written.
+   */
+  async update(mutate) {
+    await this.ready;
+    const result = mutate(this.data);
+    await this.save();
+    return result;
   }
 }
 
@@ -97,7 +112,16 @@ function scopesFromResource(resource) {
 }
 
 export class LocalOAuthProvider {
-  constructor(resourceServerUrl, store, { issuerUrl, authPasscode = AUTH_PASSCODE } = {}) {
+  constructor(resourceServerUrl, store, {
+    issuerUrl,
+    authPasscode = AUTH_PASSCODE,
+    accessTokenTtl = ACCESS_TOKEN_TTL_SECONDS,
+    refreshTokenIdle = REFRESH_TOKEN_IDLE_SECONDS,
+    now = () => Date.now(),
+  } = {}) {
+    this.accessTokenTtl = accessTokenTtl;
+    this.refreshTokenIdle = refreshTokenIdle;
+    this.now = now;
     this.resourceServerUrl = resourceUrlFromServerUrl(resourceServerUrl);
     this.issuerUrl = issuerUrl ?? new URL(resourceServerUrl.href);
     this.authPasscode = authPasscode;
@@ -155,28 +179,68 @@ export class LocalOAuthProvider {
     if (resource) this.assertAllowedResource(resource);
 
     this.codes.delete(authorizationCode);
-    const token = crypto.randomUUID();
-    await this.store.setToken(token, {
+    return this.store.update((data) => this.issueTokens(data, {
       clientId: client.client_id,
       resource: codeData.resource,
       scopes: codeData.scopes,
-      issuedAt: Math.floor(Date.now() / 1000),
-    });
-
-    return {
-      access_token: token,
-      token_type: "bearer",
-      scope: codeData.scopes.join(" "),
-    };
+    }));
   }
 
-  async exchangeRefreshToken() {
-    throw new UnsupportedGrantTypeError("Refresh tokens are not supported by this local OAuth provider.");
+  /**
+   * Trade a refresh token for new tokens. The refresh token is replaced, so a
+   * copy used after the real client (or by it, after a thief) is refused.
+   */
+  async exchangeRefreshToken(client, refreshToken, scopes, resource) {
+    return this.store.update((data) => {
+      const entry = data.refreshTokens[refreshToken];
+      const now = Math.floor(this.now() / 1000);
+      if (!entry || entry.clientId !== client.client_id) throw new InvalidGrantError("Invalid refresh token.");
+      if (this.refreshTokenIdle && entry.lastUsedAt + this.refreshTokenIdle <= now) {
+        throw new InvalidGrantError("Refresh token expired after going unused; authorize again.");
+      }
+      if (resource && !checkResourceAllowed({ requestedResource: resource, configuredResource: entry.resource })) {
+        throw new InvalidGrantError("resource does not match the refresh token.");
+      }
+      const requested = scopes?.length ? normalizeScopeList(scopes, { knownOnly: false }) : entry.scopes;
+      if (requested.some((scope) => !entry.scopes.includes(scope))) {
+        throw new InvalidGrantError("Requested scope exceeds the original authorization.");
+      }
+      delete data.refreshTokens[refreshToken];
+      return this.issueTokens(data, { clientId: entry.clientId, resource: entry.resource, scopes: requested, grantedAt: entry.grantedAt ?? entry.issuedAt });
+    });
+  }
+
+  /** Store a new access token, and a refresh token when access tokens expire. Drops tokens past their time. */
+  issueTokens(data, { clientId, resource, scopes, grantedAt }) {
+    const now = Math.floor(this.now() / 1000);
+    for (const [token, entry] of Object.entries(data.tokens)) {
+      if (typeof entry?.expiresAt === "number" && entry.expiresAt <= now) delete data.tokens[token];
+    }
+    if (this.refreshTokenIdle) {
+      for (const [token, entry] of Object.entries(data.refreshTokens)) {
+        if (!(entry?.lastUsedAt + this.refreshTokenIdle > now)) delete data.refreshTokens[token];
+      }
+    }
+    const accessToken = crypto.randomBytes(32).toString("base64url");
+    const access = { clientId, resource, scopes, issuedAt: now };
+    if (this.accessTokenTtl) access.expiresAt = now + this.accessTokenTtl;
+    data.tokens[accessToken] = access;
+    const result = { access_token: accessToken, token_type: "bearer", scope: scopes.join(" ") };
+    if (this.accessTokenTtl) {
+      const refreshToken = crypto.randomBytes(32).toString("base64url");
+      data.refreshTokens[refreshToken] = { clientId, resource, scopes, grantedAt: grantedAt ?? now, issuedAt: now, lastUsedAt: now };
+      result.expires_in = this.accessTokenTtl;
+      result.refresh_token = refreshToken;
+    }
+    return result;
   }
 
   async verifyAccessToken(token) {
     const tokenData = await this.store.getToken(token);
     if (!tokenData) throw new InvalidTokenError("Invalid access token.");
+    // Tokens issued before access tokens expired carry no expiresAt and keep working.
+    const expiresAt = typeof tokenData.expiresAt === "number" ? tokenData.expiresAt : NON_EXPIRING_TOKEN_EXPIRES_AT;
+    if (expiresAt <= this.now() / 1000) throw new InvalidTokenError("Access token expired.");
 
     try {
       this.assertAllowedResource(tokenData.resource);
@@ -187,7 +251,7 @@ export class LocalOAuthProvider {
       token,
       clientId: tokenData.clientId,
       scopes: tokenData.scopes,
-      expiresAt: NON_EXPIRING_TOKEN_EXPIRES_AT,
+      expiresAt,
       resource: tokenData.resource,
     };
   }

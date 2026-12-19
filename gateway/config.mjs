@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { loadLocalSecrets } from "../shared/load-secrets.mjs";
 import { operatorPath } from "../shared/operator-root.mjs";
+import { parseLifetime } from "./oauth/lifetime.mjs";
 
 loadLocalSecrets();
 
@@ -52,6 +53,11 @@ export const PASSCODE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 export const AUTH_COOKIE_NAME = "mcp_oauth_ok";
 export const AUTH_COOKIE_TTL_MS = 10 * 60 * 1000;
 export const NON_EXPIRING_TOKEN_EXPIRES_AT = 253402300799;
+// OAuth access tokens expire after MCP_ACCESS_TOKEN_TTL and come with a refresh
+// token, replaced on every use, that lapses after MCP_REFRESH_TOKEN_IDLE without
+// use. "never" turns either off; access tokens that never expire get no refresh token.
+export const ACCESS_TOKEN_TTL_SECONDS = parseLifetime(process.env.MCP_ACCESS_TOKEN_TTL, { name: "MCP_ACCESS_TOKEN_TTL", fallback: "1h" });
+export const REFRESH_TOKEN_IDLE_SECONDS = parseLifetime(process.env.MCP_REFRESH_TOKEN_IDLE, { name: "MCP_REFRESH_TOKEN_IDLE", fallback: "30d" });
 export const OAUTH_STORE_FILE =
   process.env.MCP_OAUTH_STORE_FILE ?? operatorPath("data", "oauth-store.json");
 

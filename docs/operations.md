@@ -27,12 +27,19 @@ The gateway listens on `HOST=127.0.0.1` by default, so only this machine can rea
 
 OAuth is enabled by default; [security.md](security.md) lists what Host guards and what the deployer owns. Discovery, dynamic registration, authorization, token, and revocation routes are served by the gateway. `/authorize` displays a passcode form; the passcode belongs in `secrets.env`, not in the public issuer URL. It is the one secret on the public endpoint that a person could guess, so make it long and random, for example `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`. Wrong passcodes are limited to 5 per client address in 15 minutes; successful sign-ins do not count.
 
+### Token lifetimes
+
+An OAuth access token expires after `MCP_ACCESS_TOKEN_TTL` (default `1h`) and comes with a refresh token. The client trades the refresh token for a new pair before the access token runs out; each trade replaces the refresh token, so a copy used after the client's own use is refused. A refresh token lapses only when it goes unused for `MCP_REFRESH_TOKEN_IDLE` (default `30d`), so a client in regular use never asks for the passcode again. Durations are written as `30m`, `1h` or `30d`; `never` (or `0`) turns either limit off, and access tokens that never expire are issued without a refresh token. Tokens issued before this setting existed keep working until they are revoked or the OAuth store is cleared.
+
+A program that can only send a fixed `Authorization: Bearer` header should use a client token or the local token rather than a copied OAuth access token, which expires.
+
 ### Client tokens
 
 For a client that cannot open a browser, issue one token per client on the **receiving gateway**. Use the same operator account, `HOST_HOME`, `MCP_PUBLIC_ORIGIN`, and OAuth store settings as the running service. Keep authentication enabled and set a strong `MCP_AUTH_PASSCODE` before exposing the gateway. Issuing a token leaves web OAuth available. An empty passcode allows OAuth authorization without a password, which is why the gateway does not start with one unless it is reachable only from this machine.
 
 ```sh
 node --run host:token -- issue --name build-worker --scope host --ttl 7d
+node --run host:token -- issue --name always-on --scope host --ttl never
 node --run host:token -- list
 node --run host:token -- revoke <id>
 ```
