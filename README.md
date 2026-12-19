@@ -5,6 +5,7 @@
 
 <p align="center"><strong>A unified JavaScript execution environment for AI agents.</strong></p>
 <p align="center">
+  <a href="#platform-support">Platforms</a> ·
   <a href="#installation">Installation</a> ·
   <a href="#features">Features</a> ·
   <a href="#elevated-capabilities">Capabilities</a> ·
@@ -38,13 +39,23 @@ These approaches overlap. MCP does not prohibit stateful servers; code-mode runt
 
 For a detailed discussion of the architectural trade-offs and design motivations, see [Why Host?](docs/advantages.md).
 
+## Platform support
+
+Host supports local commands, persistent consoles, file operations and authenticated connections to other Hosts on all three platforms.
+
+| Where Host runs | Built-in shells | Tested environments |
+| --- | --- | --- |
+| Windows | Git Bash, PowerShell 7, elevated PowerShell consoles and optional WSL distributions | Windows 10 and 11 (primary development platform) |
+| Linux | Native Bash, named for the distribution, e.g. `ubuntu-bash` or `debian-bash` | Ubuntu 26.04 and Debian 12 under WSL 2 |
+| macOS | Native Bash (`macos-bash`) | macOS 15.8 on Apple silicon with system Bash 3.2 |
+
+**Windows only** — [desktop automation](docs/setup/gui.md) (`host.gui` and `host.desktop`), [local OCR](docs/setup/native.md#ocr) and UAC elevation. Browser automation is separate. [Optional capabilities](docs/setup/capabilities.md) have their own platform and dependency requirements.
+
+Run `host.profiles.list()` to see the [execution profiles](docs/setup/profiles.md) on a particular Host. A Windows Host running commands in Ubuntu uses `wsl-ubuntu`. A Host running inside Ubuntu uses `ubuntu-bash`.
+
 ## Installation
 
-The primary Host implementation is developed and tested on Windows 10/11 with Node.js 22, Git for Windows, and PowerShell 7. WSL is optional.
-
-[Native Bash profiles](docs/setup/profiles.md#native-linux-and-macos) support commands, persistent consoles and files. These profiles have been tested on Linux in WSL and on Apple silicon with macOS 15.
-
-The architecture is intended to be portable through execution profiles and platform adapters. Native support for other platforms (Linux and Mac) is not yet validated through the author's daily workflows; contributions are welcome. Other platforms can already participate as connected execution targets.
+Install Node.js 22 or later and Git on the machine that will run Host.
 
 ```bash
 git clone <repository-url> Host
@@ -64,11 +75,9 @@ npm run browser:camoufox
 
 Run one long-lived Host service and connect agents to it over MCP, whether they run locally or remotely. This lets them share installed capabilities, connected execution targets, mail, tasks, and centralized history, while keeping their flow namespaces separate.
 
-Current startup procedure:
+Copy `secrets.env.example` to `secrets.env` with `Copy-Item secrets.env.example secrets.env` in PowerShell or `cp secrets.env.example secrets.env` in Bash. Configure it before starting Host.
 
-```powershell
-Copy-Item secrets.env.example secrets.env
-# Configure secrets.env before starting.
+```sh
 node --run start
 ```
 
@@ -133,7 +142,7 @@ Profiles identify execution targets through the `on` argument, independently of 
 
 | Profile type | Examples |
 | --- | --- |
-| Local shells | Git Bash, PowerShell, admin PowerShell consoles |
+| Local shells | Native Bash, Git Bash, PowerShell, admin PowerShell consoles |
 | WSL | Bash in a selected distribution |
 | SSH | Remote Bash or PowerShell through adapters |
 | Host Link | Remote shells and connected JavaScript, Python or Wolfram runtimes |
