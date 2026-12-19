@@ -336,6 +336,7 @@ Selected real workflows from Host's execution history. Each case study includes 
 | [Listening, analyzing and refining a MIDI arrangement](docs/examples/audio-midi-refinement.md) | Audio observations, source acquisition, perceptual feedback and MIDI object edits |
 | [Coordinating agents through Host Mail](docs/examples/multi-agent-mail.md) | Cross-client flow identities, subscriptions and bidirectional messaging |
 | [Repairing a remote Host Link connection](docs/examples/hostlink-remote-recovery.md) | Remote execution, cross-platform diagnosis, connector replacement and regression tests |
+| [Recovering an unbootable Windows workstation](docs/examples/windows-boot-recovery.md) | Rescue and recovery environments as profiles, snapshot rollback with a dry run, offline registry edits and crash-dump analysis |
 | [Improving Host's GUI capability from execution history](docs/examples/capability-evolution-gui.md) | Historical usage analysis, defect reproduction, API and documentation improvements |
 
 Coming soon: a case study with StrataRE.
