@@ -20,7 +20,16 @@ HOSTLINK_PASSWORD=${HOSTLINK_PASSWORD:-}
 HOSTLINK_DEVICE_KEY_FILE=$(mktemp "${TMPDIR:-/tmp}/host-link-key.XXXXXX")
 export HOSTLINK_PASSWORD HOSTLINK_DEVICE_KEY_FILE
 trap 'rm -f "$HOSTLINK_DEVICE_KEY_FILE"' EXIT HUP INT TERM
-if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
+OS=$(uname -s 2>/dev/null || true)
+ARCH=$(uname -m 2>/dev/null || true)
+# Git Bash, MSYS2 and Cygwin are Windows: the Python bridge's /bin/sh process
+# groups do not exist there, so they run the native Windows helper (cmd.exe
+# shells in a kill-on-close Job Object), the same one connect.cmd runs.
+case "$OS" in
+  MINGW*|MSYS*|CYGWIN*) HOSTLINK_ON_WINDOWS=1 ;;
+  *) HOSTLINK_ON_WINDOWS=0 ;;
+esac
+if [ "$HOSTLINK_ON_WINDOWS" = 0 ] && command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
   HOSTLINK_WS=python3
 else
   HOSTLINK_WS=native
@@ -37,13 +46,16 @@ HOSTLINK_PY
     sleep 1
   done
 else
-  OS=$(uname -s 2>/dev/null || true)
-  ARCH=$(uname -m 2>/dev/null || true)
   case "$OS:$ARCH" in
     Darwin:arm64) NATIVE_TARGET=darwin-arm64 ;;
     Darwin:x86_64) NATIVE_TARGET=darwin-x86_64 ;;
+    MINGW*:x86_64|MSYS*:x86_64|CYGWIN*:x86_64) NATIVE_TARGET=windows-x86_64 ;;
     *)
-      echo "HostLink multiplexed shell mode needs Python 3; the zero-runtime native helper is currently available only for macOS" >&2
+      if [ "$HOSTLINK_ON_WINDOWS" = 1 ]; then
+        echo "HostLink's native Windows helper is built for x86_64; this machine reports $ARCH" >&2
+      else
+        echo "HostLink multiplexed shell mode needs Python 3; the zero-runtime native helper is currently available only for macOS and Windows x64" >&2
+      fi
       exit 127
       ;;
   esac
@@ -62,6 +74,7 @@ else
   fi
   TMPBASE=$(mktemp -d "${TMPDIR:-/tmp}/host-link.XXXXXX")
   NATIVE_BIN="$TMPBASE/hostlink"
+  if [ "$HOSTLINK_ON_WINDOWS" = 1 ]; then NATIVE_BIN="$NATIVE_BIN.exe"; fi
   cleanup_native() { rm -rf "$TMPBASE"; rm -f "$HOSTLINK_DEVICE_KEY_FILE"; }
   trap cleanup_native EXIT HUP INT TERM
   curl -fsSL --retry 2 "$NATIVE_URL" -o "$NATIVE_BIN"

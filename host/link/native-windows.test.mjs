@@ -220,3 +220,73 @@ test("connect.cmd bootstraps the native Windows helper without PowerShell", {
   ]);
   assert.deepEqual(cachedHelper, sourceHelper);
 });
+
+test("connect.sh in Git Bash bootstraps the native Windows helper", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const helper = fileURLToPath(new URL("./native-bin/windows-x86_64.v5.exe", import.meta.url));
+  try {
+    await fsp.access(helper);
+  } catch {
+    t.skip("Windows native HostLink helper is not built");
+    return;
+  }
+
+  const server = await startHostLinkServer({ port: 0 });
+  const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), "host-link-sh-bootstrap-"));
+  let child = null;
+  let host = null;
+  t.after(async () => {
+    if (host) await host.close();
+    if (child && child.exitCode === null) {
+      const exited = new Promise((resolve) => child.once("exit", resolve));
+      const killer = spawn(
+        "taskkill.exe",
+        ["/PID", String(child.pid), "/T", "/F"],
+        { windowsHide: true, stdio: "ignore" },
+      );
+      await new Promise((resolve) => killer.once("exit", resolve));
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 1000))]);
+    }
+    await server.close();
+    await fsp.rm(tempDir, { recursive: true, force: true });
+  });
+
+  const response = await get({ port: server.port, requestPath: "/host-link/connect.sh" });
+  assert.equal(response.status, 200);
+  const scriptPath = path.join(tempDir, "connect.sh");
+  await fsp.writeFile(scriptPath, response.body);
+
+  let stderr = "";
+  child = spawn("sh", [scriptPath, "win-sh-bootstrap-test"], {
+    cwd: tempDir,
+    windowsHide: true,
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const missing = await new Promise((resolve) => {
+    child.once("error", (error) => resolve(error.code === "ENOENT"));
+    child.once("spawn", () => resolve(false));
+  });
+  if (missing) {
+    t.skip("sh (Git Bash) is not on PATH");
+    return;
+  }
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+
+  await waitFor(
+    () => listConnectedProfiles().find((row) => row.on === "win-sh-bootstrap-test"),
+    { timeoutMs: 15_000 },
+  ).catch((error) => {
+    throw new Error(error.message + "; connect.sh stderr: " + stderr);
+  });
+
+  host = createHostApi("host-link-windows-sh-bootstrap-test-flow");
+  assert.equal(host.profiles.get("win-sh-bootstrap-test").shell, "cmd");
+  const result = await host.run(
+    { on: "win-sh-bootstrap-test", timeoutMs: 5000 },
+    "echo sh-bootstrap-ok",
+  );
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /sh-bootstrap-ok/);
+});
