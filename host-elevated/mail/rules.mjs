@@ -221,10 +221,10 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
     return withBudget(background, secondsOf(opts), async () => {
       for (const step of await build()) {
         const left = ends - Date.now() - RESERVE_MS;
-        if (left < 1_000) return { complete: false, results };
+        if (left < 1_000) return { complete: false, reason: "budget_exhausted", results };
         const report = await step(Math.max(1, Math.min(MAX_SECONDS, Math.floor(left / 1000))));
         if (report) results.push(report);
-        if (report && report.complete === false) return { complete: false, results };
+        if (report && report.complete === false) return { complete: false, reason: "step_incomplete", results };
       }
       return { complete: true, results };
     });
@@ -349,7 +349,10 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
     },
 
     /** Moves messages older than each rule's expireDays from its folder to Trash. */
-    async expire({ seconds } = {}) {
+    async expire({ seconds, dryRun } = {}) {
+      if (dryRun !== undefined && dryRun !== false) {
+        throw new HostError("MAIL_DRY_RUN_UNSUPPORTED", "expire() does not support dryRun. Use search() to inspect candidates before running expire().");
+      }
       const { rules } = need();
       const steps = rules.filter((r) => r.expireDays).map((rule) => async (left) => {
         const before = new Date(now() - rule.expireDays * DAY_MS).toISOString();

@@ -109,6 +109,25 @@ test("applyRules on Gmail labels All Mail, marks read and archives the inbox", a
   assert.equal(calls[2][2].mailbox, "INBOX");
 });
 
+test("applyRules explains a spent budget even when the reported step completed", async (t) => {
+  const calls = [];
+  const cap = stubCap(calls);
+  const label = cap.label;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-18T00:00:00Z") });
+  cap.label = async (...args) => {
+    const report = await label(...args);
+    t.mock.timers.tick(1_500);
+    return report;
+  };
+  const mail = withRules(cap, { connection: gmailConnection, cacheDir: tempDir() });
+  mail.setRules(RULES);
+  const result = await mail.applyRules({ seconds: 4 });
+  assert.equal(result.complete, false);
+  assert.equal(result.reason, "budget_exhausted");
+  assert.deepEqual(result.results.map(step => step.complete), [true]);
+  assert.deepEqual(calls.map(([action]) => action), ["label"]);
+});
+
 test("expire trashes messages older than expireDays from the rule folder", async () => {
   const calls = [];
   const now = () => Date.parse("2026-11-18T00:00:00Z");
@@ -118,6 +137,17 @@ test("expire trashes messages older than expireDays from the rule folder", async
   assert.equal(result.results.length, 1);
   assert.deepEqual(calls[0].slice(0, 2), ["trash", { query: { before: "2026-10-19T00:00:00.000Z" } }]);
   assert.equal(calls[0][2].mailbox, "验证码");
+});
+
+test("expire rejects a dry run before sending any write to the mailbox", async () => {
+  const calls = [];
+  const mail = withRules(stubCap(calls), { connection: gmailConnection, cacheDir: tempDir() });
+  mail.setRules(RULES);
+  await assert.rejects(mail.expire({ dryRun: true }), { code: "MAIL_DRY_RUN_UNSUPPORTED" });
+  assert.deepEqual(calls, []);
+  const result = await mail.expire({ dryRun: false });
+  assert.equal(result.complete, true);
+  assert.deepEqual(calls.map(([action]) => action), ["trash"]);
 });
 
 test("expire skips a rule folder that does not exist yet", async () => {
@@ -209,7 +239,9 @@ test("Outlook applyRules continues a saved plan instead of scanning the inbox ag
   const cacheDir = tempDir();
   const mail = withRules(cap, { connection, cacheDir, fetchImpl });
   mail.setRules([RULES[1]]);
-  assert.equal((await mail.applyRules()).complete, false);
+  const partial = await mail.applyRules();
+  assert.equal(partial.complete, false);
+  assert.equal(partial.reason, "step_incomplete");
   // A new instance (the next Host call) reads the saved plan.
   const again = withRules(cap, { connection, cacheDir, fetchImpl });
   assert.equal((await again.applyRules()).complete, true);
