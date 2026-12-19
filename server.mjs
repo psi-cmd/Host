@@ -359,6 +359,7 @@ async function handleMcpRequest(req, res) {
     enabledAuth: authEnabled,
     exposedScopes: exposedScopesFromRequest(req),
     publicOrigin,
+    body: req.body,
   });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,

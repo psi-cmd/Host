@@ -25,10 +25,11 @@ import {
 import { resolveStdioCommand } from "../../shared/mcp-config-common.mjs";
 
 const EMPTY_OBJECT_JSON_SCHEMA = { type: "object", properties: {} };
+const TOOL_CATALOG_REFRESH_MS = 30_000;
 /** Accept any tool arguments; upstream JSON Schema is exposed via tools/list rewrite. */
 const PASSTHROUGH_ARGS = z.object({}).passthrough();
 
-/** @type {Map<string, { source: object, client: Client, transport: StreamableHTTPClientTransport, tools: any[], toolsFetchedAt: number, connectPromise?: Promise<void>, closed: boolean, connected: boolean, intentionalClose: boolean }>} */
+/** @type {Map<string, { source: object, client: Client, transport: StreamableHTTPClientTransport, tools: any[] | null, toolsRefreshAfter: number, toolsRefreshPromise: Promise<any[]> | null, connectPromise?: Promise<void>, closed: boolean, connected: boolean, intentionalClose: boolean }>} */
 const sessionsByScope = new Map();
 
 /** scope -> shutdown of an evicted stdio child; a replacement must wait for its close event */
@@ -56,7 +57,7 @@ function rebuildToolScopeIndex() {
   for (const source of configuredSources) {
     const session = sessionsByScope.get(owningSource(source).scope);
     if (!session) continue;
-    for (const tool of session.tools) {
+    for (const tool of session.tools ?? []) {
       const north = northboundToolName(source, tool.name);
       if (toolAllowedByExport(source.export, tool.name)) {
         const scopes = toolScopeIndex.get(north) ?? new Set();
@@ -332,8 +333,7 @@ export async function probeGatewayMcpSourceHealth(source, { timeoutMs } = {}) {
     const tools = await withTimeout(
       (async () => {
         const session = await ensureSession(source);
-        await refreshUpstreamTools(session, { forceRefresh: true });
-        return session.tools;
+        return refreshUpstreamTools(session);
       })(),
       waitMs,
       `health probe timed out after ${waitMs}ms`,
@@ -347,7 +347,7 @@ export async function probeGatewayMcpSourceHealth(source, { timeoutMs } = {}) {
       tools: exportedToolNames(source, tools),
     };
   } catch (error) {
-    await closeSession(source.scope);
+    if (sessionsByScope.get(source.scope)?.tools === null) await closeSession(source.scope);
     return {
       ok: false,
       scope: source.scope,
@@ -448,8 +448,9 @@ async function ensureSession(source) {
     source,
     client,
     transport,
-    tools: [],
-    toolsFetchedAt: 0,
+    tools: null,
+    toolsRefreshAfter: 0,
+    toolsRefreshPromise: null,
     connectPromise: null,
     closed: false,
     connected: false,
@@ -506,20 +507,24 @@ function applyToolOverrides(tool, source) {
   };
 }
 
-async function refreshUpstreamTools(session, { forceRefresh = false } = {}) {
-  const staleMs = 30_000;
-  if (!forceRefresh && session.tools.length > 0 && Date.now() - session.toolsFetchedAt < staleMs) {
-    return;
-  }
-  let listed;
-  try {
-    listed = await session.client.listTools();
-  } catch (error) {
-    throw handleUpstreamFailure(session, error);
-  }
-  session.tools = Array.isArray(listed?.tools) ? listed.tools : [];
-  session.toolsFetchedAt = Date.now();
-  rebuildToolScopeIndex();
+function refreshUpstreamTools(session) {
+  session.toolsRefreshPromise ??= session.client.listTools()
+    .then((listed) => {
+      session.tools = Array.isArray(listed?.tools) ? listed.tools : [];
+      rebuildToolScopeIndex();
+      return session.tools;
+    })
+    .catch((error) => {
+      if (session.tools !== null && !session.closed) {
+        console.warn(`gateway MCP catalog refresh failed for ${session.source.id} (${session.source.scope}): ${describeError(error)}`);
+      }
+      throw handleUpstreamFailure(session, error, { retireOnTimeout: session.tools === null });
+    })
+    .finally(() => {
+      session.toolsRefreshAfter = Date.now() + TOOL_CATALOG_REFRESH_MS;
+      session.toolsRefreshPromise = null;
+    });
+  return session.toolsRefreshPromise;
 }
 
 function handleUpstreamFailure(session, error, { retireOnTimeout = true } = {}) {
@@ -564,7 +569,15 @@ export async function listGatewayToolsForScope(scope, { forceRefresh = false } =
   if (!source) return [];
 
   const session = await ensureSession(source);
-  await refreshUpstreamTools(session, { forceRefresh });
+  if (session.tools === null || forceRefresh) {
+    try {
+      await refreshUpstreamTools(session);
+    } catch (error) {
+      if (session.tools === null || session.closed || error?.code !== ErrorCode.RequestTimeout) throw error;
+    }
+  } else if (!session.toolsRefreshPromise && Date.now() >= session.toolsRefreshAfter) {
+    void refreshUpstreamTools(session).catch(() => {});
+  }
 
   return session.tools
     .filter((tool) => toolAllowedByExport(source.export, tool.name))

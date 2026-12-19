@@ -98,7 +98,10 @@ HTTP upstreams must be loopback. Stdio upstreams accept Cursor-style `command`, 
 
 Gateway-owned stdio sources may opt into supervision with
 `"ensure": { "restart": true, "disconnectHint": "..." }`. Unexpected child exits and
-catalog/liveness request timeouts evict the unhealthy session, close its transport, and start one replacement.
+catalog request timeouts before the first successful listing evict the session, close its transport, and start one replacement.
+Once loaded, the catalog stays available while a single refresh runs in the background.
+A refresh timeout keeps the previous catalog and the upstream's in-process state.
+Cancellation-only MCP requests are acknowledged without fetching or refreshing the catalog.
 An individual `tools/call` timeout does not retire a healthy upstream or discard its
 in-process state: the operation's outcome is unknown and it is never replayed automatically.
 `disconnectHint` is optional; when set, it is appended to the failure without replacing the

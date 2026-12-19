@@ -734,7 +734,7 @@ test("gateway automatically respawns a stdio upstream after it exits", async () 
   }
 });
 
-test("gateway recycles an ensured stdio upstream after an MCP request timeout", async () => {
+test("an ensured stdio catalog timeout only recycles a cold upstream", async (t) => {
   const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-timeout-ensure-"));
   const startFile = path.join(dir, "starts.txt");
@@ -765,15 +765,12 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
     },
   };
   const originalListTools = Client.prototype.listTools;
-  let remainingTimeouts = 4;
+  const timeoutError = () => McpError.fromError(ErrorCode.RequestTimeout, "Request timed out", { timeout: 60_000 });
+  let listCalls = 0;
+  let listOverride = () => Promise.reject(timeoutError());
   Client.prototype.listTools = function listToolsWithInjectedTimeouts(...args) {
-    if (remainingTimeouts > 0) {
-      remainingTimeouts -= 1;
-      return Promise.reject(
-        McpError.fromError(ErrorCode.RequestTimeout, "Request timed out", { timeout: 60_000 }),
-      );
-    }
-    return originalListTools.apply(this, args);
+    listCalls += 1;
+    return listOverride ? listOverride() : originalListTools.apply(this, args);
   };
 
   registerMountScopes([source.scope]);
@@ -784,6 +781,7 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
         listGatewayToolsForScope(source.scope, { forceRefresh: true }),
       ),
     );
+    assert.equal(listCalls, 1, "concurrent first listings join the same refresh");
     assert.equal(attempts.every((attempt) => attempt.status === "rejected"), true);
     for (const attempt of attempts) {
       assert.equal(attempt.reason.code, ErrorCode.RequestTimeout);
@@ -817,8 +815,26 @@ test("gateway recycles an ensured stdio upstream after an MCP request timeout", 
     }
     assert.equal(fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/).length, 2);
 
+    listOverride = null;
     const tools = await listGatewayToolsForScope(source.scope, { forceRefresh: true });
     assert.deepEqual(tools.map((tool) => tool.name), ["echo_stdio"]);
+
+    const refresh = Promise.withResolvers();
+    listOverride = () => refresh.promise;
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 31_000 });
+    const beforeRefresh = listCalls;
+    const cached = await Promise.all(Array.from({ length: 4 }, () => listGatewayToolsForScope(source.scope)));
+    assert.deepEqual(cached, Array(4).fill(tools), "all callers receive the catalog while refresh is pending");
+    const forced = listGatewayToolsForScope(source.scope, { forceRefresh: true });
+    const health = await probeGatewayMcpSourceHealth(source, { timeoutMs: 30 });
+    assert.equal(health.ok, false, "a health probe still reports the timeout");
+    refresh.reject(timeoutError());
+    assert.deepEqual(await forced, tools, "the previous catalog survives the refresh timeout");
+    assert.deepEqual(await listGatewayToolsForScope(source.scope), tools);
+    assert.equal(listCalls, beforeRefresh + 1, "one shared refresh and no immediate retry");
+    assert.equal(fs.readFileSync(startFile, "utf8").trim().split(/\r?\n/).length, 2, "the warm child stays alive");
+    const stillRunning = await callGatewayTool(source.scope, "echo_stdio", { text: "after-warm-timeout" });
+    assert.match(JSON.stringify(stillRunning), /stdio:after-warm-timeout/);
   } finally {
     Client.prototype.listTools = originalListTools;
     await closeAllGatewaySessions();

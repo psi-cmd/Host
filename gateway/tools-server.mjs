@@ -78,6 +78,7 @@ export async function createToolsServer({
   enabledAuth = authEnabled,
   exposedScopes = [],
   publicOrigin,
+  body,
 } = {}) {
   const exposedList = normalizeScopeList(exposedScopes);
   const instructions = getInstructionsForExposedScopes(exposedList);
@@ -85,6 +86,12 @@ export async function createToolsServer({
     { name: APP_NAME, version: APP_VERSION, icons: hostIcons(publicOrigin) },
     instructions ? { instructions } : undefined,
   );
+  // Let the transport validate and acknowledge cancellations without contacting
+  // any upstream. A cancellation can arrive while the upstream is unresponsive.
+  const messages = Array.isArray(body) ? body : [body];
+  if (messages.length > 0 && messages.every(message =>
+    message?.method === "notifications/cancelled" && !Object.hasOwn(message, "id"))) return server;
+
   const scopedRequireToolScope = (extra, scope) => requireToolScope(extra, scope, { enabled: enabledAuth });
 
   await registerGatewayTools(server, {
