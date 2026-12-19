@@ -11,6 +11,7 @@ function setup(t, { session = "saved-session", apiId = "123456", apiHash = "test
   const calls = [];
   let connectCount = 0;
   let disconnectCount = 0;
+  let nextMessageId = 101;
   const fake = {
     session: { save: () => session },
     async connect() { connectCount++; },
@@ -36,7 +37,7 @@ function setup(t, { session = "saved-session", apiId = "123456", apiHash = "test
     },
     async sendMessage(chat, opts) {
       calls.push({ op: "send", chat, opts });
-      return { id: 101, chatId: -100777, date: 1700000010, message: opts.message, replyTo: { replyToMsgId: opts.replyTo } };
+      return { id: nextMessageId++, chatId: -100777, date: 1700000010, message: opts.message, replyTo: { replyToMsgId: opts.replyTo } };
     },
     async editMessage(chat, opts) {
       calls.push({ op: "edit", chat, opts });
@@ -109,7 +110,8 @@ test("config/login errors are actionable without network access", async (t) => {
 
 test("send, reply, edit, delete and file calls preserve message IDs and plain text", async (t) => {
   const { capability: tg, calls, cacheDir } = setup(t);
-  const first = await tg.sendMessage("-100777", "literal **bold**", { silent: true, linkPreview: false });
+  const chat = "-100777";
+  const first = await tg.sendMessage(chat, "literal **bold**", { silent: true, linkPreview: false });
   assert.equal(first.id, 101);
   assert.equal(first.chatId, "-100777");
   assert.equal(calls.at(-1).opts.message, "literal **bold**");
@@ -117,29 +119,31 @@ test("send, reply, edit, delete and file calls preserve message IDs and plain te
   assert.equal(calls.at(-1).opts.silent, true);
   assert.equal(calls.at(-1).opts.linkPreview, false);
 
-  const reply = await tg.replyMessage("-100777", 101, "reply", { parseMode: "md" });
-  assert.equal(reply.replyToId, 101);
-  assert.equal(calls.at(-1).opts.replyTo, 101);
+  const reply = await tg.replyMessage(chat, first.id, "reply", { parseMode: "md" });
+  assert.equal(reply.replyToId, first.id);
+  assert.equal(calls.at(-1).opts.replyTo, first.id);
   assert.equal(calls.at(-1).opts.parseMode, "md");
   assert.equal(calls.at(-1).opts.formattingEntities, undefined);
 
-  const edited = await tg.editMessage("-100777", 101, "corrected");
+  const edited = await tg.editMessage(chat, first.id, "corrected");
   assert.equal(edited.text, "corrected");
-  assert.equal(calls.at(-1).opts.message, 101);
+  assert.equal(calls.at(-1).opts.message, first.id);
   assert.deepEqual(calls.at(-1).opts.formattingEntities, []);
-
-  const deleted = await tg.deleteMessage("-100777", 101, { revoke: false });
-  assert.deepEqual(deleted, { chatId: "-100777", messageId: 101, deleted: true, affectedCount: 1 });
-  assert.deepEqual(calls.at(-1).opts, { revoke: false });
 
   const filePath = path.join(cacheDir, "test.txt");
   writeFileSync(filePath, "hello");
-  const uploaded = await tg.sendFile("-100777", filePath, { caption: "test", forceDocument: true, replyToId: 101 });
+  const uploaded = await tg.sendFile(chat, filePath, { caption: "test", forceDocument: true, replyToId: first.id });
   assert.equal(uploaded.id, 105);
   assert.equal(uploaded.mediaType, "MessageMediaDocument");
   assert.equal(calls.at(-1).opts.file, filePath);
-  assert.equal(calls.at(-1).opts.replyTo, 101);
+  assert.equal(calls.at(-1).opts.replyTo, first.id);
   assert.equal(calls.at(-1).opts.forceDocument, true);
+
+  for (const { id } of [uploaded, reply, first]) {
+    const deleted = await tg.deleteMessage(chat, id, { revoke: false });
+    assert.deepEqual(deleted, { chatId: chat, messageId: id, deleted: true, affectedCount: 1 });
+    assert.deepEqual(calls.at(-1), { op: "delete", chat, ids: [id], opts: { revoke: false } });
+  }
   assert.equal(tg.status().connected, true);
   await tg.disconnect();
 });

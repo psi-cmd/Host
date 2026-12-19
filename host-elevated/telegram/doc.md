@@ -16,7 +16,7 @@ Public surface:
 - `sendMessage(chat,text,{replyToId?,silent?,parseMode?,linkPreview?}?)` -> normalized sent message (including its `id`). Sends a text message; `replyToId` replies to an existing message in that chat.
 - `replyMessage(chat,replyToId,text,{silent?,parseMode?,linkPreview?}?)` -> normalized sent message. Convenience wrapper for `sendMessage` with a reply target.
 - `editMessage(chat,messageId,text,{parseMode?,linkPreview?}?)` -> normalized edited message. Telegram only permits editing messages for which the account has permission.
-- `deleteMessage(chat,messageId,{revoke?:true}?)` -> `{chatId,messageId,deleted,affectedCount}`. With default `revoke:true`, Telegram deletes for everyone when permitted. For channels and megagroups, Telegram deletes for everyone regardless of `revoke`.
+- `deleteMessage(chat,messageId,{revoke?:true}?)` -> `{chatId,messageId,deleted,affectedCount}`. With default `revoke:true`, Telegram deletes for everyone when permitted. For channels and megagroups, deletion applies to everyone regardless of `revoke` and can remove another sender's message when the account has moderation rights.
 - `sendFile(chat,absoluteLocalPath,{caption?,forceDocument?,replyToId?,silent?,parseMode?}?)` -> normalized sent message. File must exist in the Host process's local filesystem. Images/video are sent as media by default; set `forceDocument:true` to preserve them as documents.
 - `disconnect()` closes this flow's client connection.
 
@@ -28,14 +28,9 @@ Text and captions are sent literally by default (no automatic Markdown transform
 
 The session file is an account credential: keep the cache private, never paste it into an agent prompt or commit it. Session is maintained per capability instance/flow; cache persists across flows. If login expires, run the CLI again and reload. For long-running callers, retain `host.ns.tg` and reuse it rather than reloading on every query.
 
-Example:
-
 ```js
 host.ns.tg ??= await host.elevated.load("telegram");
 const candidate = await host.ns.tg.search("Qwen", { limit: 30 });
 const more = await host.ns.tg.history("@some_channel", { limit: 20 });
-const posted = await host.ns.tg.sendMessage("me", "Local Host test", { silent: true });
-await host.ns.tg.editMessage("me", posted.id, "Local Host test (edited)");
-await host.ns.tg.deleteMessage("me", posted.id);
 return { candidate, more };
 ```
