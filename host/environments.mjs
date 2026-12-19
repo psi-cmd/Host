@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parseEnv } from "node:util";
 import { HOST_DEFAULT_WSL_USER } from "./defaults.mjs";
 import { HostError } from "./errors.mjs";
 
@@ -10,8 +11,56 @@ const WSL_ON_RE = /^wsl-(.+)$/;
 const LOCKED_PROFILE_FIELDS = ["profile", "platform", "via", "shell", "exe", "runtime", "cwdStyle"];
 
 let listedDistros = null;
-const nativePosix = process.platform === "darwin" ? "macos" : process.platform === "linux" ? "linux" : null;
-const nativeBash = nativePosix && `${nativePosix}-bash`;
+
+export function linuxBashIdentity(release) {
+  const { ID, VERSION_ID } = parseEnv(release);
+  const distro = ID?.toLowerCase();
+  // Keep the original distro ID in metadata even when its separators need slugging.
+  const slug = distro?.replace(/[._-]+/g, "-");
+  const usable = slug && ON_RE.test(slug) && !slug.endsWith("-")
+    && slug !== "windows" && slug !== "macos" && !/^wsl(?:-|$)/.test(slug);
+  return {
+    on: usable ? `${slug}-bash` : "linux-bash",
+    platform: "linux",
+    ...(usable && { distro }),
+    ...(VERSION_ID && { version: VERSION_ID }),
+  };
+}
+
+function nativeBashIdentity() {
+  if (process.platform === "linux") {
+    for (const file of ["/etc/os-release", "/usr/lib/os-release"]) {
+      try {
+        return linuxBashIdentity(fs.readFileSync(file, "utf8"));
+      } catch {
+        // Minimal installations may have only the vendor file or neither file.
+      }
+    }
+    return linuxBashIdentity("");
+  }
+  if (process.platform === "darwin") {
+    const identity = { on: "macos-bash", platform: "macos" };
+    try {
+      identity.version = execFileSync("/usr/bin/sw_vers", ["-productVersion"], {
+        encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      // Version metadata is optional.
+    }
+    return identity;
+  }
+  return null;
+}
+
+const identity = nativeBashIdentity();
+const nativeBash = identity?.on;
+const nativeProfile = identity && { ...identity, arch: process.arch, via: "native", shell: "bash" };
+
+// Older scripts may still select linux-bash. Only advertise the canonical name.
+export function localProfileName(on) {
+  return process.platform === "linux" && on === "linux-bash" ? nativeBash : on;
+}
+
 const bashMissing = { reason: "No executable Bash found", hint: "Install Bash or set HOST_BASH_EXE to its absolute path." };
 
 function findNativeBash() {
@@ -171,7 +220,7 @@ function rejectProfileOverrides(bag, on) {
 
 export function listHostEnvironments() {
   const out = [];
-  if (nativeBash && findNativeBash()) out.push({ on: nativeBash, via: "native", shell: "bash" });
+  if (nativeBash && findNativeBash()) out.push({ ...nativeProfile });
   if (process.platform === "win32") {
     try {
       resolveGitBashExe();
@@ -196,7 +245,7 @@ export function listHostEnvironments() {
  * without distributions simply lists no wsl-* profiles.
  */
 export function listUnavailableHostEnvironments() {
-  if (nativeBash && !findNativeBash()) return [{ on: nativeBash, available: false, ...bashMissing }];
+  if (nativeBash && !findNativeBash()) return [{ ...nativeProfile, available: false, ...bashMissing }];
   if (process.platform !== "win32") return [];
   const out = [];
   try {
@@ -221,7 +270,7 @@ export function resolveHostEnvironment(input = {}) {
   if (Object.hasOwn(bag, "kind") || Object.hasOwn(bag, "distro")) {
     throw new Error(`use on, not kind/distro. Example: { on: "${nativeBash || "windows-bash"}" }.`);
   }
-  const on = String(bag.on ?? "").trim().toLowerCase();
+  const on = localProfileName(String(bag.on ?? "").trim().toLowerCase());
   if (!on) {
     throw new Error(`on is required (${nativeBash || "windows-bash, windows-pwsh, or wsl-<distro>"}). Available: ${availableOnText()}`);
   }
@@ -242,7 +291,7 @@ export function resolveHostEnvironment(input = {}) {
     const account = process.env.USER || os.userInfo().username;
     if (user && user !== account) throw new Error(`${on} runs as the Host account and cannot switch users.`);
     return lockedProfile(on, {
-      via: "native", platform: nativePosix, user: account, shell: "bash",
+      ...nativeProfile, user: account,
       exe, runtime: "posix-bash", cwdStyle: "posix",
     });
   }

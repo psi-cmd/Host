@@ -1,4 +1,4 @@
-import { listHostEnvironments } from "../environments.mjs";
+import { listHostEnvironments, localProfileName } from "../environments.mjs";
 import { createRemoteFileOps } from "./file-ops.mjs";
 import { cachedProfileHelperExists, injectCachedProfileHelper, profileHelperRepairError } from "./helper-inject.mjs";
 import { adapterProfileDriver, executeDirectProfileRaw, normalizeDynamicProfile } from "./adapter.mjs";
@@ -15,7 +15,7 @@ const connectedProfileHelperInjections = new Map();
 
 export function attachConnectedProfile(name, adapter, metadata = {}, { isFlowProfile = () => false } = {}) {
   const profile = normalizeDynamicProfile(name, adapter);
-  if (listHostEnvironments().some((item) => item.on === profile.on)) {
+  if (listHostEnvironments().some((item) => item.on === localProfileName(profile.on))) {
     throw new Error(`profile ${JSON.stringify(profile.on)} is built in and cannot be replaced by HostLink`);
   }
   if (isFlowProfile(profile.on)) {

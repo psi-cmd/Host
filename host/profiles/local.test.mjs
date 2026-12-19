@@ -5,8 +5,8 @@ import { localProfileDriver, localProfileInfo } from "./local.mjs";
 
 const available = new Set(listHostEnvironments().map((item) => item.on));
 
-const nativeBash = process.platform === "darwin" ? "macos-bash" : "linux-bash";
-test("native Bash runs scripts and keeps console state in the selected cwd", { skip: !available.has(nativeBash) }, async () => {
+const nativeBash = listHostEnvironments().find(item => item.platform === "linux" || item.platform === "macos")?.on;
+test("native Bash runs scripts and keeps console state in the selected cwd", { skip: !nativeBash }, async () => {
   const driver = localProfileDriver(nativeBash);
   const target = driver.bind({ on: nativeBash, cwd: "/tmp" });
   const run = await driver.run(target, 'printf "%s:%s" "$PWD" "$AGENT_HARNESS"; exit 3');

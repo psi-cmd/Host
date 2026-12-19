@@ -46,7 +46,7 @@ Use host.desktop for goal-oriented interaction, or host.gui for explicit UIA, po
 
 Check `host.profiles.list()` for the built-ins available on this machine.
 
-- `linux-bash`, `macos-bash` — native Bash on Linux or macOS. Use POSIX paths.
+- Native Bash uses POSIX paths. On Linux select the listed distribution profile (e.g. `ubuntu-bash`, `debian-bash`, or `linux-bash` if unidentified). On macOS use `macos-bash`. Check `platform`, `arch` and, when available, `distro` and `version` before choosing system-specific commands.
 - `windows-bash` — Git Bash; ordinary Windows repository and CLI work.
 - `windows-pwsh` — PowerShell 7; Windows-native administration and PowerShell syntax.
 - `wsl-<distro>` — Bash in that WSL guest (e.g. `wsl-ubuntu`) when Linux command or filesystem semantics are wanted.

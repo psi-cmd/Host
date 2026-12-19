@@ -3,8 +3,9 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { listProfileInfos } from "./profiles/registry.mjs";
+import { assertFlowProfileNameFree, listProfileInfos, profileInfo, resolveProfile } from "./profiles/registry.mjs";
 import {
+  linuxBashIdentity,
   listHostEnvironments,
   listUnavailableHostEnvironments,
   requireProfileLine,
@@ -96,7 +97,13 @@ test("WSL catalog maps wsl-<slug> to a listed distro", () => {
 
 test("requireProfileLine accepts the swapped (line, { on }) order and explains bad calls", () => {
   assert.deepEqual(requireProfileLine("ls", { on: "windows-bash" }, "host.run"), { profile: { on: "windows-bash" }, line: "ls" });
-  assert.throws(() => requireProfileLine("ls", undefined, "host.run"), /got a string then nothing.*host\.run\(\{ on: "(?:windows|linux|macos)-bash" \}, "git status"\)/);
+  const example = process.platform === "linux" ? profileInfo("linux-bash").on
+    : process.platform === "darwin" ? "macos-bash" : "windows-bash";
+  assert.throws(() => requireProfileLine("ls", undefined, "host.run"), error => {
+    assert.match(error.message, /got a string then nothing/);
+    assert.ok(error.message.includes('host.run({ on: "' + example + '" }, "git status")'));
+    return true;
+  });
   assert.throws(() => requireProfileLine({ on: "windows-bash" }, "  ", "host.run"), /got an empty string.*raw bang cell/);
 });
 
@@ -104,13 +111,41 @@ test("an unknown profile names the live HostLink/flow-local profiles", () => {
   assert.throws(() => normalizeSpawnProfile({ on: "my-mac" }), /Connected HostLink and flow-local profiles right now: .*host\.profiles\.list\(\)/);
 });
 
+test("Linux Bash uses release ID independently of version and base distribution", () => {
+  assert.deepEqual(linuxBashIdentity('ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"'), {
+    on: "ubuntu-bash", platform: "linux", distro: "ubuntu", version: "24.04",
+  });
+  assert.deepEqual(linuxBashIdentity("ID='arch'"), { on: "arch-bash", platform: "linux", distro: "arch" });
+  assert.equal(linuxBashIdentity("ID=example_os.2").on, "example-os-2-bash");
+  for (const release of ["", "ID_LIKE=ubuntu", "ID=../test", "ID=windows", "ID=wsl-test"]) {
+    assert.equal(linuxBashIdentity(release).on, "linux-bash");
+  }
+});
+
+test("one native profile is listed and the Linux alias resolves to it", { skip: process.platform !== "linux" }, () => {
+  const rows = listProfileInfos().filter(item => item.platform === "linux" && item.via === "native");
+  assert.equal(rows.length, 1);
+  const [row] = rows;
+  assert.equal(row.arch, process.arch);
+  assert.deepEqual(profileInfo("linux-bash"), row);
+  if (row.available === false) return;
+  assert.throws(() => assertFlowProfileNameFree("linux-bash"), /built in/);
+  const { driver, target } = resolveProfile({ on: "linux-bash" });
+  assert.deepEqual(driver.info, row);
+  assert.equal(target.on, row.on);
+  assert.equal(target.distro, row.distro);
+  assert.equal(target.version, row.version);
+});
+
 test("native Bash discovery respects an unavailable explicit override", { skip: !["linux", "darwin"].includes(process.platform) }, (t) => {
-  const on = process.platform === "darwin" ? "macos-bash" : "linux-bash";
+  const alias = process.platform === "darwin" ? "macos-bash" : "linux-bash";
+  const { on } = profileInfo(alias);
   const previous = process.env.HOST_BASH_EXE;
   t.after(() => { if (previous === undefined) delete process.env.HOST_BASH_EXE; else process.env.HOST_BASH_EXE = previous; });
   process.env.HOST_BASH_EXE = path.join(os.tmpdir(), "missing-bash-" + process.pid);
   assert.deepEqual(listHostEnvironments(), []);
   assert.equal(listUnavailableHostEnvironments()[0].on, on);
+  assert.equal(profileInfo(alias).available, false);
   assert.throws(() => resolveHostEnvironment({ on }), { code: "PROFILE_UNAVAILABLE", message: /HOST_BASH_EXE/ });
 });
 

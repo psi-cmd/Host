@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { listHostEnvironments, resolveHostEnvironment } from "../environments.mjs";
+import { listHostEnvironments, localProfileName, resolveHostEnvironment } from "../environments.mjs";
 import { encodePowerShellCommand } from "../shell-quote.mjs";
 import { spawnElevatedPowerShellHost } from "./windows-admin-pwsh.mjs";
 import {
@@ -166,7 +166,8 @@ export function localProfileInfo(item) {
 // windows-pwsh-admin is console-only, runs
 // commands only from raw bang cells, and keeps one console per flow so a
 // pending UAC prompt can be reclaimed.
-export function localProfileDriver(on) {
+export function localProfileDriver(name) {
+  const on = localProfileName(name);
   const admin = on === ADMIN_PROFILE;
   return Object.freeze({
     on,

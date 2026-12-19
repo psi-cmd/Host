@@ -107,12 +107,15 @@ return [(await host.read(${file})).text, host.ns.message];
 return remote.value;`, { id: first.id });
   assert.deepEqual(read.value, ["nested", "nested"]);
   if (["linux", "darwin"].includes(process.platform) && fs.existsSync("/bin/bash")) {
-    const on = process.platform === "linux" ? "linux-bash" : "macos-bash";
     const shell = await runtime.runHostEdit(`! host-inner host_apply remote
-return (await host.run({ on: "${on}" }, "printf nested-bash")).stdout.trim();
+const profile = host.profiles.list().find(p => p.via === "native" && p.shell === "bash");
+return [profile, (await host.run({ on: profile.on }, "printf nested-bash")).stdout.trim()];
 ! <EOF>
 return remote.value;`, { id: first.id });
-    assert.equal(shell.value, "nested-bash");
+    const [profile, output] = shell.value;
+    assert.equal(profile.platform, process.platform === "linux" ? "linux" : "macos");
+    assert.equal(profile.arch, process.arch);
+    assert.equal(output, "nested-bash");
   }
 
   const listed = tokenCli("list");

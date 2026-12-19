@@ -1,5 +1,5 @@
 import { HostError } from "../errors.mjs";
-import { listHostEnvironments, listUnavailableHostEnvironments } from "../environments.mjs";
+import { listHostEnvironments, listUnavailableHostEnvironments, localProfileName } from "../environments.mjs";
 import { adapterProfileDriver } from "./adapter.mjs";
 import { hostLinkProfileDriver, hostLinkProfileNames, listConnectedProfiles } from "./hostlink.mjs";
 import { localProfileDriver, localProfileInfo } from "./local.mjs";
@@ -83,16 +83,17 @@ export function profileInfo(name, flowProfiles = null) {
   if (registered) return registered.info;
   const remote = remoteHostProfileDriver(on);
   if (remote) return remote.info;
-  const builtin = listHostEnvironments().find((item) => item.on === on);
+  const local = localProfileName(on);
+  const builtin = listHostEnvironments().find((item) => item.on === local);
   if (builtin) return localProfileInfo(builtin);
   // A built-in this machine cannot provide answers with the same row list() shows.
-  const unavailable = listUnavailableHostEnvironments().find((item) => item.on === on);
+  const unavailable = listUnavailableHostEnvironments().find((item) => item.on === local);
   return unavailable ? { ...unavailable, dynamic: false, capabilities: [] } : null;
 }
 
 /** A flow-local profile may not replace a built-in or shadow a HostLink profile. */
 export function assertFlowProfileNameFree(on) {
-  if (listHostEnvironments().some((item) => item.on === on)) {
+  if (listHostEnvironments().some((item) => item.on === localProfileName(on))) {
     throw new Error(`profile ${JSON.stringify(on)} is built in and cannot be replaced`);
   }
   if (hostLinkProfileDriver(on)) {
