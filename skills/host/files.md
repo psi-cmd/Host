@@ -4,11 +4,11 @@ The README manual covers the workspace, the raw `patch`/`write` preference, `wri
 
 ## Routing
 
-Absolute paths may name a profile when routing is ambiguous, e.g. `host.read({ on: "wsl-ubuntu" }, "/home/me/app/a.ts")`. With the `windows-bash` profile, both `C:/work/app` and Git Bash `/c/work/app` spellings are accepted for Host file and workspace paths.
+{{#host_windows}}Use drive-letter paths for local files. {{/host_windows}}{{#host_native_posix}}Use POSIX paths for local files.{{/host_native_posix}}{{#host_wsl}}Use an explicit WSL profile for guest paths, e.g. `host.read({ on: "{{host_wsl}}" }, "/home/me/app/a.ts")`.{{/host_wsl}}{{#host_git_bash}} The `windows-bash` profile accepts both `C:/work/app` and Git Bash `/c/work/app` paths.{{/host_git_bash}}
 
 Flow-local execution adapters provide only their declared capabilities; file access requires `fileOps`. They do not automatically share the Host filesystem or translate another execution world's paths. Pass a custom adapter's cwd explicitly; see `host.doc("profiles")` for file capabilities.
 
-File and capability constructors are asynchronous when they return runtime objects or contents; keep the canonical shape: `const src = await host.read("src/a.ts"); host.ns.dev = await host.open({ on: "windows-bash" }); const cap = await host.elevated.load("name");`.
+File and capability constructors are asynchronous when they return runtime objects or contents; keep the canonical shape: `const src = await host.read("src/a.ts"); {{#host_shell}}host.ns.dev = await host.open({ on: "{{host_shell}}" }); {{/host_shell}}const cap = await host.elevated.load("name");`.
 
 ## Text, bytes, and projection
 

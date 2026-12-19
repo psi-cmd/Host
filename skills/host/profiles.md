@@ -1,6 +1,10 @@
 # Host profiles
 
-The README manual covers the built-in profiles, `host.run`, and consoles. Read this document before using the admin console or any non-built-in execution world. `host.profiles.list()` discovers the execution worlds currently visible to the flow and `host.profiles.get(name)` inspects one entry.
+The README manual covers the built-in profiles, `host.run`, and consoles. Read this document before using {{#host_admin}}the admin console or {{/host_admin}}any non-built-in execution world. `host.profiles.list()` discovers the execution worlds currently visible to the flow and `host.profiles.get(name)` inspects one entry.
+
+## Built-in profiles
+
+{{host_profiles}}
 
 ## Model
 
@@ -15,7 +19,7 @@ Profiles differ in scope and lifetime.
 
 Profile rows expose `capabilities` (such as `run`, `console`, `read`, `readBytes`, `write`, `writeBytes`, `patch`); use what a row advertises rather than assuming file support. Connected interactive profiles also expose `kind` and `language`; shell HostLink profiles expose their shell. `host.environments` remains a compatibility alias for the profile listing.
 
-## Administrative consoles
+{{#host_admin}}## Administrative consoles
 
 Read `host.doc("bang")` for the raw-cell grammar and result binding.
 
@@ -30,9 +34,9 @@ Get-ChildItem -LiteralPath $path | Select-Object -First 3
 return { status: adminResult.status, stdout: adminResult.stdout, stderr: adminResult.stderr };
 ~~~
 
-Reuse this console with `! host.ns.admin result` (bound record), `! host.ns.admin` (unbound summary), or the full profile form. A startup still waiting for UAC approval survives the apply deadline (recovery steps are in the README manual); repeating the `host.open(...)` binding above on the same flow reuses that pending session.
+Reuse this console with `! host.ns.admin result` (bound record), `! host.ns.admin` (unbound summary), or the full profile form. A startup waiting for UAC approval survives the apply deadline. Approve the existing prompt, then repeat the same `host.open(...)` binding on the same flow to resume the pending session.
 
-## Flow-local adapters
+{{/host_admin}}## Flow-local adapters
 
 `host.profiles.register(name, adapter)` registers one profile for the current Host flow. A profile may implement any of these execution surfaces:
 
@@ -67,7 +71,7 @@ Flow-local adapters may provide a `fileOps` object implementing `read`, `readByt
 
 Use a configured remote profile. For example, `host.profiles.list()` may include `host-scnet` with `kind: "remote-host"` and `capabilities: ["readme", "host_apply"]`. These are Host-level capabilities, not shell `run` or `console`; remote Hosts are not exposed as Node REPLs. Use `await host.remote.readme("host-scnet")` or `await host.remote.host_apply("host-scnet", "return host.profiles.list();")`. The latter returns the remote Host's JSON unchanged on success and throws on error. A local Host flow retains its own remote Flow ID and is isolated from other local flows. A remote Host need not be running at the moment of profile discovery; connectivity is checked when used.
 
-Bang shorthand supports remote operations with matched exclamation marks. `!! host-scnet host_apply result` sends everything until `!! <EOF>` unchanged; inside this payload, `! windows-bash run r` and its own `! <EOF>` belong to the remote Host and are not parsed locally. See `host.doc("bang")`. Each Host failure halts the calling apply unless explicitly caught, and its traceback is appended to the local traceback. Shell exit status is still an ordinary run result and is not automatically an apply failure.
+Bang shorthand supports remote operations with matched exclamation marks. `!! host-scnet host_apply result` sends everything until `!! <EOF>` unchanged; inside this payload, `! <remote-profile> run r` and its own `! <EOF>` belong to the remote Host and are not parsed locally. See `host.doc("bang")`. Each Host failure halts the calling apply unless explicitly caught, and its traceback is appended to the local traceback. Shell exit status is still an ordinary run result and is not automatically an apply failure.
 
 ## HostLink-connected profiles
 

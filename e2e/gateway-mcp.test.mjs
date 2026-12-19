@@ -951,7 +951,8 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
     assert.match(skillText, /seek\(patterns/);
     assert.match(skillText, /host\.doc/);
     assert.match(skillText, /host\.elevated\.list/);
-    assert.match(skillText, /### Available/);
+    assert.match(skillText, /### Installed/);
+    assert.doesNotMatch(skillText, /\{\{[#/]?host_/);
     assert.doesNotMatch(skillText, /\{\{elevated_catalog\}\}/);
     assert.doesNotMatch(skillText, /Write tools \(live catalog\)/);
     assert.doesNotMatch(skillText, /persistent realm/);

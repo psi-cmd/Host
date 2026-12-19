@@ -142,7 +142,8 @@ export function renderElevatedCatalog(items = []) {
     const name = String(item?.name || "").trim();
     const usageLine = String(item?.usageLine || "").trim();
     if (!name || !usageLine) continue;
-    lines.push(`- \`${name}\` — ${usageLine}`);
+    const missing = item.missing?.map(req => `${req.kind} ${[req.name].flat().join(" or ")}`).join(", ");
+    lines.push(`- \`${name}\` — ${missing ? "unavailable (missing " + missing + ")" : usageLine}`);
   }
   return lines.length > 0 ? lines.join("\n") : "*(none)*";
 }
@@ -188,8 +189,10 @@ export async function importElevatedFactory(file, { instance = "" } = {}) {
   return factory;
 }
 
-// check: mark capabilities whose requires are not met with ready: false and
-// missing[]; this runs external lookups, so the README catalog does not ask.
+// README telemetry also renders the catalog on every apply. Check static
+// prerequisites once per installation and declaration, never transient profiles.
+const manualRequirements = new Map();
+
 export function listElevatedCapabilities({ check = false } = {}) {
   const names = new Set();
   for (const root of elevatedLibraryDirs()) {
@@ -207,9 +210,20 @@ export function listElevatedCapabilities({ check = false } = {}) {
         usageLine: String(meta.usageLine || "").trim(),
         ...(meta.selfProvider === true ? { selfProvider: true } : {}),
       };
-      if (check) {
-        secrets ??= readLocalSecrets().secrets;
-        const status = requirementStatus(name, meta, secrets);
+      if (check && Array.isArray(meta.requires) && meta.requires.length) {
+        const manual = check === "manual";
+        const requires = manual ? meta.requires.filter(req => req?.kind && !req.optional && req.kind !== "profile") : meta.requires;
+        const key = manual && itemDir(name);
+        const signature = manual && JSON.stringify(requires);
+        const cached = manual && manualRequirements.get(key);
+        let status;
+        if (cached && cached.signature === signature) {
+          status = cached.status;
+        } else {
+          secrets ??= readLocalSecrets().secrets;
+          status = requirementStatus(name, { requires }, secrets);
+          if (manual) manualRequirements.set(key, { signature, status });
+        }
         if (!status.ready) Object.assign(row, { ready: false, missing: status.missing });
       }
       out.push(row);

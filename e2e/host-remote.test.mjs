@@ -113,6 +113,8 @@ return [profile, (await host.run({ on: profile.on }, "printf nested-bash")).stdo
 ! <EOF>
 return remote.value;`, { id: first.id });
     const [profile, output] = shell.value;
+    assert.ok(first.value.includes(`! ${profile.on} run r`));
+    assert.doesNotMatch(first.value, /windows-pwsh|host\.gui\.windows|\{\{[#/]?host_/);
     assert.equal(profile.platform, process.platform === "linux" ? "linux" : "macos");
     assert.equal(profile.arch, process.arch);
     assert.equal(output, "nested-bash");

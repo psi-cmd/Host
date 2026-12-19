@@ -1,5 +1,9 @@
 # Host observations
 
+{{#host_no_ffmpeg}}Audio conversion is unavailable here because FFmpeg is missing. Use unmodified WAV or MP3.
+{{/host_no_ffmpeg}}{{#host_no_sharp}}Image cropping is unavailable here because sharp is missing. Send the uncropped image.
+{{/host_no_sharp}}
+
 `host.observe.image(input)` accepts PNG/JPEG/WebP bytes, path, data URL, or screenshot result; `host.observe.audio(input)` similarly accepts WAV/MP3/FLAC/Ogg. Each returns a small JSON stub while the actual media is emitted as a sibling MCP content block. Do not return raw media buffers or base64.
 
 FLAC and Ogg observations are converted to mono PCM16 WAV at source rate. WAV and MP3 pass through unless conversion is requested. Conversion requires ffmpeg on the Host PATH. The source clip remains unchanged.

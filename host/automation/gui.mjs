@@ -54,6 +54,11 @@ export function resolveHostGuiBun() {
   return "bun";
 }
 
+export function missingGuiPackage() {
+  return ["umbriel", "@bun-win32/user32"].find(name =>
+    !fs.existsSync(path.join(WORKER_DIR, "node_modules", name, "package.json")));
+}
+
 export function encodeRpc(value) {
   if (types.isRegExp(value)) {
     return { __hostRegExp: { source: value.source, flags: value.flags } };
@@ -86,11 +91,8 @@ class HostGuiWorkerClient {
     if (process.platform !== "win32") {
       throw new HostError("HOST_GUI_UNAVAILABLE", "host.gui and host.desktop require Windows (see docs/setup/gui.md).");
     }
-    for (const name of ["umbriel", "@bun-win32/user32"]) {
-      if (!fs.existsSync(path.join(WORKER_DIR, "node_modules", name, "package.json"))) {
-        throw new HostError("HOST_GUI_UNAVAILABLE", `Missing ${name}. Run bun install in ${WORKER_DIR} (see docs/setup/gui.md).`);
-      }
-    }
+    const missing = missingGuiPackage();
+    if (missing) throw new HostError("HOST_GUI_UNAVAILABLE", `Missing ${missing}. Run bun install in ${WORKER_DIR} (see docs/setup/gui.md).`);
     const bun = resolveHostGuiBun();
     const child = spawn(bun, [WORKER_PATH], {
       cwd: WORKER_DIR,

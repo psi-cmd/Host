@@ -60,6 +60,17 @@ browser, GUI/desktop automation and Frida.
 Domain-specific features (one website, application or workflow) are elevated
 capabilities.
 
+[Host documentation](../host/docs.mjs) renders the startup manual and topic
+files from the same process-local snapshot of built-in profiles and component
+files. Use `{{host_profiles}}` for the list, `{{host_doc_index}}` for the
+topic index and non-nested blocks such as `{{#host_shell}}…{{/host_shell}}`
+for examples using `{{host_shell}}`. Realm manuals opt in with the same tokens.
+Restart Host after changing installed components. These checks do not launch
+workers or load native bindings. The elevated catalog caches checks for
+required dependencies by installation and declaration. Live profiles stay
+out of the manual hash. Use the runtime lists for current connections and
+capability requirements.
+
 The [profile registry](../host/profiles/registry.mjs) resolves a profile name
 in the following order.
 

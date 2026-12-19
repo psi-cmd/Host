@@ -1,9 +1,9 @@
-# Host browser and desktop automation
+# Host browser{{#host_gui}} and desktop{{/host_gui}} automation
 
 ## Choose the surface
 
-- Native Windows UI: use host.gui for explicit window discovery, UI Automation, posted messages, physical input and capture; use host.desktop for goal-oriented actions with fallback mechanisms.
-- Browser pages: use host.cdp.list/attach/newPage for native Chrome DevTools handles, or host.browser.launch({ engine: "camoufox"|"chrome", headless? }) for native Playwright objects. To destroy a CDP target, send Page.close or Target.closeTarget. Chrome uses the installed Google Chrome through Playwright's channel: "chrome"; Camoufox uses its separately fetched browser payload.
+{{#host_gui}}- Native Windows UI: use host.gui for explicit window discovery, UI Automation, posted messages, physical input and capture; use host.desktop for goal-oriented actions with fallback mechanisms.
+{{/host_gui}}- Browser pages: use host.cdp.list/attach/newPage for native Chrome DevTools handles, or host.browser.launch({ engine: "camoufox"|"chrome", headless? }) for native Playwright objects. To destroy a CDP target, send Page.close or Target.closeTarget. Chrome uses the installed Google Chrome through Playwright's channel: "chrome"; Camoufox uses its separately fetched browser payload.
 - Prefer application APIs for application data and model operations rather than simulating UI.
 
 ## Browser profiles and headless mode
@@ -20,9 +20,9 @@ A restart keeps every handle on that profile valid, including handles held by lo
 
 ## Humanized browser input
 
-Browser and CDP input use humanized movement and typing by default. Set `host.humanize = false` to restore direct input for the current flow (including retained browser/CDP handles); set it back to true to re-enable without restarting the browser. The setting persists across applies in the same flow and does not affect other flows. Playwright mouse moves, clicks (including locator clicks), wheel and ordinary keyboard typing are covered; explicit multi-step moves, explicit typing delays, fill/insertText, and explicit key events retain their original behavior. CDP ordinary `Input.dispatchMouseEvent` calls are covered; pass `{ humanize: false }` as the third argument to `send` for an exact single protocol dispatch. Other CDP commands are unchanged. GUI/desktop input is unchanged.
+Browser and CDP input use humanized movement and typing by default. Set `host.humanize = false` to restore direct input for the current flow (including retained browser/CDP handles); set it back to true to re-enable without restarting the browser. The setting persists across applies in the same flow and does not affect other flows. Playwright mouse moves, clicks (including locator clicks), wheel and ordinary keyboard typing are covered; explicit multi-step moves, explicit typing delays, fill/insertText, and explicit key events retain their original behavior. CDP ordinary `Input.dispatchMouseEvent` calls are covered; pass `{ humanize: false }` as the third argument to `send` for an exact single protocol dispatch. Other CDP commands are unchanged.{{#host_gui}} GUI/desktop input is unchanged.{{/host_gui}}
 
-## Discover and identify windows
+{{#host_gui}}## Discover and identify windows
 
 ~~~js
 const windows = await host.gui.windows();
@@ -78,4 +78,4 @@ desktop.process(...).window(...), desktop.windows(selector), and window.matches(
 
 ## Diagnostics
 
-`await host.gui.status()` checks the GUI worker. For missing prerequisites see `docs/setup/gui.md`.
+`await host.gui.status()` checks the GUI worker. {{/host_gui}}

@@ -14,6 +14,7 @@ import {
   resolveReadmeFirst,
 } from "./mcp.mjs";
 import { readHostDoc } from "./docs.mjs";
+import { attachConnectedProfile, detachConnectedProfile } from "./profiles/hostlink.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
 import { missingRequirement } from "./testing/requirements.mjs";
 
@@ -126,6 +127,23 @@ test("catalog changes update default startup and opted-in realm manuals and rece
   const changedRealm = resolveReadmeFirst({ id: realmStartup.id, manualText: buildHostReadmeFirstManual(realm) });
   assert.equal(changedRealm.full, true);
   assert.match(changedRealm.text, /catalog version two/);
+  fs.writeFileSync(metaFile, JSON.stringify({
+    name: "fixture", usageLine: "unusable example",
+    requires: [{ kind: "platform", name: "other-os" }, { kind: "profile", name: "temporary" }],
+  }));
+  const unavailable = buildHostReadmeFirstManual(realm);
+  assert.match(unavailable, /unavailable \(missing platform other-os\)/);
+  assert.doesNotMatch(unavailable, /unusable example|temporary/);
+});
+
+test("HostLink connection changes leave the startup receipt intact", t => {
+  const manualText = buildHostReadmeFirstManual();
+  const { id } = resolveReadmeFirst({ manualText });
+  attachConnectedProfile("doc-test-link", { async execute() { return { stdout: "" }; } });
+  t.after(() => detachConnectedProfile("doc-test-link"));
+  const connected = buildHostReadmeFirstManual();
+  assert.equal(connected, manualText);
+  assert.equal(resolveReadmeFirst({ id, manualText: connected }).full, false);
 });
 
 test("startup exposes every core topic directly without inlining detailed contracts", () => {

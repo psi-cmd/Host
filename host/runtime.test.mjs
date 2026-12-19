@@ -1006,7 +1006,7 @@ return { workspace: host.workspace.get(), here: here.stdout.trim() };
   }
 });
 
-test("host.doc(\"profiles\") exposes advanced profile guidance while README keeps common built-ins inline", { skip: missingRequirement("wsl") }, async () => {
+test("host.doc(\"profiles\") and rendered README agree on local built-ins", async () => {
   const result = await runHostEdit(`return {
     doc: host.doc("profiles"),
     alias: typeof host.profiles.doc,
@@ -1018,14 +1018,14 @@ test("host.doc(\"profiles\") exposes advanced profile guidance while README keep
   assert.match(result.value.doc, /# Host profiles/);
   assert.match(result.value.doc, /HostLink-connected profiles/);
   assert.match(result.value.doc, /Run Package|package execution context/);
-  assert.ok(result.value.profiles.some((profile) => profile.on === "windows-bash"));
-  assert.ok(result.value.profiles.some((profile) => profile.on === "windows-pwsh"));
-  assert.ok(result.value.profiles.some((profile) => profile.on.startsWith("wsl-")));
-
-  const readme = fs.readFileSync(new URL("../skills/host/README.md", import.meta.url), "utf8");
-  assert.match(readme, /`windows-bash`/);
-  assert.match(readme, /`windows-pwsh`/);
-  assert.match(readme, /`wsl-<distro>`/);
+  const { buildHostReadmeFirstManual } = await import("./mcp.mjs");
+  const readme = buildHostReadmeFirstManual();
+  const builtins = result.value.profiles.filter(row => row.via === "native" || row.via === "wsl" || row.available === false);
+  for (const row of builtins) {
+    const label = "`" + row.on + "`";
+    assert.ok(readme.includes(label), row.on);
+    assert.ok(result.value.doc.includes(label), row.on);
+  }
   assert.match(readme, /host\.doc\("profiles"\)/);
   assert.doesNotMatch(readme, /\/host-link\/exec\.wl\?profile=/);
 });
