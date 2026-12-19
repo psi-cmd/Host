@@ -1,5 +1,5 @@
 <h1 align="center">
-  
+  <img src="docs/images/host-logo.png" alt="" height="52">
   Host
 </h1>
 
