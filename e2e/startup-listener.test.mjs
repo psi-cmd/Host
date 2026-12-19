@@ -24,8 +24,8 @@ async function reservePort() {
 }
 
 for (const launcher of launchers) {
-  for (const override of [undefined, "127.0.0.1"]) {
-    test(`${launcher.name} starts from another directory with ${override ? "explicit IPv4 HOST" : "default dual stack"}`, { timeout: 20000 }, async (t) => {
+  for (const override of [undefined, "::"]) {
+    test(`${launcher.name} starts from another directory with ${override ? "explicit dual-stack HOST and a passcode" : "the default loopback HOST"}`, { timeout: 20000 }, async (t) => {
       const scratch = path.join(root, ".scratch");
       fs.mkdirSync(scratch, { recursive: true });
       const temp = fs.mkdtempSync(path.join(scratch, "listener-test-"));
@@ -35,13 +35,13 @@ for (const launcher of launchers) {
       const port = await reservePort();
       const env = {
         ...process.env, HOST_HOME: temp, PORT: String(port), HOST_SECRETS_FILE: path.join(temp, "no-secrets.env"),
-        MCP_GATEWAY_MCP_FILE: path.join(temp, "gateway-mcp.json"), MCP_REQUIRE_AUTH: "false",
+        MCP_GATEWAY_MCP_FILE: path.join(temp, "gateway-mcp.json"), MCP_REQUIRE_AUTH: override ? "true" : "false",
         MCP_LOOPBACK_ENABLED: "false",
         MCP_HTTP_LOG_ENABLED: "false", MCP_HTTP_LOG_CONSOLE: "false",
         MCP_OAUTH_STORE_FILE: path.join(temp, "oauth.json"), MCP_PUBLIC_ORIGIN: "http://localhost",
       };
       delete env.HOST;
-      if (override) env.HOST = override;
+      if (override) Object.assign(env, { HOST: override, MCP_AUTH_PASSCODE: "listener-test" });
       const child = spawn(process.execPath, launcher.args, { cwd, env, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
       let output = "";
       child.stdout.on("data", (chunk) => { output += chunk; });
@@ -68,7 +68,7 @@ for (const launcher of launchers) {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       assert.ok(ready, `IPv4 listener did not become ready: ${output}`);
-      if (!override) {
+      if (override) {
         const response = await fetch(`http://[::1]:${port}/healthz`, { signal: AbortSignal.timeout(2000) });
         assert.equal(response.status, 200);
       } else {
@@ -77,6 +77,21 @@ for (const launcher of launchers) {
     });
   }
 }
+
+test("the gateway refuses to listen beyond this machine without a passcode", (t) => {
+  const scratch = path.join(root, ".scratch");
+  fs.mkdirSync(scratch, { recursive: true });
+  const temp = fs.mkdtempSync(path.join(scratch, "listener-refuse-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const env = {
+    ...process.env, HOST_HOME: temp, HOST_SECRETS_FILE: path.join(temp, "no-secrets.env"), HOST: "::", PORT: "0",
+    MCP_GATEWAY_MCP_FILE: path.join(temp, "gateway-mcp.json"), MCP_REQUIRE_AUTH: "true", MCP_AUTH_PASSCODE: "",
+    MCP_PUBLIC_ORIGIN: "http://localhost", MCP_LOOPBACK_ENABLED: "false", MCP_HTTP_LOG_ENABLED: "false",
+  };
+  const run = spawnSync(process.execPath, [path.join(root, "server.mjs")], { cwd: temp, env, encoding: "utf8", windowsHide: true, timeout: 15000 });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stderr, /will not start: HOST=:: listens beyond this machine, but MCP_AUTH_PASSCODE is empty/);
+});
 
 test("gateway defaults and secrets precedence are independent of the launcher", (t) => {
   const scratch = path.join(root, ".scratch");
@@ -95,8 +110,8 @@ test("gateway defaults and secrets precedence are independent of the launcher", 
     assert.equal(run.status, 0, run.stderr);
     return JSON.parse(run.stdout);
   }
-  assert.deepEqual(read(), { port: 10820, host: "::" });
-  fs.writeFileSync(file, "PORT=18080\nHOST=127.0.0.1\n");
-  assert.deepEqual(read(), { port: 18080, host: "127.0.0.1" });
-  assert.deepEqual(read({ PORT: "18081", HOST: "::" }), { port: 18081, host: "::" });
+  assert.deepEqual(read(), { port: 10820, host: "127.0.0.1" });
+  fs.writeFileSync(file, "PORT=18080\nHOST=::\n");
+  assert.deepEqual(read(), { port: 18080, host: "::" });
+  assert.deepEqual(read({ PORT: "18081", HOST: "0.0.0.0" }), { port: 18081, host: "0.0.0.0" });
 });

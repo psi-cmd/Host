@@ -5,7 +5,7 @@ import {
   getOAuthProtectedResourceMetadataUrl,
   mcpAuthRouter,
 } from "@modelcontextprotocol/sdk/server/auth/router.js";
-import { localhostHostValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
+import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express from "express";
 import {
@@ -51,6 +51,7 @@ import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/dis
 import { httpAccessLog, MCP_HTTP_LOG_FILE } from "./gateway/logging/http-access-log.mjs";
 import { rateLimit } from "express-rate-limit";
 import { trustProxySetting } from "./gateway/security/trust-proxy.mjs";
+import { isLoopbackHost, unsafeListenReasons } from "./gateway/security/listen-guard.mjs";
 import {
   closeAllGatewaySessions,
   formatGatewayMcpHealthLog,
@@ -59,6 +60,21 @@ import {
   reloadGatewayMcpConfig,
   setGatewayMcpSources,
 } from "./gateway/mcp/gateway.mjs";
+
+// Refuse to start, before any mount is spawned, when another machine could
+// reach Host without a passcode.
+const listenProblems = unsafeListenReasons({
+  host,
+  authEnabled,
+  passcode: AUTH_PASSCODE,
+  publicOrigin: resolvePublicOrigin(),
+  loopbackEnabled: MCP_LOOPBACK_ENABLED,
+  loopbackHost: MCP_LOOPBACK_HOST,
+});
+if (listenProblems.length > 0) {
+  for (const problem of listenProblems) console.error(`${APP_NAME} will not start: ${problem}`);
+  process.exit(1);
+}
 
 // Host is mounted unless gateway_mcp.json defines its scope or forward itself.
 setGatewayMcpConfigDefaults(hostGatewayMount());
@@ -354,7 +370,8 @@ const jsonBody = express.json();
 const formBody = express.urlencoded({ extended: false });
 const unlessForwarded = (parser) => (req, res, next) => (httpForwarder.matches(req) ? next() : parser(req, res, next));
 app.use(unlessForwarded(jsonBody));
-if (["127.0.0.1", "localhost", "::1"].includes(host)) app.use(localhostHostValidation());  // DNS rebinding, as the SDK
+// DNS rebinding, as the SDK; a local tunnel or proxy arrives with the public origin's name.
+if (isLoopbackHost(host)) app.use(hostHeaderValidation(["localhost", "127.0.0.1", "[::1]", publicOrigin.hostname]));
 
 app.use(httpAccessLog);
 app.use(sendCors);
@@ -401,19 +418,6 @@ app.post("/oauth-passcode", passcodeLimit, (req, res) => {
   res.redirect(302, returnTo);
 });
 
-function isLoopbackRemoteAddress(addr) {
-  const text = String(addr || "").trim().toLowerCase();
-  return text === "127.0.0.1" || text === "::1" || text === ":ffff:127.0.0.1" || text.endsWith(":127.0.0.1");
-}
-
-function requireLoopback(req, res, next) {
-  if (isLoopbackRemoteAddress(req.socket?.remoteAddress)) {
-    next();
-    return;
-  }
-  res.status(403).type("text/plain").send("loopback only");
-}
-
 async function handleGatewayMcpReload(req, res) {
   try {
     const scopes = req.query.scope ?? req.query.scopes ?? req.body?.scope ?? req.body?.scopes;
@@ -440,8 +444,6 @@ app.get(["/", "/healthz"], (_req, res) => {
 // The fixed package asset may live under a hidden installation directory.
 app.get(HOST_ICON_PATH, (_req, res) => res.sendFile(HOST_ICON_FILE, { dotfiles: "allow" }));
 
-app.get("/v1/gateway-mcp/reload", requireLoopback, handleGatewayMcpReload);
-app.post("/v1/gateway-mcp/reload", requireLoopback, express.json({ limit: "32kb" }), handleGatewayMcpReload);
 app.use((req, res, next) => httpForwarder.handle(req, res, next));
 
 if (authEnabled) {
@@ -522,6 +524,9 @@ const loopbackMcpServer = MCP_LOOPBACK_ENABLED
   ? startLoopbackMcpServer({
       host: MCP_LOOPBACK_HOST,
       port: MCP_LOOPBACK_PORT,
+      // Reload lives only on the loopback listener: behind a local proxy every
+      // request to the public listener looks like it came from this machine.
+      onReload: handleGatewayMcpReload,
     })
   : null;
 function closeServer(server) {

@@ -10,7 +10,8 @@ export const APP_VERSION = PACKAGE.version;
 export const MCP_PATH = "/mcp";
 
 export const port = Number(process.env.PORT?.trim() || 10820);
-export const host = process.env.HOST?.trim() || "::";
+// Loopback unless HOST says otherwise; see gateway/security/listen-guard.mjs.
+export const host = process.env.HOST?.trim() || "127.0.0.1";
 export const authEnabled = process.env.MCP_REQUIRE_AUTH !== "false";
 
 // Every OAuth scope comes from a gateway_mcp mount, registered at runtime.

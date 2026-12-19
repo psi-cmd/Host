@@ -21,11 +21,8 @@ node --run start
 
 The server defaults to port `10820`. `node --run start` (Node.js 22+) and `npm start` execute the same `node server.mjs` command. Output goes to the terminal; redirect stdout/stderr or use your service manager if file logs or background execution are desired. Set the deployment's public origin with `MCP_PUBLIC_ORIGIN` (usually in `secrets.env`); MCP, OAuth, and HostLink public URLs are derived from that one origin.
 
-All entry points default the public listener to `HOST=::` with dual-stack support,
-accepting both IPv6 and IPv4 connections. All entry points respect explicit `HOST`
-and `PORT` settings; set `HOST=127.0.0.1` for IPv4 loopback or `HOST=0.0.0.0` for
-IPv4-only service. Run `node --run start` from the package directory (or one of its subdirectories); from another directory, use `node <path-to-Host>/server.mjs` or `npm --prefix <path-to-Host> start`.
-The loopback MCP listener keeps its separate loopback default.
+The gateway listens on `HOST=127.0.0.1` by default, so only this machine can reach it. A local tunnel or reverse proxy (cloudflared, nginx, Caddy) can forward to that address unchanged. Set `HOST=::` (IPv6 and IPv4) or `HOST=0.0.0.0` (IPv4 only) to accept other machines directly. The gateway refuses to start when it could be reached from another machine without a passcode: when `HOST` is not a loopback address or `MCP_PUBLIC_ORIGIN` names another host, `MCP_AUTH_PASSCODE` must be set and authentication must stay on. All entry points respect explicit `HOST` and `PORT` settings. Run `node --run start` from the package directory (or one of its subdirectories); from another directory, use `node <path-to-Host>/server.mjs` or `npm --prefix <path-to-Host> start`.
+The loopback MCP listener (default `127.0.0.1:8790`, no authentication) must stay on a loopback address; it also serves the mount reload endpoint.
 
 ## OAuth
 
@@ -33,7 +30,7 @@ OAuth is enabled by default. Discovery, dynamic registration, authorization, tok
 
 ### Client tokens
 
-For a client that cannot open a browser, issue one token per client on the **receiving gateway**. Use the same operator account, `HOST_HOME`, `MCP_PUBLIC_ORIGIN`, and OAuth store settings as the running service. Keep authentication enabled and set a strong `MCP_AUTH_PASSCODE` before exposing the gateway. Issuing a token leaves web OAuth available. An empty passcode allows OAuth authorization without a password.
+For a client that cannot open a browser, issue one token per client on the **receiving gateway**. Use the same operator account, `HOST_HOME`, `MCP_PUBLIC_ORIGIN`, and OAuth store settings as the running service. Keep authentication enabled and set a strong `MCP_AUTH_PASSCODE` before exposing the gateway. Issuing a token leaves web OAuth available. An empty passcode allows OAuth authorization without a password, which is why the gateway does not start with one unless it is reachable only from this machine.
 
 ```sh
 node --run host:token -- issue --name build-worker --scope host --ttl 7d
@@ -61,7 +58,7 @@ The gateway does not ban addresses itself. To block scanners or repeated failure
 
 OAuth clients and access tokens persist at `data/oauth-store.json` by default. Authorization codes remain short-lived and in memory. `MCP_PUBLIC_ORIGIN` is the canonical public URL setting. The older `MCP_SERVER_URL`, `MCP_PUBLIC_URL`, and `MCP_OAUTH_ISSUER_URL` variables are accepted only as compatibility fallbacks and are reduced to their origin before any public URL is derived.
 
-For local unauthenticated debugging only:
+For local unauthenticated debugging only (the gateway refuses this unless `HOST` is loopback and `MCP_PUBLIC_ORIGIN` is unset or local):
 
 ```powershell
 $env:MCP_REQUIRE_AUTH = "false"
