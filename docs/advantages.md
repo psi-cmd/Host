@@ -107,9 +107,11 @@ The resulting capability ecosystem can evolve in response to repeated practical 
 
 Some methods are worth sharing even when they are too specific to justify a dedicated tool. Host exposes basic operations such as reading files, running commands and querying applications as JavaScript functions and methods. A short script can therefore preserve how an agent broke a problem into parts and combined the results.
 
-Consider the file search in Section 3. A handoff that says “check the logs for warnings” leaves the next agent to reconstruct the procedure. The script records which reads can run in parallel, how to retain useful results when one read fails, and how much context to return from each file. Another agent can reuse those decisions while changing just the search pattern or the excerpt size.
+Consider the instruction “let the designer adjust the spacing between the parts in Blender.” The [Blender UI helpers](../host-elevated/blender/doc.md#design-controls) give an agent a way to express that request as a single slider. The agent writes two small Python functions, `get_spacing()` to measure the current spacing and `set_spacing(value)` to reposition the parts, then passes both to `controls.slider()`. The designer can now adjust the scene directly in Blender.
 
-Host records the source of each apply in its history. A person or agent can extract a useful fragment and share it along with a brief explanation of when and why to use it. The explanation conveys the judgment behind the approach. The script gives others an executable starting point they can inspect, run and adapt in a compatible environment.
+The script preserves a design decision that the original instruction leaves open. It gives the designer one meaningful parameter and puts the geometry needed to coordinate several objects in the setter. Another agent can reuse that division of work for a different model by adapting the two functions.
+
+In the [logo design project](examples/blender-logo.md), the agent kept the panel source in `host.ns.controlSource` across applies and saved it as `host_logo_controls.py` alongside the Blender file. A brief note can explain why those controls were useful. The script lets the next person or agent inspect, run and adapt the method without having to turn a project-specific panel into a separate tool.
 
 ## 5. Decouple capability infrastructure from the agent harness
 
