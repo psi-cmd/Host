@@ -46,6 +46,7 @@ import {
 } from "./profiles/protocols.mjs";
 import { FLOW_ID_RULE, isValidFlowId } from "./flow-id.mjs";
 import { errorCodeOf, GENERIC_ERROR_CODE, HostError } from "./errors.mjs";
+import { requestHostRestart } from "./restart.mjs";
 import { readHostDoc } from "./docs.mjs";
 import {
   forgetFlowApplyActivity,
@@ -1342,6 +1343,9 @@ export function createHostApi(
     inbox: createHostInboxApi(flowId, applyGate),
     async close() {
       return clearNamespace(flowId);
+    },
+    restart() {
+      return requestHostRestart();
     },
     list() {
       return [...sessions.values()].filter((session) => !session.closed).map((session) => session.info());

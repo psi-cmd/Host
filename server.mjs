@@ -47,6 +47,7 @@ import {
   setGatewayMcpConfigDefaults,
 } from "./gateway/mcp/config.mjs";
 import { hostGatewayMount } from "./host/gateway-mount.mjs";
+import { watchGatewayMcpConfig } from "./gateway/mcp/config-watch.mjs";
 import { formatBearerChallenge, scopesFromOAuthQuery } from "./gateway/oauth/discovery.mjs";
 import { httpAccessLog, MCP_HTTP_LOG_FILE } from "./gateway/logging/http-access-log.mjs";
 import { rateLimit } from "express-rate-limit";
@@ -418,23 +419,6 @@ app.post("/oauth-passcode", passcodeLimit, (req, res) => {
   res.redirect(302, returnTo);
 });
 
-async function handleGatewayMcpReload(req, res) {
-  try {
-    const scopes = req.query.scope ?? req.query.scopes ?? req.body?.scope ?? req.body?.scopes;
-    const result = await reloadGatewayMcpConfig({ scopes });
-    httpForwarder.setRoutes(result.httpForwards);
-    for (const row of result.health) {
-      console.log(formatGatewayMcpHealthLog(row));
-    }
-    res.json(result);
-  } catch (error) {
-    res.status(400).json({
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
 app.get(["/", "/healthz"], (_req, res) => {
   res.type("text/plain").send(
     `${APP_NAME} ${APP_VERSION}\nMCP endpoint: ${MCP_PATH}\nOAuth: ${authEnabled ? "enabled" : "disabled"}\n`,
@@ -520,13 +504,25 @@ const httpServer = app.listen({ port, host, ipv6Only: false }, () => {
   console.log(`HTTP access log: ${MCP_HTTP_LOG_FILE}`);
 });
 httpForwarder.attach(httpServer);
+// Saving gateway_mcp.json applies it; an invalid file keeps the active mounts.
+const gatewayMcpConfigWatcher = watchGatewayMcpConfig({
+  filePath: gatewayMcpConfig.filePath,
+  reload: () => reloadGatewayMcpConfig({ filePath: gatewayMcpConfig.filePath }),
+  onReload(result) {
+    httpForwarder.setRoutes(result.httpForwards);
+    console.log(result.missing
+      ? `gateway MCP config ${result.filePath} removed; using the built-in mounts.`
+      : `gateway MCP config ${result.filePath} applied.`);
+    for (const row of result.health) console.log(formatGatewayMcpHealthLog(row));
+  },
+  onError(error) {
+    console.error(`gateway MCP config not applied: ${error instanceof Error ? error.message : String(error)}`);
+  },
+});
 const loopbackMcpServer = MCP_LOOPBACK_ENABLED
   ? startLoopbackMcpServer({
       host: MCP_LOOPBACK_HOST,
       port: MCP_LOOPBACK_PORT,
-      // Reload lives only on the loopback listener: behind a local proxy every
-      // request to the public listener looks like it came from this machine.
-      onReload: handleGatewayMcpReload,
     })
   : null;
 function closeServer(server) {
@@ -539,6 +535,7 @@ function closeServer(server) {
 async function shutdown(signal) {
   console.log(`Received ${signal}; shutting down ${APP_NAME}.`);
   httpForwarder.close();
+  gatewayMcpConfigWatcher.close();
   await closeAllGatewaySessions();
   await Promise.all([
     closeServer(httpServer),
@@ -552,21 +549,4 @@ process.once("SIGINT", () => {
 });
 process.once("SIGTERM", () => {
   void shutdown("SIGTERM");
-});
-process.on("SIGHUP", () => {
-  void (async () => {
-    console.log("Received SIGHUP; reloading gateway_mcp.json mounts.");
-    try {
-      const result = await reloadGatewayMcpConfig();
-      httpForwarder.setRoutes(result.httpForwards);
-      for (const row of result.health) {
-        console.log(formatGatewayMcpHealthLog(row));
-      }
-      if (result.missing) {
-        console.log(`gateway MCP config not found at ${result.filePath}; using the built-in mounts.`);
-      }
-    } catch (error) {
-      console.error(`gateway MCP reload failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  })();
 });

@@ -249,7 +249,7 @@ function summarizeReloadSource(source) {
   };
 }
 
-async function reloadGatewayMcpConfigUnlocked({ scopes, probe = true, filePath } = {}) {
+async function reloadGatewayMcpConfigUnlocked({ probe = true, filePath } = {}) {
   let config;
   try {
     config = loadGatewayMcpConfigFile(filePath);
@@ -259,16 +259,16 @@ async function reloadGatewayMcpConfigUnlocked({ scopes, probe = true, filePath }
     );
   }
   registerMountScopes(config.sources.map((source) => source.scope));
+  // setGatewayMcpSources keeps a running upstream whose definition is
+  // unchanged and closes one that changed or was removed.
   setGatewayMcpSources(config.sources);
-  const selected = config.sources.length === 0 ? [] : selectSourcesForReload(config.sources, scopes);
-  await Promise.all(selected.map((source) => closeSession(source.scope)));
-  const health = probe === false ? [] : await Promise.all(selected.map((source) => probeGatewayMcpSourceHealth(source)));
+  const health = probe === false ? [] : await Promise.all(config.sources.map((source) => probeGatewayMcpSourceHealth(source)));
   return {
     ok: health.every((row) => row.ok),
     missing: Boolean(config.missing),
     filePath: config.filePath,
     httpForwards: config.httpForwards,
-    reloaded: selected.map(summarizeReloadSource),
+    sources: config.sources.map(summarizeReloadSource),
     health,
   };
 }
@@ -276,8 +276,8 @@ async function reloadGatewayMcpConfigUnlocked({ scopes, probe = true, filePath }
 let reloadChain = Promise.resolve();
 
 /**
- * Re-read gateway_mcp.json, replace the mount catalog, and respawn selected
- * upstreams (stdio children are killed and started again). Omit scopes to reload every source.
+ * Re-read gateway_mcp.json and replace the mount catalog. Upstreams whose
+ * definition changed are restarted; the others keep running.
  */
 export function reloadGatewayMcpConfig(opts = {}) {
   const run = reloadChain.then(

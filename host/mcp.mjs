@@ -26,6 +26,7 @@ import {
 } from "./runtime.mjs";
 import { getReadmeReceipt, setReadmeReceipt } from "./readme-receipts.mjs";
 import { errorCodeOf, GENERIC_ERROR_CODE } from "./errors.mjs";
+import { setHostRestartHandler } from "./restart.mjs";
 import { bindFlowRealm, parseHostRealm, readFlowRealm, resolveCallRealm } from "./realm.mjs";
 
 export const HOST_APPLY_TOOL_NAME = "host_apply";
@@ -384,6 +385,7 @@ async function startStdio() {
     }
     process.exit(0);
   };
+  setHostRestartHandler(shutdown);
   process.stdin.once("end", () => void shutdown());
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());

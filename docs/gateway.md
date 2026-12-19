@@ -57,7 +57,7 @@ No `scope` query means no tools are exposed. Repeated and comma-separated values
 
 ## Loopback listener for local agents
 
-For coding agents on the same machine, the gateway also serves MCP on a loopback-only listener, `http://127.0.0.1:8790/mcp?scope=<scope>` by default. The `scope` query is mandatory there: `/mcp` without it is rejected instead of exposing an aggregate catalog, and several scopes are served only when requested explicitly (`?scope=host,figma`). The listener uses the same in-process gateway and per-scope upstream sessions as the public endpoint, so `?scope=host` reaches the same Host upstream rather than starting another Host. Configure it with `MCP_LOOPBACK_ENABLED`, `MCP_LOOPBACK_HOST` and `MCP_LOOPBACK_PORT`. It has no authentication, so the gateway refuses to start when `MCP_LOOPBACK_HOST` is not a loopback address. It also serves the mount reload endpoint below.
+For coding agents on the same machine, the gateway also serves MCP on a loopback-only listener, `http://127.0.0.1:8790/mcp?scope=<scope>` by default. The `scope` query is mandatory there: `/mcp` without it is rejected instead of exposing an aggregate catalog, and several scopes are served only when requested explicitly (`?scope=host,figma`). The listener uses the same in-process gateway and per-scope upstream sessions as the public endpoint, so `?scope=host` reaches the same Host upstream rather than starting another Host. Configure it with `MCP_LOOPBACK_ENABLED`, `MCP_LOOPBACK_HOST` and `MCP_LOOPBACK_PORT`. It has no authentication, so the gateway refuses to start when `MCP_LOOPBACK_HOST` is not a loopback address.
 
 ## `gateway_mcp.json`
 
@@ -159,14 +159,7 @@ under its own scope:
 A realm shapes what an agent is told and where it starts. It is not a security boundary: Host
 code runs in `node:vm`, and shell profiles can leave the workspace. Use it for trusted agents.
 
-Reload mounts without restarting the HTTP gateway, through the loopback listener:
-
-```bash
-curl -sS -X POST http://127.0.0.1:8790/v1/gateway-mcp/reload
-curl -sS -X POST "http://127.0.0.1:8790/v1/gateway-mcp/reload?scope=host"
-```
-
-The public listener does not serve this endpoint: behind a local tunnel or proxy every request reaches it from this machine, so the connecting address cannot tell a local operator from the internet. `SIGHUP` reloads all sources where the platform delivers it. Invalid configuration leaves the active mounts intact.
+The gateway watches `gateway_mcp.json` and applies it when it is saved, created or deleted; there is no reload request. Mounts whose definition changed are restarted and the others keep running. An invalid file leaves the active mounts intact and is reported in the gateway log. To restart Host after changing its own code, call `host.restart()` from Host (see the runtime topic); the gateway starts it again.
 
 ## Export controls
 

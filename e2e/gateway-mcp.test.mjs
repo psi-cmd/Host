@@ -1115,11 +1115,11 @@ test("reloadGatewayMcpConfig rereads a file and keeps mounts on invalid JSON", a
   try {
     const loaded = await reloadGatewayMcpConfig({ filePath });
     assert.equal(loaded.ok, true);
-    assert.equal(loaded.reloaded[0].scope, "local.stdio");
+    assert.equal(loaded.sources[0].scope, "local.stdio");
     const echoed = await callGatewayTool("local.stdio", "echo_stdio", { text: "file" });
     assert.match(JSON.stringify(echoed), /stdio:file/);
 
-    await assert.rejects(() => reloadGatewayMcpConfig({ filePath, scopes: "nope" }), /Unknown gateway MCP mount/);
+    assert.equal((await reloadGatewayMcpConfig({ filePath })).ok, true, "an unchanged file reloads cleanly");
 
     fs.writeFileSync(filePath, "{ not json");
     await assert.rejects(() => reloadGatewayMcpConfig({ filePath }), /Kept existing gateway MCP mounts/);
