@@ -19,6 +19,7 @@ test("Host README_FIRST export writes the effective manual to stdout or a file",
   assert.match(stdoutRun.stdout, /^# Host console/m);
   assert.doesNotMatch(stdoutRun.stdout, /\{\{elevated_catalog\}\}/);
   assert.doesNotMatch(stdoutRun.stdout, /^Host flow id:/m);
+  assert.equal(stdoutRun.stderr, `Host README_FIRST: ${stdoutRun.stdout.split("\n").length - 1} lines, ${stdoutRun.stdout.length} characters\n`);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-readme-export-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
