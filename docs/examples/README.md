@@ -11,6 +11,6 @@ These case studies follow actual Host workflows. They preserve the sequence of a
 | [Repairing a remote Host Link connection](hostlink-remote-recovery.md) | Remote execution, cross-platform diagnosis, connector replacement and regression tests |
 | [Improving Host's GUI capability from execution history](capability-evolution-gui.md) | Historical usage analysis, defect reproduction, API and documentation improvements |
 
-Coming soon: a binary-analysis case study with StrataRE Embedded.
+Coming soon: a case study with StrataRE.
 
 [Back to Host](../../README.md)

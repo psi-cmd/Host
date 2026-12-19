@@ -302,11 +302,11 @@ Reference integrations demonstrate the same runtime across different domains.
 | [Blender](host-elevated/blender/) | Live Python execution, scene inspection, modeling and rendering. |
 | [SolidWorks](host-elevated/solidworks/) | Programmatic CAD modeling and inspection through a connected Python environment. |
 | [Audio Analysis](host-elevated/audio-analysis/) | Audio editing and analysis, auditioning WAV variants and MIDI editing. |
+| [Figma](host-elevated/figma/) | Inspect and edit design documents in the local Figma application. |
 
 | Additional integrations planned for public release | Description |
 | --- | --- |
-| StrataRE (Embedded) | Static and dynamic binary analysis, persistent graphs and runtime instrumentation. |
-| Figma | Inspect and edit design documents in the local Figma application. |
+| StrataRE | Details to come. |
 
 Other integrations developed against Host include Houdini, REAPER and VST instruments. Availability depends on the deployment; inspect `host.elevated.list()` for the actual catalog.
 
@@ -338,7 +338,7 @@ Selected real workflows from Host's execution history. Each case study includes 
 | [Repairing a remote Host Link connection](docs/examples/hostlink-remote-recovery.md) | Remote execution, cross-platform diagnosis, connector replacement and regression tests |
 | [Improving Host's GUI capability from execution history](docs/examples/capability-evolution-gui.md) | Historical usage analysis, defect reproduction, API and documentation improvements |
 
-Coming soon: a binary-analysis case study with StrataRE Embedded.
+Coming soon: a case study with StrataRE.
 
 [Browse all examples →](docs/examples/README.md)
 
