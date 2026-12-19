@@ -3,9 +3,8 @@
 
 export const GENERIC_ERROR_CODE = "HOST_ERROR";
 
-// Errors thrown by libraries Host does not control (for example Playwright's
-// closed-target error) cannot carry a code property. A module that chose the
-// exact message, such as a close reason, registers it here instead.
+// Some external errors have an exact message controlled by Host and no code.
+// Modules can register those messages without changing the external error.
 const codesByMessage = new Map();
 
 /** Map an exact error message to a stable code. */

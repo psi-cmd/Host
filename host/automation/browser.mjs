@@ -1,18 +1,64 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { hostCachePath } from "../cache-paths.mjs";
-import { HostError, registerErrorMessageCode } from "../errors.mjs";
+import { HostError } from "../errors.mjs";
 import { installPlaywrightHumanizer } from "./humanizer.mjs";
 
-// Close reason given to the old context and browser when Host restarts a
-// session in place. Playwright reports it as the message of every later or
-// interrupted call on the old pages, and errorCodeOf maps it to a code.
 export const BROWSER_RESTARTED_CODE = "HOST_BROWSER_RESTARTED";
 export const BROWSER_RESTARTED_MESSAGE =
   "Host restarted this browser (for example to switch headless mode); pages opened before the restart are closed. Open a new page from the same handle and retry.";
-registerErrorMessageCode(BROWSER_RESTARTED_MESSAGE, BROWSER_RESTARTED_CODE);
+
+const require = createRequire(import.meta.url);
+const restartedOwners = new WeakSet();
+const restartErrorConnections = new WeakSet();
+let restartWaitErrorsInstalled = false;
+
+function installPlaywrightRestartErrors(browser) {
+  const connection = browser._connection;
+  if (restartErrorConnections.has(connection)) return;
+  const root = path.dirname(require.resolve("playwright-core/package.json"));
+  const { TargetClosedError } = require(path.join(root, "lib/client/errors.js"));
+  function restartError(owner, cause) {
+    if (!restartedOwners.has(owner) || !(cause instanceof TargetClosedError) || cause.code === BROWSER_RESTARTED_CODE) return cause;
+    // Keep the native error type for Playwright methods that handle closure.
+    const error = new TargetClosedError(BROWSER_RESTARTED_MESSAGE);
+    error.code = BROWSER_RESTARTED_CODE;
+    error.cause = cause;
+    return error;
+  }
+
+  // After Playwright disposes a dispatcher, later calls lose its close reason.
+  // Translate closure errors at the pinned client boundary, where the original
+  // owner is still known. Native pages, frames, and locators stay intact.
+  const sendMessage = connection.sendMessageToServer;
+  connection.sendMessageToServer = function (owner, ...args) {
+    return sendMessage.call(this, owner, ...args).catch(cause => { throw restartError(owner, cause); });
+  };
+  restartErrorConnections.add(connection);
+
+  // Client-side event waits can fail without a protocol reply.
+  if (restartWaitErrorsInstalled) return;
+  const { Waiter } = require(path.join(root, "lib/client/waiter.js"));
+  const waitForPromise = Waiter.prototype.waitForPromise;
+  Waiter.prototype.waitForPromise = function (...args) {
+    return waitForPromise.apply(this, args).catch(cause => { throw restartError(this._channelOwner, cause); });
+  };
+  restartWaitErrorsInstalled = true;
+}
+
+function markRestartedOwners(browser) {
+  // Playwright removes targets from this tree when they close. Take the
+  // snapshot before shutdown so earlier manual closes keep their own errors.
+  const pending = [browser];
+  while (pending.length) {
+    const owner = pending.pop();
+    restartedOwners.add(owner);
+    for (const child of owner._objects?.values() ?? []) pending.push(child);
+  }
+}
 
 // The Cloudflare challenge guard is optional: a checkout without turnstile.mjs
 // launches browsers without it. Loaded on first launch (it imports back into
@@ -359,7 +405,10 @@ async function startBrowser(engine, launchOpts, pwTimeout) {
       context = await browser.newContext({ viewport: null });
     }
     applyPlaywrightTimeouts(context, pwTimeout);
-    if (!launchBrowserImpl) installPlaywrightHumanizer(browser);
+    if (!launchBrowserImpl) {
+      installPlaywrightHumanizer(browser);
+      installPlaywrightRestartErrors(browser);
+    }
     (await loadTurnstileGuard())?.installTurnstileGuard(context, { headless });
   } catch (error) {
     await browser.close?.().catch(() => {});
@@ -396,6 +445,7 @@ function createBrowserSession({ engine, userDataDir, browser, context, headless,
       this.restarting ??= (async () => {
         const opts = { ...this.launchOpts };
         if (nextHeadless !== undefined) opts.headless = nextHeadless;
+        markRestartedOwners(this.browser);
         await this.context?.close?.({ reason: BROWSER_RESTARTED_MESSAGE }).catch(() => {});
         await this.browser?.close?.({ reason: BROWSER_RESTARTED_MESSAGE }).catch(() => {});
         const pw = timeoutMs === undefined ? this.pwTimeout : playwrightLaunchTimeoutForDeadline(timeoutMs);

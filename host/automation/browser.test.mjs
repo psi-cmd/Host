@@ -23,7 +23,6 @@ import {
   BROWSER_RESTARTED_MESSAGE,
 } from "./browser.mjs";
 import { hostCachePath } from "../cache-paths.mjs";
-import { errorCodeOf } from "../errors.mjs";
 import { freezeJsonValue } from "../observe.mjs";
 import { closeAllHostSessions, runHostEdit } from "../runtime.mjs";
 
@@ -409,7 +408,7 @@ return { closed: host.ns.web.closed, generation: host.ns.web.generation, page: !
   assert.equal(launches, 2);
 });
 
-test("switchMode restarts a shared profile headed in place; old pages fail with HOST_BROWSER_RESTARTED", async () => {
+test("switchMode restarts a shared profile headed in place with the Host close reason", async () => {
   const modes = [];
   setHostBrowserLaunchForTest((opts, pwTimeout) => {
     modes.push(opts.headless);
@@ -438,13 +437,7 @@ return { headless: host.ns.web.headless, closed: host.ns.web.closed, oldPageErro
   assert.equal(follow.value.headless, false, "the holder's handle sees the headed browser");
   assert.equal(follow.value.closed, false);
   assert.equal(follow.value.fresh, true);
-  assert.equal(errorCodeOf(new Error(follow.value.oldPageError)), BROWSER_RESTARTED_CODE);
   assert.equal(follow.value.oldPageError, BROWSER_RESTARTED_MESSAGE);
-
-  await assert.rejects(
-    () => runHostEdit(`return await host.ns.page.title();`, { id: holder.id }),
-    (error) => error.code === BROWSER_RESTARTED_CODE,
-  );
 
   const back = await runHostEdit(`await host.ns.web.setHeadless(true); return { headless: host.ns.web.headless, generation: host.ns.web.generation };`, { id: holder.id });
   assert.deepEqual(back.value, { headless: true, generation: 3 });
@@ -537,6 +530,64 @@ return {
   assert.equal(result.value.mode, "persistent");
   assert.equal(result.value.dir, DEFAULT_CHROME_PROFILE_DIR);
   assert.deepEqual(result.value.pages, ["about:chrome"]);
+});
+
+test("real Chrome reports restart closure on old targets and preserves manual close errors", { timeout: 60_000 }, async (t) => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-chrome-restart-"));
+  t.after(async () => {
+    await closeAllHostSessions("test profile cleanup");
+    fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  let first;
+  try {
+    first = await runHostEdit(`
+host.ns.web = await host.browser.launch({ engine: "chrome", userDataDir: ${JSON.stringify(profileDir)} });
+host.ns.page = await host.ns.web.newPage();
+await host.ns.page.setContent("<title>before restart</title><p>old</p>");
+host.ns.frame = host.ns.page.mainFrame();
+host.ns.locator = host.ns.page.locator("p");
+host.ns.manualPage = await host.ns.web.context.newPage();
+await host.ns.manualPage.close();
+return { title: await host.ns.page.title(), native: host.ns.web.context.pages().includes(host.ns.page) };
+`, { timeoutMs: 30_000 });
+  } catch (error) {
+    if (error.code !== "HOST_BROWSER_UNAVAILABLE" || !/Install Google Chrome/.test(error.message)) throw error;
+    t.skip("Google Chrome is not installed");
+    return;
+  }
+  assert.deepEqual(first.value, { title: "before restart", native: true });
+
+  const follow = await runHostEdit(`
+const outcome = async action => {
+  try { await action(); return null; }
+  catch (error) { return { code: error.code ?? null, cause: error.cause?.constructor.name, message: error.message }; }
+};
+const waiting = outcome(() => host.ns.page.waitForEvent("response", { timeout: 10_000 }));
+await host.ns.web.restart();
+const fresh = await host.ns.web.newPage();
+await fresh.setContent("<title>after restart</title>");
+return {
+  generation: host.ns.web.generation,
+  freshTitle: await fresh.title(),
+  waiting: await waiting,
+  oldPage: await outcome(() => host.ns.page.title()),
+  oldFrame: await outcome(() => host.ns.frame.title()),
+  oldLocator: await outcome(() => host.ns.locator.textContent()),
+  manual: await outcome(() => host.ns.manualPage.title()),
+};
+`, { id: first.id, timeoutMs: 30_000 });
+  assert.equal(follow.value.generation, 2);
+  assert.equal(follow.value.freshTitle, "after restart");
+  for (const [key, api] of [["waiting", "page.waitForEvent"], ["oldPage", "page.title"], ["oldFrame", "frame.title"], ["oldLocator", "locator.textContent"]]) {
+    assert.equal(follow.value[key].code, BROWSER_RESTARTED_CODE, key);
+    assert.equal(follow.value[key].cause, "TargetClosedError", key);
+    assert.equal(follow.value[key].message, `${api}: ${BROWSER_RESTARTED_MESSAGE}`, key);
+  }
+  assert.equal(follow.value.manual.code, null);
+  assert.equal(follow.value.manual.message, "page.title: Target page, context or browser has been closed");
+  await assert.rejects(runHostEdit(`return await host.ns.page.title();`, { id: first.id }), {
+    code: BROWSER_RESTARTED_CODE,
+  });
 });
 
 test("same user_data_dir does not share sessions across Chrome and Camoufox", async () => {
