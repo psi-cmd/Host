@@ -103,15 +103,13 @@ One important distinction is between workflow guidance and executable routines. 
 
 The resulting capability ecosystem can evolve in response to repeated practical demands instead of having to anticipate every possible agent task in advance.
 
-### Share a method as a script
+### Share a method through reusable scripts
 
-Some methods are worth sharing even when they are too specific to justify a dedicated tool. Host exposes basic operations such as reading files, running commands and querying applications as JavaScript functions and methods. A short script can therefore preserve how an agent broke a problem into parts and combined the results.
+Many useful techniques are too small to justify a dedicated tool. Host makes basic operations available as functions and methods in JavaScript and gives agents access to the native APIs of connected runtimes. An agent can compose these operations into a helper function, save it in a script and pass it on to other agents.
 
-Consider the instruction “let the designer adjust the spacing between the parts in Blender.” The [Blender UI helpers](../host-elevated/blender/doc.md#design-controls) give an agent a way to express that request as a single slider. The agent writes two small Python functions, `get_spacing()` to measure the current spacing and `set_spacing(value)` to reposition the parts, then passes both to `controls.slider()`. The designer can now adjust the scene directly in Blender.
+The [Blender UI helpers](../host-elevated/blender/doc.md#design-controls) illustrate how this works. An agent describes a panel with `controls.group()`, `controls.prop()` and `controls.slider()`. The drawing code handles a subtle layout problem shared by many panels. When some controls are hidden, it omits empty groups, drops leading and trailing gaps, and merges adjacent gaps into one. A small but useful technique makes this possible: defer drawing a gap until another visible control follows it.
 
-The script preserves a design decision that the original instruction leaves open. It gives the designer one meaningful parameter and puts the geometry needed to coordinate several objects in the setter. Another agent can reuse that division of work for a different model by adapting the two functions.
-
-In the [logo design project](examples/blender-logo.md), the agent kept the panel source in `host.ns.controlSource` across applies and saved it as `host_logo_controls.py` alongside the Blender file. A brief note can explain why those controls were useful. The script lets the next person or agent inspect, run and adapt the method without having to turn a project-specific panel into a separate tool.
+An agent can package a technique like this as a Python UI routine that another agent imports into a new script. The caller supplies its own controls and visibility rules. The routine preserves how to separate visibility decisions from layout and drawing. A short note can explain when to use it, while the code carries the details that each agent would otherwise have to reconstruct from prose. The routine can remain a few lines of shared code without ever becoming a separate Host tool.
 
 ## 5. Decouple capability infrastructure from the agent harness
 
