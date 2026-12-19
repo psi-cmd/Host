@@ -248,6 +248,8 @@ Host Link makes an existing execution environment accessible to Host over an out
 
 Potential uses include browser JavaScript, scientific application sessions such as PyMOL, Blender and Houdini, remote system recovery under complex network conditions, embedded Linux, and Android Termux. Some targets require application-specific dispatchers or platform adapters.
 
+Mathematica is one working example. The [Wolfram Language connector](docs/hostlink.md#wolfram-language) uses HTTPS long polling to receive code and return results from a running kernel. For other languages with networking libraries, ask an agent to explore how to adapt this approach to your runtime.
+
 Authenticated remote Hosts accept complete applies and maintain their own flow contexts. Connect with [interactive OAuth or a client token](docs/setup/profiles.md#remote-execution).
 
 See [Profiles and Host Link](skills/host/profiles.md).
