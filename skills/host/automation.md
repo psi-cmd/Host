@@ -16,7 +16,15 @@ A profile runs either headless or headed. Launching it in the other mode throws 
 - `reuseExistingMode: true` shares the browser in the mode it already has.
 - A different `userDataDir` starts a separate browser, which does not share the profile's logins.
 
-A restart keeps every handle on that profile valid, including handles held by loaded capabilities: `browser`, `context`, `newPage()` and `pages()` follow the new process. It closes every page opened before it; later calls on those pages fail with code `HOST_BROWSER_RESTARTED`. Treat that as "open a new page from the same handle and redo the step". `handle.generation` increases with each restart. `handle.restart()` restarts in the current mode, and `restartIfNoPages: true` on launch restarts only when the browser has no open pages. If the browser process dies, the next `newPage()` or launch restarts it in place.
+A restart keeps every handle on that profile valid, including handles held by loaded capabilities. `browser`, `context`, `newPage()` and `pages()` follow the new process. Operations that fail because the restart closed their Playwright target carry `HOST_BROWSER_RESTARTED`. Open a new page from the same handle and redo the step. `handle.generation` increases with each restart. `handle.restart()` restarts in the current mode, and `restartIfNoPages: true` on launch restarts only when the browser has no open pages. If the browser process dies, the next `newPage()` or launch restarts it in place.
+
+## Attach to an existing CDP target
+
+Use `host.cdp.list({port?, httpUrl?})` to discover targets on a running DevTools endpoint. The connection options also apply to `attach` and `newPage`. See [CDP prerequisites](../../docs/setup/cdp.md) for endpoint setup.
+
+- `host.cdp.attach({pageId: target.id})` selects a target by its ID from `list()`. `id` is an alias for `pageId`. An ID takes precedence over the other selectors.
+- `host.cdp.attach({url: "example.com", type: "page"})` matches a URL substring and requires one match. `type` filters by an exact target type.
+- `host.cdp.attach({index: 0, type: "page"})` selects a zero-based index after applying any `type` and `url` filters. The indices from `list()` describe the unfiltered order, so use `pageId` to reattach to a listed target when filtering.
 
 ## Humanized browser input
 
@@ -74,7 +82,9 @@ const w = host.desktop.window({ title: "Open File", className: "#32770" });
 return await host.observe.image(await w.screenshot());
 ~~~
 
-desktop.process(...).window(...), desktop.windows(selector), and window.matches()/current() work like GUI discovery. The window supports click(point), rightClick(point), doubleClick(point), scroll(point, direction, amount), key(combo), type(text), screenshot() and dispatch(action, options). The default cursorless preference may use semantic, posted-message, visual and physical fallbacks; use host.gui when the exact mechanism matters. desktop windows also expose ui(selector) and uia.inspect(options), or toGui() for the full explicit surface.
+`desktop.process(...).window(...)`, `desktop.windows(selector)`, `window.matches()` and `window.current()` work like GUI discovery. The window supports `click(point)`, `rightClick(point)`, `doubleClick(point)`, `scroll(point, direction, amount)`, `key(combo)`, `type(text)` and `screenshot()`. The default cursorless preference may use semantic, posted-message, visual and physical fallbacks. Use `host.gui` when the exact mechanism matters. Desktop windows also expose `ui(selector)` and `uia.inspect(options)`, or `toGui()` for the full explicit surface.
+
+Pass an action object to `dispatch`. For example, `await w.dispatch({action: "type", text: "notes"}, {cursorless: true})` returns the raw action result. Check `result.ok` before using the result.
 
 ## Diagnostics
 

@@ -25,7 +25,7 @@ Edge on Windows:
 & "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" --remote-debugging-port=9222 --user-data-dir="$env:USERPROFILE\.cache\edge-cdp"
 ```
 
-Sign in to the sites you need in that window. To use another port, start the browser with it and set `CDP_PORT` for Host, or pass `port` to the `host.cdp` call.
+Sign in to the sites you need in that window. To use another port, start the browser with it and set `CDP_PORT` for Host, or pass `port` to the `host.cdp` call. An explicit `httpUrl` overrides the port. See `host.doc("automation")` for target selectors.
 
 The debugging port gives full control of that browser profile to any local process. It listens on 127.0.0.1 only; do not forward it to other machines.
 

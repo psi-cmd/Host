@@ -108,9 +108,10 @@ return { id: page.id };
   }
 });
 
-test("host.cdp.attach matches a unique url substring", async () => {
+test("host.cdp.attach uses ID precedence and indexes the filtered URL and type matches", async () => {
   const fake = await startFakeCdpServer({
     pages: [
+      { id: "worker-1", type: "service_worker", title: "Worker", url: "https://other.test/sw" },
       { id: "page-1", type: "page", title: "A", url: "https://example.com/" },
       { id: "page-2", type: "page", title: "B", url: "https://other.test/docs" },
     ],
@@ -118,16 +119,22 @@ test("host.cdp.attach matches a unique url substring", async () => {
   try {
     const result = await runHostEdit(`
 const httpUrl = ${JSON.stringify(fake.httpUrl)};
-host.ns.page = await host.cdp.attach({ httpUrl, url: "other.test" });
+const targets = await host.cdp.list({ httpUrl });
+const byId = await host.cdp.attach({ httpUrl, id: "page-1", type: "service_worker", url: "missing" });
+const byIndex = await host.cdp.attach({ httpUrl, type: "page", index: 1 });
+const byUrl = await host.cdp.attach({ httpUrl, url: "other.test", type: "page" });
 let missing = "";
 let many = "";
 let bare = "";
 try { await host.cdp.attach({ httpUrl }); } catch (error) { missing = error.message; }
-try { await host.cdp.attach({ httpUrl, url: "https://" }); } catch (error) { many = error.message; }
+try { await host.cdp.attach({ httpUrl, url: "other.test" }); } catch (error) { many = error.message; }
 try { await host.cdp.attach("https://other.test/docs"); } catch (error) { bare = error.message; }
-return { url: host.ns.page.url, missing, many, bare };
+return { rawSecond: targets[1].id, byId: byId.url, byIndex: byIndex.url, byUrl: byUrl.url, missing, many, bare };
 `);
-    assert.equal(result.value.url, "https://other.test/docs");
+    assert.equal(result.value.rawSecond, "page-1");
+    assert.equal(result.value.byId, "https://example.com/");
+    assert.equal(result.value.byIndex, "https://other.test/docs");
+    assert.equal(result.value.byUrl, "https://other.test/docs");
     assert.match(result.value.missing, /index, pageId, or url/);
     assert.match(result.value.many, /matched 2 targets/);
     assert.match(result.value.bare, /index, pageId, or url/);
