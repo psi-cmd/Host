@@ -449,14 +449,22 @@ function computeReplacements(originalLines, filePath, chunks) {
   for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
     const chunk = chunks[chunkIndex];
     if (chunk.changeContext != null) {
-      const idx = seekSequence(originalLines, [chunk.changeContext], lineIndex, false);
-      if (idx < 0) {
+      const anchor = seekSequenceDiagnostic(originalLines, [chunk.changeContext], lineIndex, false);
+      if (anchor.index < 0) {
         throw new PatchApplyError(
           `update hunk ${chunkIndex + 1} in ${filePath} found 0 matches for change context ${JSON.stringify(chunk.changeContext)}`,
           { code: "PATCH_NO_CONTEXT_MATCH", filePath, hunkIndex: chunkIndex + 1 },
         );
       }
-      lineIndex = idx + 1;
+      if (anchor.secondIndex >= 0) {
+        const matchLines = anchor.matches.map((index) => index + 1);
+        const more = matchLines.length >= MAX_REPORTED_MATCHES ? " (and possibly more)" : "";
+        throw new PatchApplyError(
+          `update hunk ${chunkIndex + 1} in ${filePath} matched its "@@" anchor ${previewLine(chunk.changeContext)} at lines ${formatLineList(matchLines)}${more} using ${anchor.mode} matching. Use a unique line above the target as the anchor, or use bare "@@" with unique leading context.`,
+          { code: "PATCH_AMBIGUOUS_CONTEXT_MATCH", filePath, hunkIndex: chunkIndex + 1, matchMode: anchor.mode, matchLines },
+        );
+      }
+      lineIndex = anchor.index + 1;
     }
     if (chunk.oldLines.length === 0) {
       const insertionIdx =

@@ -24,6 +24,13 @@ test("an @@ anchor naming a unique line resolves the ambiguity", () => {
   assert.equal(apply("@@ function b() {\n-  return 1;\n+  return 2;"), SOURCE.replace(/(function b\(\) \{\n) {2}return 1;/, "$1  return 2;"));
 });
 
+test("an @@ anchor ignores candidates before the previous hunk", () => {
+  assert.equal(
+    apply("@@\n function a() {\n-  return 1;\n+  return 2;\n@@   return 1;\n-}\n+} // b"),
+    "function a() {\n  return 2;\n}\n\nfunction b() {\n  return 1;\n} // b\n",
+  );
+});
+
 test("a missing hunk reports the closest partial match and where it diverges", () => {
   assert.throws(() => apply("@@\n function b() {\n-  return 3;\n+  return 2;"), (error) => {
     assert.equal(error.code, "PATCH_NO_HUNK_MATCH");

@@ -418,6 +418,39 @@ return {
   });
 });
 
+test("host.patch reports an ambiguous @@ anchor before writing any file", async () => {
+  await withTempDir(async (dir) => {
+    const originalA = "A0\n";
+    const originalB = "section\nB0\nsection\nB2\n";
+    await fs.writeFile(path.join(dir, "a.txt"), originalA);
+    await fs.writeFile(path.join(dir, "b.txt"), originalB);
+    const patch = [
+      "*** Begin Patch",
+      "*** Update File: a.txt",
+      "@@",
+      "-A0",
+      "+A1",
+      "*** Update File: b.txt",
+      "@@ section",
+      "-B0",
+      "+B1",
+      "*** End Patch",
+    ].join("\n");
+    await assert.rejects(runHostEdit(`
+host.workspace.set(${JSON.stringify(dir)});
+await host.patch(${JSON.stringify(patch)});
+`), error => {
+      assert.equal(error.code, "PATCH_AMBIGUOUS_CONTEXT_MATCH");
+      assert.deepEqual(error.details.matchLines, [1, 3]);
+      assert.equal(error.details.matchMode, "exact");
+      assert.match(error.message, /at lines 1 and 3/);
+      return true;
+    });
+    assert.equal(await fs.readFile(path.join(dir, "a.txt"), "utf8"), originalA);
+    assert.equal(await fs.readFile(path.join(dir, "b.txt"), "utf8"), originalB);
+  });
+});
+
 test("atomic write preserves posix mode when chmod works", async () => {
   await withTempDir(async (dir) => {
     const script = path.join(dir, "script.sh");
