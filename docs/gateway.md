@@ -57,9 +57,9 @@ The gateway has no builtin tools or builtin OAuth scopes; every scope is a mount
 
 No `scope` query means no tools are exposed. Repeated and comma-separated values are accepted. Tool descriptors retain action-specific security metadata, and calls are checked independently of catalog exposure.
 
-## Loopback listener for local agents
+## Local clients
 
-For coding agents on the same machine, the gateway also serves MCP on a loopback-only listener, `http://127.0.0.1:8790/mcp?scope=<scope>` by default. The `scope` query is mandatory there: `/mcp` without it is rejected instead of exposing an aggregate catalog, and several scopes are served only when requested explicitly (`?scope=host,figma`). The listener uses the same in-process gateway and per-scope upstream sessions as the public endpoint, so `?scope=host` reaches the same Host upstream rather than starting another Host. Configure it with `MCP_LOOPBACK_ENABLED`, `MCP_LOOPBACK_HOST` and `MCP_LOOPBACK_PORT`. It has no authentication, so the gateway refuses to start when `MCP_LOOPBACK_HOST` is not a loopback address.
+The gateway has one listener. Coding agents and other clients on the same machine use it like any other client, at `http://127.0.0.1:10820/mcp?scope=<scope>`, and authenticate with the local token: `Authorization: Bearer <token>`, where the token is the content of `data/local-token` in the operator root. The gateway creates that file when it first starts and keeps it; `npm run host:token -- local` prints it and `-- local --rotate` replaces it, and the gateway follows a rotation without a restart. The local token grants every mount, and `?scope=` selects the catalog as for any token. The gateway does not trust a request for its source address, because a tunnel or reverse proxy on the same machine delivers internet requests from `127.0.0.1` too. The same route answers MCP `2026-07-28` clients: `server/discover` directly, and `tools/list` and `tools/call` by replaying them in the version the gateway's SDK speaks.
 
 ## `gateway_mcp.json`
 

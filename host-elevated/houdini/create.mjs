@@ -1,3 +1,5 @@
+import { localGatewayOrigin, localTokenFile } from "#local-token";
+
 export default ({host,background,cacheDir},{exe}={})=>{
  const H=()=>background?.host?.current?.()??host;
  const profile="houdini-py";
@@ -154,7 +156,8 @@ def __hostlink_dispatch__(callback):
     hdefereval.executeDeferred(callback)
 if not getattr(hou, "_host_houdini_namespace", None):
     ns={"__name__":"__host_houdini__","hou":hou,"__hostlink_dispatch__":__hostlink_dispatch__}
-    with urllib.request.urlopen("http://127.0.0.1:${Number(process.env.HOST_LINK_HTTP_PORT||8792)}/host-link/exec.py?profile=houdini-py",timeout=2) as response:
+    _host_request=urllib.request.Request(${JSON.stringify(localGatewayOrigin()+"/host-link/exec.py?profile=houdini-py")},headers={"Authorization":"Bearer "+open(${JSON.stringify(localTokenFile())},encoding="utf-8").read().strip()})
+    with urllib.request.urlopen(_host_request,timeout=2) as response:
         exec(response.read(),ns,ns)
     hou._host_houdini_namespace=ns
     exec(compile(${JSON.stringify(SER)},"host_img_serializers","exec"),ns,ns)

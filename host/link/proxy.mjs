@@ -2,6 +2,7 @@
 import crypto from "node:crypto";
 import net from "node:net";
 import { frameHostLinkCommand, normalizeHostLinkShell } from "./profile.mjs";
+import { localTokenFile, readLocalToken } from "../../shared/local-token.mjs";
 
 const HOST_LINK_INTERNAL_OPEN_PATH = "/__host-link/open";
 
@@ -64,7 +65,12 @@ async function connectReceiver({ host, port, profile }) {
     socket.once("error", reject);
   });
   const path = `${HOST_LINK_INTERNAL_OPEN_PATH}?profile=${encodeURIComponent(profile)}`;
-  socket.write(`GET ${path} HTTP/1.1\r\nHost: ${host}:${port}\r\nConnection: Upgrade\r\nUpgrade: hostlink\r\n\r\n`);
+  const token = readLocalToken(localTokenFile());
+  if (!token) {
+    socket.destroy();
+    throw new Error(`no local token at ${localTokenFile()}; start Host or the gateway once to create it`);
+  }
+  socket.write(`GET ${path} HTTP/1.1\r\nHost: ${host}:${port}\r\nAuthorization: Bearer ${token}\r\nConnection: Upgrade\r\nUpgrade: hostlink\r\n\r\n`);
   const response = await readUntil(socket, Buffer.from("\r\n\r\n"));
   const headerText = response.head.toString("utf8");
   if (!/^HTTP\/1\.[01] 101\b/.test(headerText)) {

@@ -2,7 +2,7 @@ function wolframString(value) {
   return JSON.stringify(String(value));
 }
 
-export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs = 1000, pollLanes = 4, askPassword = false } = {}) {
+export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs = 1000, pollLanes = 4, askPassword = false, localToken = "" } = {}) {
   const targetUrl = String(url || "");
   const targetProfile = String(profile || "").trim().toLowerCase();
   if (!targetUrl) throw new Error("Wolfram execution bootstrap requires an HTTP URL");
@@ -20,6 +20,7 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
       approve on the Host; the device key it returns lets later registrations
       skip pairing while this kernel lives. *)
    password = ${askPassword ? `If[StringQ[Global\`$HostLinkPassword], Global\`$HostLinkPassword, InputString["HostLink password for profile ${targetProfile}: "]]` : `""`},
+   localToken = ${JSON.stringify(String(localToken || ""))},
    deviceKey = None, pairingTicket = None, pairingCode = None,
    registerTask = None, registerRetryTask = None,
    tasks = ConstantArray[None, ${laneCount}], retryTasks = ConstantArray[None, ${laneCount}],
@@ -144,6 +145,7 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
       "profile" -> profile, "kind" -> "exec", "language" -> "wolfram",
       "client" -> <|"name" -> "exec.wl", "version" -> "3"|>,
       If[password =!= "", <|"password" -> password|>, <||>],
+      If[localToken =!= "", <|"localToken" -> localToken|>, <||>],
       If[StringQ[deviceKey], <|"deviceKey" -> deviceKey|>, <||>],
       If[StringQ[pairingTicket], <|"pairingTicket" -> pairingTicket|>, <||>]
     |>|>;

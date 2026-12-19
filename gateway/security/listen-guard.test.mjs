@@ -7,7 +7,7 @@ test("loopback hosts are recognised in every spelling", () => {
   for (const host of ["::", "0.0.0.0", "192.168.1.5", "host.example.test", "", "128.0.0.1"]) assert.ok(!isLoopbackHost(host), host);
 });
 
-const safe = { host: "127.0.0.1", authEnabled: true, passcode: "", publicOrigin: null, loopbackEnabled: true, loopbackHost: "127.0.0.1" };
+const safe = { host: "127.0.0.1", authEnabled: true, passcode: "", publicOrigin: null };
 
 test("a loopback gateway with no public origin may start without a passcode", () => {
   assert.deepEqual(unsafeListenReasons(safe), []);
@@ -27,7 +27,3 @@ test("authentication may not be turned off on an exposed gateway", () => {
   assert.match(unsafeListenReasons({ ...safe, host: "0.0.0.0", authEnabled: false, passcode: "x" }).join("\n"), /MCP_REQUIRE_AUTH=false/);
 });
 
-test("the unauthenticated loopback listener must stay on loopback", () => {
-  assert.match(unsafeListenReasons({ ...safe, loopbackHost: "0.0.0.0" }).join("\n"), /MCP_LOOPBACK_HOST=0\.0\.0\.0/);
-  assert.deepEqual(unsafeListenReasons({ ...safe, loopbackEnabled: false, loopbackHost: "0.0.0.0" }), []);
-});

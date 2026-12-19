@@ -2,11 +2,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { operatorPath } from "../../shared/operator-root.mjs";
+import { bearerToken, createLocalTokenVerifier, localTokenFile } from "../../shared/local-token.mjs";
 
 // Who may register a HostLink profile.
 //
-// - A connection that reaches the sidecar directly from this machine (no
-//   X-Forwarded-For, which the gateway always adds) is local and needs nothing.
+// - A connection that presents the local token (shared/local-token.mjs), in
+//   the hello's localToken or as a bearer token on its request, comes from this
+//   account on this machine and needs nothing. Where it connects from does not
+//   count: a tunnel on this machine delivers internet requests from 127.0.0.1.
 // - HOST_LINK_PASSWORD set: every other hello carries that password.
 // - Otherwise pairing (default): the remote shows a short code and waits; the
 //   operator approves the code on this machine (host.link.approve, or
@@ -35,13 +38,6 @@ export class HostLinkAuthError extends Error {
 export function hostLinkAuthMode(env = process.env) {
   if (String(env.HOST_LINK_PASSWORD ?? "")) return "password";
   return String(env.HOST_LINK_PAIRING ?? "").trim().toLowerCase() === "false" ? "open" : "pairing";
-}
-
-/** True when the request came straight to the sidecar from this machine, not through the gateway. */
-export function isDirectLocalRequest(req) {
-  if (req?.headers?.["x-forwarded-for"] != null) return false;
-  const address = String(req?.socket?.remoteAddress ?? "").toLowerCase().replace(/^::ffff:/, "");
-  return address === "::1" || address.startsWith("127.");
 }
 
 export function normalizePairingCode(value) {
@@ -85,8 +81,10 @@ export function createHostLinkAuth({
   deviceFile = env.HOST_LINK_DEVICE_FILE || operatorPath(".cache", "hostlink-devices.json"),
   pairingTtlMs = PAIRING_TTL_MS,
   failedPasswordDelayMs = FAILED_PASSWORD_DELAY_MS,
+  localToken = createLocalTokenVerifier(localTokenFile()),
 } = {}) {
   const mode = hostLinkAuthMode(env);
+  const isLocal = (req, params) => localToken.matches(bearerToken(req)) || localToken.matches(params?.localToken);
   const password = String(env.HOST_LINK_PASSWORD ?? "");
   const pending = new Map();
   const byTicket = new Map();
@@ -137,6 +135,9 @@ export function createHostLinkAuth({
   return {
     mode,
 
+    /** True when the request, or its hello params, carry the local token. */
+    isLocal,
+
     /**
      * Decide a WebSocket hello. Resolves to { deviceKey } (deviceKey only when
      * a pairing was just approved) or rejects with HostLinkAuthError.
@@ -145,7 +146,7 @@ export function createHostLinkAuth({
      */
     async authorizeHello({ params = {}, req, onPairing = () => {}, signal } = {}) {
       const name = String(params.profile || "").trim().toLowerCase();
-      if (mode === "open" || isDirectLocalRequest(req)) return {};
+      if (mode === "open" || isLocal(req, params)) return {};
       if (mode === "password") {
         if (password && sameSecret(String(params.password ?? ""), password)) return {};
         await new Promise((resolve) => setTimeout(resolve, failedPasswordDelayMs));
@@ -165,7 +166,7 @@ export function createHostLinkAuth({
      */
     authorizeHttpHello({ params = {}, req } = {}) {
       const name = String(params.profile || "").trim().toLowerCase();
-      if (mode === "open" || isDirectLocalRequest(req)) return {};
+      if (mode === "open" || isLocal(req, params)) return {};
       if (mode === "password") {
         if (password && sameSecret(String(params.password ?? ""), password)) return {};
         throw new HostLinkAuthError("HostLink password is wrong or missing", { reason: "password" });

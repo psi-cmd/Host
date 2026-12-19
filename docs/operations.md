@@ -22,7 +22,6 @@ node --run start
 The server defaults to port `10820`. `node --run start` (Node.js 22+) and `npm start` execute the same `node server.mjs` command. Output goes to the terminal; redirect stdout/stderr or use your service manager if file logs or background execution are desired. Set the deployment's public origin with `MCP_PUBLIC_ORIGIN` (usually in `secrets.env`); MCP, OAuth, and HostLink public URLs are derived from that one origin.
 
 The gateway listens on `HOST=127.0.0.1` by default, so only this machine can reach it. A local tunnel or reverse proxy (cloudflared, nginx, Caddy) can forward to that address unchanged. Set `HOST=::` (IPv6 and IPv4) or `HOST=0.0.0.0` (IPv4 only) to accept other machines directly. The gateway refuses to start when it could be reached from another machine without a passcode: when `HOST` is not a loopback address or `MCP_PUBLIC_ORIGIN` names another host, `MCP_AUTH_PASSCODE` must be set and authentication must stay on. All entry points respect explicit `HOST` and `PORT` settings. Run `node --run start` from the package directory (or one of its subdirectories); from another directory, use `node <path-to-Host>/server.mjs` or `npm --prefix <path-to-Host> start`.
-The loopback MCP listener (default `127.0.0.1:8790`, no authentication) must stay on a loopback address.
 
 ## OAuth
 
@@ -37,6 +36,25 @@ node --run host:token -- issue --name build-worker --scope host --ttl 7d
 node --run host:token -- list
 node --run host:token -- revoke <id>
 ```
+
+### Local token
+
+Clients on the Host machine (coding agents, `npm run host:approve`, the Blender and Houdini add-ons, Host's own consoles) authenticate with the local token in `data/local-token` (`HOST_LOCAL_TOKEN_FILE` moves it). The gateway creates it at first start with permissions for this account only; on Windows that relies on the operator root being inside your user profile, and the gateway warns when it is not. The token does not expire. Print it, or replace it and refuse the old one:
+
+```sh
+node --run host:token -- local
+node --run host:token -- local --rotate
+```
+
+Codex can read it from an environment variable:
+
+```toml
+[mcp_servers.host]
+url = "http://127.0.0.1:10820/mcp?scope=host"
+bearer_token_env_var = "HOST_LOCAL_TOKEN"
+```
+
+The gateway gives the Host it mounts `HOST_GATEWAY_URL` and `HOST_LOCAL_TOKEN_FILE`, so local add-ons reach the gateway with the token. A Host source defined in `gateway_mcp.json` without them falls back to `PORT` and `HOST`, then `http://127.0.0.1:10820`.
 
 `issue` prints the secret once to stdout. Capture it in the client's secret store. Send it as `Authorization: Bearer <token>` on requests to `https://your-host.example/mcp?scope=host`. Use HTTPS outside loopback and keep secrets out of URLs, command arguments and logs. See [remote Host setup](setup/profiles.md#remote-execution) to connect another Host.
 

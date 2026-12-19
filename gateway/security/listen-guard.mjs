@@ -16,7 +16,7 @@ export function isLoopbackHost(value) {
  * Reasons this listener configuration would let another machine reach Host
  * without a passcode. Empty means the gateway may start.
  */
-export function unsafeListenReasons({ host, authEnabled, passcode, publicOrigin, loopbackEnabled, loopbackHost }) {
+export function unsafeListenReasons({ host, authEnabled, passcode, publicOrigin }) {
   const reasons = [];
   const exposure = [];
   if (!isLoopbackHost(host)) exposure.push(`HOST=${host} listens beyond this machine`);
@@ -29,9 +29,6 @@ export function unsafeListenReasons({ host, authEnabled, passcode, publicOrigin,
     } else if (!String(passcode ?? "")) {
       reasons.push(`${where}, but MCP_AUTH_PASSCODE is empty, so anyone who reaches the port could authorize a client and run code as this account. Set a long random MCP_AUTH_PASSCODE (see docs/operations.md).`);
     }
-  }
-  if (loopbackEnabled && !isLoopbackHost(loopbackHost)) {
-    reasons.push(`MCP_LOOPBACK_HOST=${loopbackHost} is not a loopback address, and that listener has no authentication. Keep it on 127.0.0.1 or set MCP_LOOPBACK_ENABLED=false.`);
   }
   return reasons;
 }

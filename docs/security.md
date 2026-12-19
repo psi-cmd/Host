@@ -4,16 +4,16 @@ Host runs code. Anyone who can call the `host` mount, or any mount that reaches 
 
 ## What Host guards
 
-- **No accidental exposure.** The gateway listens on `127.0.0.1` by default. It refuses to start when it could be reached from another machine without a passcode: a non-loopback `HOST`, or an `MCP_PUBLIC_ORIGIN` naming another host, needs `MCP_AUTH_PASSCODE` with authentication on. The unauthenticated loopback MCP listener (`127.0.0.1:8790`) must stay on loopback.
-- **Authentication once exposed.** MCP requests need an OAuth access token issued after the passcode, or a client token from `npm run host:token`. Client tokens expire and can be revoked. The gateway has no unauthenticated administration endpoint on its public listener; `gateway_mcp.json` changes apply when the file is saved.
-- **HostLink remotes.** A remote machine that joins through the gateway must show a pairing code that you approve on the Host machine, or send `HOST_LINK_PASSWORD`. A paired remote gets a device key for its profile name only, so another connection cannot take over that name. Connections made directly from the Host machine need nothing. See Authentication in [hostlink.md](hostlink.md).
+- **No accidental exposure.** The gateway listens on `127.0.0.1` by default. It refuses to start when it could be reached from another machine without a passcode: a non-loopback `HOST`, or an `MCP_PUBLIC_ORIGIN` naming another host, needs `MCP_AUTH_PASSCODE` with authentication on.
+- **Authentication once exposed.** MCP requests need an OAuth access token issued after the passcode, or a client token from `npm run host:token`. Client tokens expire and can be revoked. Clients on the Host machine use the local token (`data/local-token`), which only the Host account can read; no request is trusted for coming from `127.0.0.1`, because a tunnel or reverse proxy on the machine delivers internet requests from there too. The gateway opens one port. The gateway has no unauthenticated administration endpoint on its public listener; `gateway_mcp.json` changes apply when the file is saved.
+- **HostLink remotes.** A remote machine that joins through the gateway must show a pairing code that you approve on the Host machine, or send `HOST_LINK_PASSWORD`. A paired remote gets a device key for its profile name only, so another connection cannot take over that name. Connections that present the local token need nothing. See Authentication in [hostlink.md](hostlink.md).
 
 ## What the deployer owns
 
 - **Transport.** Host does not terminate TLS. Without HTTPS, anyone on the network path can read the passcode, tokens and HostLink passwords, and can replace a downloaded connect script. Put the gateway behind HTTPS (a tunnel or a reverse proxy) before exposing it; set `MCP_TRUST_PROXY` so the passcode limit sees real client addresses.
 - **Who can reach the port.** Firewalls, an identity-aware proxy in front, or a private network are yours to choose. Host's own checks are the last line, not the only one.
 - **The account Host runs as.** Host has that account's rights. Run it as a user without administrator rights where you can.
-- **Local users.** Processes on the Host machine are trusted: the loopback listener, direct HostLink connections and `npm run host:approve` need no credential. Do not run Host on a machine shared with users you do not trust.
+- **The local token file.** Whoever can read `data/local-token` has every mount. Keep the operator root inside the Host account's home (on Windows, the user profile), and do not copy the token into files other accounts can read. `npm run host:token -- local --rotate` replaces it.
 
 ## Turning checks off
 

@@ -47,7 +47,7 @@ test("a running gateway accepts a locally issued token for a nested Host flow", 
     HOST_SECRETS_FILE: path.join(inner, "secrets.env"), MCP_GATEWAY_MCP_FILE: config,
     HOST_LINK_HTTP_PORT: String(linkPort),
     MCP_REQUIRE_AUTH: "true", MCP_AUTH_PASSCODE: "test-only", MCP_PUBLIC_ORIGIN: origin,
-    MCP_OAUTH_STORE_FILE: path.join(inner, "oauth.json"), MCP_LOOPBACK_ENABLED: "false",
+    MCP_OAUTH_STORE_FILE: path.join(inner, "oauth.json"),
     MCP_HTTP_LOG_ENABLED: "false", MCP_HTTP_LOG_CONSOLE: "false",
   };
   gateway = spawn(process.execPath, ["server.mjs"], {

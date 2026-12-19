@@ -27,7 +27,8 @@ import {
 } from "./rpc.mjs";
 import { executionOutcome, executionTimeoutError, newConnectionId } from "./endpoint.mjs";
 import { createHttpPollExecutionEndpoint, handleHttpExecutionRequest as handleHttpExecution, readJsonRequest, sendJson } from "./http-exec.mjs";
-import { createHostLinkAuth, isDirectLocalRequest, setActiveHostLinkAuth } from "./auth.mjs";
+import { createHostLinkAuth, setActiveHostLinkAuth } from "./auth.mjs";
+import { bearerToken, ensureLocalToken, localTokenFile } from "../../shared/local-token.mjs";
 
 export const HOST_LINK_PROTOCOL_VERSION = 2;
 export const HOST_LINK_PUBLIC_PREFIX = "/host-link";
@@ -38,8 +39,8 @@ export const HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}
 export const HOST_LINK_HTTP_EXEC_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec-http`;
 const INTERACTIVE_BOOTSTRAP_PATHS = new Set([HOST_LINK_EXEC_BOOTSTRAP_PATH, HOST_LINK_PYTHON_EXEC_BOOTSTRAP_PATH, HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH]);
 export const HOST_LINK_INTERNAL_OPEN_PATH = "/__host-link/open";
-// Local-only pairing administration; the gateway forwards only /host-link.
-export const HOST_LINK_INTERNAL_PREFIX = "/__host-link/";
+// Pairing administration; it answers only a request that carries the local token.
+export const HOST_LINK_ADMIN_PREFIX = `${HOST_LINK_PUBLIC_PREFIX}/admin/`;
 export const HOST_LINK_NATIVE_TARGETS = Object.freeze(["darwin-arm64", "darwin-x86_64", "windows-x86_64"]);
 export const HOST_LINK_NATIVE_PROTOCOL_VERSION = 5;
 
@@ -133,6 +134,13 @@ export async function startHostLinkServer({
   heartbeatMisses = 3,
   auth = createHostLinkAuth(),
 } = {}) {
+  // The gateway creates the local token too; Host also runs without a gateway,
+  // and its local consoles open the sidecar with that token.
+  try {
+    ensureLocalToken(localTokenFile());
+  } catch (error) {
+    console.error(`HostLink: no local token (${error.message}); local consoles cannot open.`);
+  }
   const endpoints = new Map();
   const httpSessions = new Map();
   const retiredHttpSessions = new Map();
@@ -532,18 +540,18 @@ export async function startHostLinkServer({
     proxy.resume();
   };
 
-  // npm run host:approve talks to these from this machine only.
+  // npm run host:approve and host.link call these with the local token.
   const handlePairingAdmin = async (pathname, req, res) => {
-    if (!isDirectLocalRequest(req)) {
+    if (!auth.isLocal(req)) {
       sendText(res, "Not Found\n", { status: 404 });
       return;
     }
     try {
-      if (pathname === `${HOST_LINK_INTERNAL_PREFIX}pairing` && req.method === "GET") {
+      if (pathname === `${HOST_LINK_ADMIN_PREFIX}pairing` && req.method === "GET") {
         sendJson(res, { mode: auth.mode, pending: auth.pending(), devices: auth.devices() });
-      } else if (pathname === `${HOST_LINK_INTERNAL_PREFIX}approve` && req.method === "POST") {
+      } else if (pathname === `${HOST_LINK_ADMIN_PREFIX}approve` && req.method === "POST") {
         sendJson(res, auth.approve((await readJsonRequest(req, 4096))?.code));
-      } else if (pathname === `${HOST_LINK_INTERNAL_PREFIX}forget` && req.method === "POST") {
+      } else if (pathname === `${HOST_LINK_ADMIN_PREFIX}forget` && req.method === "POST") {
         sendJson(res, { forgotten: auth.forget((await readJsonRequest(req, 4096))?.name) });
       } else {
         sendText(res, "Not Found\n", { status: 404 });
@@ -584,7 +592,7 @@ export async function startHostLinkServer({
         return;
       }
     }
-    if (pathname.startsWith(HOST_LINK_INTERNAL_PREFIX) && pathname !== HOST_LINK_INTERNAL_OPEN_PATH) {
+    if (pathname.startsWith(HOST_LINK_ADMIN_PREFIX)) {
       void handlePairingAdmin(pathname, req, res);
       return;
     }
@@ -610,12 +618,12 @@ export async function startHostLinkServer({
       sendText(res, renderHostLinkShellScript({
         url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort),
         nativeHelpers: helpers,
-        askPassword: auth.mode === "password" && !isDirectLocalRequest(req),
+        askPassword: auth.mode === "password" && !auth.isLocal(req),
       }), { filename: "connect.sh" });
       return;
     }
     if (pathname === `${HOST_LINK_PUBLIC_PREFIX}/connect.ps1`) {
-      sendText(res, renderHostLinkPowerShellScript({ url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort), askPassword: auth.mode === "password" && !isDirectLocalRequest(req) }), { filename: "connect.ps1" });
+      sendText(res, renderHostLinkPowerShellScript({ url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort), askPassword: auth.mode === "password" && !auth.isLocal(req) }), { filename: "connect.ps1" });
       return;
     }
     if (pathname === `${HOST_LINK_PUBLIC_PREFIX}/connect.cmd`) {
@@ -628,7 +636,7 @@ export async function startHostLinkServer({
       sendText(res, renderHostLinkCmdScript({
         url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort),
         nativeHelpers: helpers,
-        askPassword: auth.mode === "password" && !isDirectLocalRequest(req),
+        askPassword: auth.mode === "password" && !auth.isLocal(req),
       }), { filename: "connect.cmd" });
       return;
     }
@@ -654,8 +662,8 @@ export async function startHostLinkServer({
       const url = pathname === HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH
         ? publicRequestUrl(req, HOST_LINK_HTTP_EXEC_PATH, boundPort)
         : publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort).replace(/^http:/, "ws:").replace(/^https:/, "wss:");
-      const askPassword = auth.mode === "password" && !isDirectLocalRequest(req);
-      sendText(res, renderExecBootstrap({ url, profile, askPassword }), { headers: { "cache-control": "no-store" } });
+      const askPassword = auth.mode === "password" && !auth.isLocal(req);
+      sendText(res, renderExecBootstrap({ url, profile, askPassword, localToken: auth.isLocal(req) ? bearerToken(req) : "" }), { headers: { "cache-control": "no-store" } });
       return;
     }
     if (pathname === HOST_LINK_CONNECT_PATH) {
@@ -713,6 +721,10 @@ export async function startHostLinkServer({
     }
 
     if (url.pathname === HOST_LINK_INTERNAL_OPEN_PATH) {
+      if (!auth.isLocal(req)) {
+        writeHttpError(socket, "401 Unauthorized", "internal HostLink requires the local token");
+        return;
+      }
       const upgrade = String(req.headers.upgrade || "").trim().toLowerCase();
       const connection = String(req.headers.connection || "").toLowerCase();
       if (upgrade !== "hostlink" || !connection.split(",").some((part) => part.trim() === "upgrade")) {

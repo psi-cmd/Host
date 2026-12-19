@@ -59,9 +59,6 @@ export const MCP_HTTP_LOG_ENABLED = process.env.MCP_HTTP_LOG_ENABLED !== "false"
 export const MCP_HTTP_LOG_CONSOLE = process.env.MCP_HTTP_LOG_CONSOLE !== "false";
 export const MCP_HTTP_LOG_FILE =
   process.env.MCP_HTTP_LOG_FILE ?? operatorPath("data", "mcp-http.log.jsonl");
-export const MCP_LOOPBACK_ENABLED = process.env.MCP_LOOPBACK_ENABLED !== "false";
-export const MCP_LOOPBACK_HOST = process.env.MCP_LOOPBACK_HOST ?? "127.0.0.1";
-export const MCP_LOOPBACK_PORT = Number(process.env.MCP_LOOPBACK_PORT ?? 8790);
 
 export function describeError(error) {
   if (!(error instanceof Error)) return String(error);

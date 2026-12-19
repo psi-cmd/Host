@@ -18,11 +18,10 @@ import {
   PASSCODE_LIMIT_FAILURES,
   PASSCODE_LIMIT_WINDOW_MS,
   authEnabled,
+  getKnownScopes,
   host,
-  MCP_LOOPBACK_ENABLED,
-  MCP_LOOPBACK_HOST,
-  MCP_LOOPBACK_PORT,
   MCP_PATH,
+  NON_EXPIRING_TOKEN_EXPIRES_AT,
   normalizeScopeList,
   OAUTH_STORE_FILE,
   port,
@@ -35,7 +34,14 @@ import {
   renderPasscodePage,
   safeAuthorizeReturnTo,
 } from "./gateway/oauth/provider.mjs";
-import { startLoopbackMcpServer } from "./gateway/loopback-mcp.mjs";
+import { modernMcpCompat } from "./gateway/mcp/modern-compat.mjs";
+import {
+  createLocalTokenVerifier,
+  ensureLocalToken,
+  LOCAL_TOKEN_PREFIX,
+  localTokenExposure,
+  localTokenFile,
+} from "./shared/local-token.mjs";
 import { ClientTokens } from "./gateway/oauth/client-tokens.mjs";
 import { createHttpForwarder } from "./gateway/http-forward.mjs";
 import { resolvePublicOrigin } from "./shared/public-origin.mjs";
@@ -69,13 +75,20 @@ const listenProblems = unsafeListenReasons({
   authEnabled,
   passcode: AUTH_PASSCODE,
   publicOrigin: resolvePublicOrigin(),
-  loopbackEnabled: MCP_LOOPBACK_ENABLED,
-  loopbackHost: MCP_LOOPBACK_HOST,
 });
 if (listenProblems.length > 0) {
   for (const problem of listenProblems) console.error(`${APP_NAME} will not start: ${problem}`);
   process.exit(1);
 }
+
+// Clients on this machine authenticate with the local token, which only this
+// account can read. It is created once and kept until it is rotated.
+const localTokenPath = localTokenFile();
+const { created: localTokenCreated } = ensureLocalToken(localTokenPath);
+const localToken = createLocalTokenVerifier(localTokenPath);
+if (localTokenCreated) console.log(`Created the local token ${localTokenPath}. Show it with: npm run host:token -- local`);
+const localTokenWarning = localTokenExposure(localTokenPath);
+if (localTokenWarning) console.warn(`Local token: ${localTokenWarning}`);
 
 // Host is mounted unless gateway_mcp.json defines its scope or forward itself.
 setGatewayMcpConfigDefaults(hostGatewayMount());
@@ -165,6 +178,7 @@ function requireMcpToolScope(req, res, next) {
 }
 
 const MCP_DISCOVERY_METHODS = new Set([
+  "server/discover",
   "initialize",
   "notifications/initialized",
   "tools/list",
@@ -298,6 +312,17 @@ async function authMiddleware(req, res, next) {
     const [type, token] = authHeader.split(" ");
     if (type?.toLowerCase() !== "bearer" || !token) {
       sendAuthError(req, res, 401, "invalid_token", "Invalid Authorization header format, expected 'Bearer TOKEN'");
+      return;
+    }
+
+    if (token.startsWith(LOCAL_TOKEN_PREFIX)) {
+      if (!localToken.matches(token)) {
+        sendAuthError(req, res, 401, "invalid_token", "Invalid local token");
+        return;
+      }
+      // Every mount; ?scope= still selects the catalog.
+      req.auth = { token, clientId: "host-local", scopes: getKnownScopes(), expiresAt: NON_EXPIRING_TOKEN_EXPIRES_AT };
+      next();
       return;
     }
 
@@ -488,7 +513,7 @@ if (authEnabled) {
   );
 }
 
-app.post(MCP_PATH, authMiddleware, requireMcpToolScope, handleMcpRequest);
+app.post(MCP_PATH, authMiddleware, requireMcpToolScope, modernMcpCompat, handleMcpRequest);
 app.get(MCP_PATH, authMiddleware, handleMcpRequest);
 app.delete(MCP_PATH, authMiddleware, handleMcpRequest);
 
@@ -519,12 +544,6 @@ const gatewayMcpConfigWatcher = watchGatewayMcpConfig({
     console.error(`gateway MCP config not applied: ${error instanceof Error ? error.message : String(error)}`);
   },
 });
-const loopbackMcpServer = MCP_LOOPBACK_ENABLED
-  ? startLoopbackMcpServer({
-      host: MCP_LOOPBACK_HOST,
-      port: MCP_LOOPBACK_PORT,
-    })
-  : null;
 function closeServer(server) {
   if (!server) return Promise.resolve();
   return new Promise((resolve) => {
@@ -537,10 +556,7 @@ async function shutdown(signal) {
   httpForwarder.close();
   gatewayMcpConfigWatcher.close();
   await closeAllGatewaySessions();
-  await Promise.all([
-    closeServer(httpServer),
-    closeServer(loopbackMcpServer),
-  ]);
+  await closeServer(httpServer);
   process.exit(0);
 }
 

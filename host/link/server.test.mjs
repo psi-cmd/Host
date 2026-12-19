@@ -1,3 +1,4 @@
+import { testLocalToken } from "../testing/hostlink-test-env.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import http from "node:http";
@@ -88,7 +89,7 @@ function openShellProxy(port, profile) {
       host: "127.0.0.1",
       port,
       path: `/__host-link/open?profile=${profile}`,
-      headers: { connection: "Upgrade", upgrade: "hostlink" },
+      headers: { connection: "Upgrade", upgrade: "hostlink", authorization: `Bearer ${testLocalToken}` },
     });
     req.once("upgrade", (_res, socket, head) => {
       let pending = Buffer.from(head || Buffer.alloc(0));

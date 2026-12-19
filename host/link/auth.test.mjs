@@ -5,10 +5,18 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
-import { createHostLinkAuth, hostLinkAuthMode, isDirectLocalRequest, normalizePairingCode } from "./auth.mjs";
+import { createHostLinkAuth, hostLinkAuthMode, normalizePairingCode } from "./auth.mjs";
 import { startHostLinkServer } from "./server.mjs";
+import { ensureLocalToken } from "../../shared/local-token.mjs";
 
-const local = { headers: {}, socket: { remoteAddress: "127.0.0.1" } };
+// Every auth, sidecar and CLI in this file reads this token file.
+const tokenDir = fs.mkdtempSync(path.join(os.tmpdir(), "hostlink-local-token-"));
+process.on("exit", () => fs.rmSync(tokenDir, { recursive: true, force: true }));
+process.env.HOST_LOCAL_TOKEN_FILE = path.join(tokenDir, "local-token");
+const { token: localToken } = ensureLocalToken(process.env.HOST_LOCAL_TOKEN_FILE);
+
+// Where a request comes from does not make it local; the token does.
+const local = { headers: { authorization: `Bearer ${localToken}` }, socket: { remoteAddress: "198.51.100.4" } };
 const forwarded = { headers: { "x-forwarded-for": "203.0.113.9, 127.0.0.1" }, socket: { remoteAddress: "127.0.0.1" } };
 
 function tempDeviceFile(t) {
@@ -24,18 +32,22 @@ test("the mode follows HOST_LINK_PASSWORD and HOST_LINK_PAIRING", () => {
   assert.equal(hostLinkAuthMode({ HOST_LINK_PAIRING: "false" }), "open");
 });
 
-test("only a request without X-Forwarded-For from loopback is direct local", () => {
-  assert.ok(isDirectLocalRequest(local));
-  assert.ok(isDirectLocalRequest({ headers: {}, socket: { remoteAddress: "::ffff:127.0.0.1" } }));
-  assert.ok(!isDirectLocalRequest(forwarded));
-  assert.ok(!isDirectLocalRequest({ headers: {}, socket: { remoteAddress: "192.168.1.4" } }));
+test("only the local token makes a request local, never a loopback address", (t) => {
+  const auth = createHostLinkAuth({ env: {}, deviceFile: tempDeviceFile(t) });
+  assert.ok(auth.isLocal(local));
+  assert.ok(auth.isLocal(forwarded, { localToken }));
+  assert.ok(!auth.isLocal(forwarded));
+  assert.ok(!auth.isLocal({ headers: {}, socket: { remoteAddress: "::1" } }));
+  assert.ok(!auth.isLocal({ headers: { authorization: `Bearer hostlocal_${"A".repeat(43)}` }, socket: { remoteAddress: "127.0.0.1" } }));
   assert.equal(normalizePairingCode(" k7p-4qx "), "K7P4QX");
 });
 
-test("a direct local hello needs nothing in any mode", async (t) => {
+test("a hello with the local token needs nothing in any mode", async (t) => {
   for (const env of [{}, { HOST_LINK_PASSWORD: "pw" }]) {
     const auth = createHostLinkAuth({ env, deviceFile: tempDeviceFile(t) });
     assert.deepEqual(await auth.authorizeHello({ params: { profile: "lab" }, req: local }), {});
+    assert.deepEqual(await auth.authorizeHello({ params: { profile: "lab", localToken }, req: forwarded }), {});
+    assert.deepEqual(auth.authorizeHttpHello({ params: { profile: "lab", localToken }, req: forwarded }), {});
   }
 });
 
@@ -103,10 +115,11 @@ test("the sidecar holds a forwarded hello for pairing and answers it with a devi
   const pairing = messages.find((m) => m.method === "hostlink.pairing").params;
   assert.ok(!messages.some((m) => m.id === 1), "no answer before approval");
 
-  const admin = (route, body) => fetch(`http://127.0.0.1:${server.port}/__host-link/${route}`, body ? { method: "POST", body: JSON.stringify(body) } : {});
+  const headers = { authorization: `Bearer ${localToken}` };
+  const admin = (route, body) => fetch(`http://127.0.0.1:${server.port}/host-link/admin/${route}`, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   assert.deepEqual((await (await admin("pairing")).json()).pending.map((p) => p.name), ["paired-js"]);
-  const forwardedAdmin = await fetch(`http://127.0.0.1:${server.port}/__host-link/pairing`, { headers: { "x-forwarded-for": "203.0.113.9" } });
-  assert.equal(forwardedAdmin.status, 404, "pairing administration is local only");
+  const withoutToken = await fetch(`http://127.0.0.1:${server.port}/host-link/admin/pairing`);
+  assert.equal(withoutToken.status, 404, "pairing administration needs the local token, even from loopback");
   assert.equal((await admin("approve", { code: "ZZZZZZ" })).status, 404);
   assert.deepEqual(await (await admin("approve", { code: pairing.code })).json(), { name: "paired-js" });
 
@@ -145,7 +158,8 @@ test("the HTTP execution transport pairs by ticket, and npm run host:approve app
 
   // The sidecar runs in this process, so the CLI must run without blocking it.
   const cli = (...args) => new Promise((resolve) => execFile(process.execPath, [fileURLToPath(new URL("./approve.mjs", import.meta.url)), ...args], {
-    env: { ...process.env, HOST_LINK_HTTP_PORT: String(server.port), HOST_SECRETS_FILE: "nonexistent.env" }, encoding: "utf8",
+    // The sidecar serves the same /host-link/admin routes the gateway forwards.
+    env: { ...process.env, HOST: "127.0.0.1", PORT: String(server.port), HOST_SECRETS_FILE: "nonexistent.env" }, encoding: "utf8",
   }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr })));
   assert.match((await cli()).stdout, /wl-pair from 203\.0\.113\.9/);
   assert.match((await cli(code)).stdout, /Approved wl-pair/);

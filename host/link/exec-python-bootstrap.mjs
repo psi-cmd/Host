@@ -5,7 +5,7 @@ function pythonString(value) {
   return JSON.stringify(String(value));
 }
 
-export function renderHostLinkPythonExecBootstrap({ url, profile, reconnectMs = 1000, askPassword = false } = {}) {
+export function renderHostLinkPythonExecBootstrap({ url, profile, reconnectMs = 1000, askPassword = false, localToken = "" } = {}) {
   const targetUrl = String(url || "");
   const targetProfile = String(profile || "").trim().toLowerCase();
   if (!targetUrl) throw new Error("Python execution bootstrap requires a WebSocket URL");
@@ -40,6 +40,8 @@ _host_dispatch = _host_locals.get("__hostlink_dispatch__", _host_globals.get("__
 # skips the prompt), or a pairing code to approve on the Host; the device key it
 # returns lets reconnects skip pairing while this interpreter lives.
 _host_password = ${askPassword ? `_host_os.environ.get("HOSTLINK_PASSWORD") or __import__("getpass").getpass("HostLink password for profile %s: " % _host_profile)` : `""`}
+# Present only when this bootstrap was fetched with the local token.
+_host_local_token = ${JSON.stringify(String(localToken || ""))}
 ${PYTHON_VALUE_SERIALIZER}
 class _HostThreadStream:
     _hostlink_thread_router = True
@@ -308,6 +310,7 @@ class _HostLinkPythonHandle:
             "params": dict(
                 {"profile": _host_profile, "kind": "exec", "language": "python", "client": {"name": "exec.py", "version": "3"}},
                 **({"password": _host_password} if _host_password else {}),
+                **({"localToken": _host_local_token} if _host_local_token else {}),
                 **({"deviceKey": self._device_key} if self._device_key else {})
             ),
         }))

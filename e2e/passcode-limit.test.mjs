@@ -23,7 +23,6 @@ async function startServer(t, env) {
       MCP_REQUIRE_AUTH: "true",
       MCP_AUTH_PASSCODE: "right-passcode",
       MCP_PUBLIC_ORIGIN: "https://host.example.test",
-      MCP_LOOPBACK_ENABLED: "false",
       MCP_HTTP_LOG_ENABLED: "false",
       MCP_HTTP_LOG_CONSOLE: "false",
       MCP_OAUTH_STORE_FILE: path.join(temp, "oauth.json"),

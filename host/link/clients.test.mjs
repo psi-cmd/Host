@@ -1,6 +1,7 @@
 // Conformance of the HostLink/2 shell clients (PowerShell, the Windows native
 // helper, the POSIX Python bridge) against a scripted Host: each client is run
 // for real and driven through the same requests.
+import "../testing/hostlink-test-env.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";

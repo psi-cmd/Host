@@ -4,16 +4,26 @@ import { loadGatewayMcpConfigFile, setGatewayMcpConfigDefaults } from "../../gat
 import { ClientTokens } from "../../gateway/oauth/client-tokens.mjs";
 import { hostGatewayMount, HOST_SCOPE } from "../../host/gateway-mount.mjs";
 import { resolvePublicOrigin } from "../../shared/public-origin.mjs";
+import { ensureLocalToken, localTokenFile, rotateLocalToken } from "../../shared/local-token.mjs";
 
 const usage = `node --run host:token -- issue [--name client] [--scope host] [--ttl 30d]
 node --run host:token -- list
 node --run host:token -- revoke <id>
+node --run host:token -- local [--rotate]
 
 Issue prints a secret once. Use Authorization: Bearer <token> over HTTPS.
-One mount per token. Duration units: m, h, d (maximum 365 days).`;
+One mount per token. Duration units: m, h, d (maximum 365 days).
+
+local prints the local token, which clients on this machine send to every
+mount (see docs/security.md); --rotate replaces it, refusing the old one.`;
 
 async function main([command, ...args]) {
   if (!command || command === "--help") return console.log(usage);
+  if (command === "local" && (args.length === 0 || (args.length === 1 && args[0] === "--rotate"))) {
+    const file = localTokenFile();
+    console.log(args[0] === "--rotate" ? rotateLocalToken(file) : ensureLocalToken(file).token);
+    return;
+  }
   const origin = resolvePublicOrigin({ fallbackOrigin: `http://localhost:${port}/` });
   const tokens = new ClientTokens(OAUTH_STORE_FILE, new URL(MCP_PATH, origin));
   if (command === "list" && !args.length) {

@@ -2,7 +2,7 @@ function jsString(value) {
   return JSON.stringify(String(value));
 }
 
-export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectMs = 1000, askPassword = false } = {}) {
+export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectMs = 1000, askPassword = false, localToken = "" } = {}) {
   const targetUrl = String(url || "");
   const targetProfile = String(profile || "").trim().toLowerCase();
   if (!targetUrl) throw new Error("JavaScript execution bootstrap requires a WebSocket URL");
@@ -20,6 +20,8 @@ export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectM
   // pairing code to approve on the Host; the device key it returns lets
   // reconnects skip pairing for as long as this page lives.
   const __hostPassword = ${askPassword ? `String(globalThis.HOSTLINK_PASSWORD ?? (typeof prompt === "function" ? prompt("HostLink password for profile " + __hostProfile) ?? "" : ""))` : `""`};
+  // Present only when this bootstrap was fetched with the local token.
+  const __hostLocalToken = ${JSON.stringify(String(localToken || ""))};
   let __hostDeviceKey = "";
   const __hostText = (value) => {
     if (typeof value === "string") return value;
@@ -122,6 +124,7 @@ export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectM
           language: "javascript",
           client: { name: "exec.js", version: "3" },
           ...(__hostPassword ? { password: __hostPassword } : {}),
+          ...(__hostLocalToken ? { localToken: __hostLocalToken } : {}),
           ...(__hostDeviceKey ? { deviceKey: __hostDeviceKey } : {}),
         },
       });

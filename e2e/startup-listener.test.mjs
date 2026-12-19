@@ -36,7 +36,6 @@ for (const launcher of launchers) {
       const env = {
         ...process.env, HOST_HOME: temp, PORT: String(port), HOST_SECRETS_FILE: path.join(temp, "no-secrets.env"),
         MCP_GATEWAY_MCP_FILE: path.join(temp, "gateway-mcp.json"), MCP_REQUIRE_AUTH: override ? "true" : "false",
-        MCP_LOOPBACK_ENABLED: "false",
         MCP_HTTP_LOG_ENABLED: "false", MCP_HTTP_LOG_CONSOLE: "false",
         MCP_OAUTH_STORE_FILE: path.join(temp, "oauth.json"), MCP_PUBLIC_ORIGIN: "http://localhost",
       };
@@ -71,6 +70,16 @@ for (const launcher of launchers) {
       if (override) {
         const response = await fetch(`http://[::1]:${port}/healthz`, { signal: AbortSignal.timeout(2000) });
         assert.equal(response.status, 200);
+        // A client on this machine authenticates with the token file the gateway created.
+        const token = fs.readFileSync(path.join(temp, "data", "local-token"), "utf8").trim();
+        const call = (authorization) => fetch(`http://127.0.0.1:${port}/mcp`, {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(authorization ? { authorization } : {}) },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/list", params: {} }),
+        });
+        assert.equal((await call()).status, 401);
+        assert.equal((await call(`Bearer hostlocal_${"A".repeat(43)}`)).status, 401);
+        assert.notEqual((await call(`Bearer ${token}`)).status, 401);
       } else {
         await assert.rejects(fetch(`http://[::1]:${port}/healthz`, { signal: AbortSignal.timeout(1000) }));
       }
@@ -86,7 +95,7 @@ test("the gateway refuses to listen beyond this machine without a passcode", (t)
   const env = {
     ...process.env, HOST_HOME: temp, HOST_SECRETS_FILE: path.join(temp, "no-secrets.env"), HOST: "::", PORT: "0",
     MCP_GATEWAY_MCP_FILE: path.join(temp, "gateway-mcp.json"), MCP_REQUIRE_AUTH: "true", MCP_AUTH_PASSCODE: "",
-    MCP_PUBLIC_ORIGIN: "http://localhost", MCP_LOOPBACK_ENABLED: "false", MCP_HTTP_LOG_ENABLED: "false",
+    MCP_PUBLIC_ORIGIN: "http://localhost", MCP_HTTP_LOG_ENABLED: "false",
   };
   const run = spawnSync(process.execPath, [path.join(root, "server.mjs")], { cwd: temp, env, encoding: "utf8", windowsHide: true, timeout: 15000 });
   assert.equal(run.status, 1, run.stdout + run.stderr);

@@ -1,23 +1,27 @@
 #!/usr/bin/env node
 // npm run host:approve [code] — approve a HostLink pairing code shown on a
-// remote, or list the connections waiting. It talks to the running Host's
-// sidecar on this machine; the sidecar accepts these requests only directly,
-// never through the gateway.
+// remote, or list the connections waiting. It asks the running gateway on this
+// machine, with the local token that only this account can read.
 //   npm run host:approve              list waiting connections and paired devices
 //   npm run host:approve -- K7P4QX    approve the code shown on the remote
 //   npm run host:approve -- --forget lab-pc   drop a device key
 import { loadLocalSecrets } from "../../shared/load-secrets.mjs";
+import { localGatewayOrigin, localTokenFile, readLocalToken } from "../../shared/local-token.mjs";
 
 loadLocalSecrets();
-const port = Number(process.env.HOST_LINK_HTTP_PORT || 8792);
-const base = `http://127.0.0.1:${port}/__host-link/`;
+const origin = localGatewayOrigin();
+const base = `${origin}/host-link/admin/`;
 
 async function call(route, body) {
+  const token = readLocalToken(localTokenFile());
+  if (!token) throw new Error(`No local token at ${localTokenFile()}; start the gateway once to create it.`);
+  const headers = { authorization: `Bearer ${token}` };
+  if (body) headers["content-type"] = "application/json";
   let response;
   try {
-    response = await fetch(base + route, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {});
+    response = await fetch(base + route, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   } catch (error) {
-    throw new Error(`No HostLink sidecar answered on 127.0.0.1:${port} (set HOST_LINK_HTTP_PORT if it uses another port): ${error.message}`);
+    throw new Error(`No gateway answered at ${origin} (set PORT or HOST if it listens elsewhere): ${error.message}`);
   }
   const value = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(value.error || `HostLink answered HTTP ${response.status}`);

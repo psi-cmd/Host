@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { processServices } from "#host/services.mjs";
 import { HostError } from "#host/errors.mjs";
+import { localGatewayOrigin, localTokenFile } from "#local-token";
 
 const exec = promisify(execFile);
 const PROFILE = "host-blender-py";
@@ -47,9 +48,11 @@ export default ({host, background, cacheDir}, {exe} = {}) => {
   const currentHost = () => background?.host?.current?.() ?? host;
   const ready = () => currentHost().profiles.list().some(p => p.on === PROFILE && p.language === "python");
   const service = processServices.get("blender-local-launch", () => ({pending: null}));
-  const port = Number(process.env.HOST_LINK_HTTP_PORT || 8792);
+  // The add-on reads the token file on each connection, so a rotation needs no reinstall.
   async function script() {
-    return (await fs.readFile(sourceFile, "utf8")).replace("HOST_PORT = 8792", "HOST_PORT = " + port);
+    return (await fs.readFile(sourceFile, "utf8"))
+      .replace('HOST_URL = "http://127.0.0.1:10820"', "HOST_URL = " + JSON.stringify(localGatewayOrigin()))
+      .replace('HOST_TOKEN_FILE = ""', "HOST_TOKEN_FILE = " + JSON.stringify(localTokenFile()));
   }
   async function waitReady(timeoutMs) {
     const until = Date.now() + timeoutMs;

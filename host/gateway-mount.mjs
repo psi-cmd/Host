@@ -1,5 +1,6 @@
 import path from "node:path";
 import { OPERATOR_ROOT, PACKAGE_ROOT } from "../shared/operator-root.mjs";
+import { localGatewayOrigin, localTokenFile } from "../shared/local-token.mjs";
 
 // How the gateway mounts this Host when gateway_mcp.json does not say
 // otherwise. server.mjs hands these entries to the gateway as config
@@ -69,6 +70,10 @@ export function hostGatewayMount({ env = process.env, nodePath = process.execPat
           env: {
             HOST_HOME: OPERATOR_ROOT,
             HOST_LINK_HTTP_PORT: String(port),
+            // The child does not inherit the gateway's environment: tell it
+            // where local clients reach the gateway and which token they show.
+            HOST_GATEWAY_URL: localGatewayOrigin(env),
+            HOST_LOCAL_TOKEN_FILE: localTokenFile(env),
             ...(env.HOST_BASH_EXE ? { HOST_BASH_EXE: env.HOST_BASH_EXE } : {}),
           },
         },

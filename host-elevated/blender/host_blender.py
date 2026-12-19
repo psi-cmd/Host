@@ -17,7 +17,9 @@ import tempfile
 from pathlib import Path
 import urllib.request
 
-HOST_PORT = 8792
+# create.mjs writes the gateway's local address and the local token file here.
+HOST_URL = "http://127.0.0.1:10820"
+HOST_TOKEN_FILE = ""
 PROFILE = "host-blender-py"
 _STATE = "_host_blender_connection"
 _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -725,8 +727,11 @@ class Connection:
             try:
                 if self.mutex is None and not self.claim():
                     return 1.0
-                url = f"http://127.0.0.1:{HOST_PORT}/host-link/exec.py?profile={PROFILE}"
-                with urllib.request.urlopen(url, timeout=0.25) as response:
+                token = Path(HOST_TOKEN_FILE).read_text(encoding="utf-8").strip()
+                request = urllib.request.Request(
+                    f"{HOST_URL}/host-link/exec.py?profile={PROFILE}",
+                    headers={"Authorization": "Bearer " + token})
+                with urllib.request.urlopen(request, timeout=0.25) as response:
                     source = response.read()
                 ns = {"__name__": "__host_blender__", "bpy": bpy,
                       "controls": self.controls,
