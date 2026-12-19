@@ -12,7 +12,7 @@ Build the Darwin artifacts on macOS with Xcode Command Line Tools:
 host/link/native/build-darwin.sh all
 ```
 
-This writes `host/link/native-bin/darwin-arm64.v4` and `host/link/native-bin/darwin-x86_64.v4`.
+This writes `host/link/native-bin/darwin-arm64.v5` and `host/link/native-bin/darwin-x86_64.v5`.
 
 Through a Cloudflare-proxied origin every HostLink client is slow (about a second per short command, and from some networks stalled file transfers); the Python bridge measured the same, on IPv4 and IPv6. Over a LAN `ws://` origin the helper answers in tens of milliseconds. Prefer a LAN or direct origin.
 
@@ -28,7 +28,7 @@ With MinGW-w64 GCC available, build it from cmd with:
 host\native\build-windows.cmd
 ```
 
-This writes `host/link/native-bin/windows-x86_64.v4.exe`. Set `CC` or `HOST_LINK_NATIVE_OUT` to override the compiler or output directory.
+This writes `host/link/native-bin/windows-x86_64.v5.exe`. Set `CC` or `HOST_LINK_NATIVE_OUT` to override the compiler or output directory.
 
 ## Serving and bootstrap behavior
 

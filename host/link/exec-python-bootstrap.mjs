@@ -5,7 +5,7 @@ function pythonString(value) {
   return JSON.stringify(String(value));
 }
 
-export function renderHostLinkPythonExecBootstrap({ url, profile, reconnectMs = 1000 } = {}) {
+export function renderHostLinkPythonExecBootstrap({ url, profile, reconnectMs = 1000, askPassword = false } = {}) {
   const targetUrl = String(url || "");
   const targetProfile = String(profile || "").trim().toLowerCase();
   if (!targetUrl) throw new Error("Python execution bootstrap requires a WebSocket URL");
@@ -36,6 +36,10 @@ _host_retry = ${Math.floor(retry)} / 1000.0
 _host_globals = globals()
 _host_locals = locals()
 _host_dispatch = _host_locals.get("__hostlink_dispatch__", _host_globals.get("__hostlink_dispatch__"))
+# HostLink authentication: a password when the Host requires one (HOSTLINK_PASSWORD
+# skips the prompt), or a pairing code to approve on the Host; the device key it
+# returns lets reconnects skip pairing while this interpreter lives.
+_host_password = ${askPassword ? `_host_os.environ.get("HOSTLINK_PASSWORD") or __import__("getpass").getpass("HostLink password for profile %s: " % _host_profile)` : `""`}
 ${PYTHON_VALUE_SERIALIZER}
 class _HostThreadStream:
     _hostlink_thread_router = True
@@ -233,6 +237,8 @@ class _HostLinkPythonHandle:
         self.last_error = None
         self.execution_mode = "dispatcher" if callable(_host_dispatch) else "concurrent-worker-threads"
         self._stopped = _host_threading.Event()
+        self._device_key = ""
+        self.pairing_code = None
         self._thread = _host_threading.Thread(target=self._run, name="HostLink-%s" % _host_profile, daemon=True)
         self._thread.start()
 
@@ -299,7 +305,11 @@ class _HostLinkPythonHandle:
             "jsonrpc": "2.0",
             "id": 1,
             "method": "hostlink.hello",
-            "params": {"profile": _host_profile, "kind": "exec", "language": "python", "client": {"name": "exec.py", "version": "2"}},
+            "params": dict(
+                {"profile": _host_profile, "kind": "exec", "language": "python", "client": {"name": "exec.py", "version": "3"}},
+                **({"password": _host_password} if _host_password else {}),
+                **({"deviceKey": self._device_key} if self._device_key else {})
+            ),
         }))
         while not self._stopped.is_set():
             raw = socket.recv()
@@ -322,6 +332,19 @@ class _HostLinkPythonHandle:
                         name="HostLink-%s-exec-%s" % (_host_profile, request_id),
                         daemon=True,
                     ).start()
+            elif method == "hostlink.pairing":
+                params = message.get("params") or {}
+                self.pairing_code = str(params.get("code") or "")
+                minutes = int(round(float(params.get("expiresInSec") or 600) / 60))
+                _host_sys.__stderr__.write(
+                    "HostLink pairing code for %s: %s\\nApprove it on the Host machine within %d minutes: npm run host:approve -- %s\\n"
+                    % (_host_profile, self.pairing_code, minutes, self.pairing_code)
+                )
+                _host_sys.__stderr__.flush()
+            elif method is None and request_id == 1 and isinstance(message.get("result"), dict):
+                self.pairing_code = None
+                if message["result"].get("deviceKey"):
+                    self._device_key = str(message["result"]["deviceKey"])
             elif method == "hostlink.replaced":
                 # A newer connection owns this profile name: stop for good.
                 self.last_error = "replaced by a newer HostLink connection"

@@ -205,3 +205,28 @@ test("Upgrade client reset during upstream handshake does not crash the gateway"
   assert.equal(exitCode, 0, stderr);
   assert.match(stdout, /survived/);
 });
+
+test("generic HTTP forward appends the connecting address to X-Forwarded-For", async (t) => {
+  const upstream = http.createServer((req, res) => res.end(String(req.headers["x-forwarded-for"] ?? "")));
+  upstream.on("upgrade", (req, socket) => {
+    socket.end(`HTTP/1.1 400 Bad Request\r\nX-Seen-For: ${req.headers["x-forwarded-for"] ?? ""}\r\nContent-Length: 0\r\n\r\n`);
+  });
+  const upstreamAddress = await listen(upstream);
+  t.after(() => upstream.close());
+  const forwarder = createHttpForwarder([{ path: "/bridge", upstream: `http://127.0.0.1:${upstreamAddress.port}` }]);
+  const outer = http.createServer((req, res) => forwarder.handle(req, res, () => { res.statusCode = 404; res.end("no"); }));
+  forwarder.attach(outer);
+  const outerAddress = await listen(outer);
+  t.after(() => { forwarder.close(); outer.close(); });
+
+  assert.equal(await (await fetch(`http://127.0.0.1:${outerAddress.port}/bridge/x`)).text(), "127.0.0.1");
+  const claimed = await fetch(`http://127.0.0.1:${outerAddress.port}/bridge/x`, { headers: { "x-forwarded-for": "203.0.113.9" } });
+  assert.equal(await claimed.text(), "203.0.113.9, 127.0.0.1", "a client's own header is kept, never replaced");
+
+  const client = net.createConnection({ host: "127.0.0.1", port: outerAddress.port });
+  await new Promise((resolve, reject) => { client.once("connect", resolve); client.once("error", reject); });
+  client.write("GET /bridge/connect HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n");
+  const head = (await readUntil(client, Buffer.from("\r\n\r\n"))).head.toString();
+  client.destroy();
+  assert.match(head, /X-Seen-For: 127\.0\.0\.1/);
+});

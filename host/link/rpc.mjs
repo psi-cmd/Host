@@ -13,6 +13,7 @@ export const HOST_LINK_ERROR = Object.freeze({
   io: 3,
   shellStart: 5,
   protocol: 6,
+  unauthorized: 7,
   methodNotFound: -32601,
   invalidParams: -32602,
   cancelled: -32800,

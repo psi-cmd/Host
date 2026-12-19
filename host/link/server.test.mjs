@@ -134,8 +134,8 @@ test("HostLink sidecar serves WebSocket bootstrap scripts through HTTP", async (
   const fakeNative = Buffer.from("fake-darwin-arm64-helper\n");
   const fakeNativeX64 = Buffer.from("fake-darwin-x86_64-helper\n");
   const staleNative = Buffer.from("stale-hostlink-1-helper\n");
-  await fsp.writeFile(path.join(nativeDir, "darwin-arm64.v4"), fakeNative);
-  await fsp.writeFile(path.join(nativeDir, "darwin-x86_64.v4"), fakeNativeX64);
+  await fsp.writeFile(path.join(nativeDir, "darwin-arm64.v5"), fakeNative);
+  await fsp.writeFile(path.join(nativeDir, "darwin-x86_64.v5"), fakeNativeX64);
   await fsp.writeFile(path.join(nativeDir, "windows-x86_64.v3.exe"), staleNative);
   t.after(() => fsp.rm(nativeDir, { recursive: true, force: true }));
   const server = await startHostLinkServer({ port: 0, nativeDir });

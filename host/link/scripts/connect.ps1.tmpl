@@ -2,6 +2,18 @@ param(
   [Parameter(Mandatory=$true, Position=0)][string]$Profile
 )
 $Uri = [Uri]@@HOSTLINK_URL@@
+# HostLink authentication: a password when the Host requires one (HOSTLINK_PASSWORD
+# skips the prompt), or a pairing code to approve on the Host; the device key it
+# returns lets reconnects skip pairing while this script runs.
+$Password = ''
+if (@@ASK_PASSWORD@@) {
+  $Password = [string]$env:HOSTLINK_PASSWORD
+  if (-not $Password) {
+    $Secure = Read-Host -AsSecureString "HostLink password for profile $Profile"
+    $Password = [Net.NetworkCredential]::new('', $Secure).Password
+  }
+}
+$DeviceKey = ''
 $Utf8 = [Text.UTF8Encoding]::new($false)
 $SendLock = [Threading.SemaphoreSlim]::new(1, 1)
 
@@ -286,7 +298,12 @@ while ($true) {
     if ($Socket.SubProtocol -ne 'hostlink.v2') { throw 'HostLink server did not accept hostlink.v2' }
     Send-HostLinkJson $Socket @{
       jsonrpc = '2.0'; id = 1; method = 'hostlink.hello'
-      params = @{ profile = $Profile; kind = 'shell'; shell = 'pwsh'; client = @{ name = 'connect.ps1'; version = '2' } }
+      params = @{ profile = $Profile; kind = 'shell'; shell = 'pwsh'; client = @{ name = 'connect.ps1'; version = '3' } } + $(
+        $Auth = @{}
+        if ($Password) { $Auth.password = $Password }
+        if ($DeviceKey) { $Auth.deviceKey = $DeviceKey }
+        $Auth
+      )
     }
     $ReceiveBuffer = [byte[]]::new(65536)
     $ReceiveTask = $Socket.ReceiveAsync([ArraySegment[byte]]::new($ReceiveBuffer), [Threading.CancellationToken]::None)
@@ -345,7 +362,17 @@ while ($true) {
         $Id = if ($null -ne $Message.id) { [string]$Message.id } else { '' }
         $Params = $Message.params
         if (-not $Method) {
-          if ($Id -eq '1' -and $Message.error) { $PermanentExit = $true; break }
+          if ($Id -eq '1' -and $Message.error) {
+            [Console]::Error.WriteLine("HostLink refused this profile: $($Message.error.message)")
+            $PermanentExit = $true; break
+          }
+          if ($Id -eq '1' -and $Message.result -and $Message.result.deviceKey) { $DeviceKey = [string]$Message.result.deviceKey }
+          continue
+        }
+        if ($Method -eq 'hostlink.pairing') {
+          $Minutes = [int][Math]::Round([double]$Params.expiresInSec / 60)
+          [Console]::Error.WriteLine("HostLink pairing code for ${Profile}: $($Params.code)")
+          [Console]::Error.WriteLine("Approve it on the Host machine within $Minutes minutes: npm run host:approve -- $($Params.code)")
           continue
         }
         if ($Method -eq 'hostlink.replaced') { $PermanentExit = $true; break }

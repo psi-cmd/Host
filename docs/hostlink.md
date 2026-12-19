@@ -8,6 +8,17 @@ The wire protocol is HostLink/2, specified in [design/hostlink-2.md](design/host
 
 HostLink is multiplexed, not scheduler-owning. Independent logical operations stay in flight concurrently on one connection; the link correlates messages by request id or channel and imposes no global execution queue. Ordering is preserved only where the logical operation needs it, such as the bytes of one shell stream. A target runtime may still serialize work through its own event loop, UI-thread rule, kernel scheduler or explicit dispatcher.
 
+## Authentication
+
+`host/link/auth.mjs` decides each `hostlink.hello` before the profile is registered; the hello is answered only once the remote is allowed in.
+
+- **Local:** a request that reaches the sidecar directly from this machine needs nothing. The gateway always appends the connecting address to `X-Forwarded-For`, so a request without that header and from a loopback address did not come through it. Blender and Houdini connect this way. Do not point another proxy straight at the sidecar port.
+- **Password:** with `HOST_LINK_PASSWORD` set, every forwarded hello carries `password`. The connect scripts ask for it (or read `HOSTLINK_PASSWORD`); `exec.js` uses `globalThis.HOSTLINK_PASSWORD` or a prompt, `exec.py` the environment or `getpass`, `exec.wl` `$HostLinkPassword` or `InputString`. A wrong password is answered with an error and the socket closes with 1008 `authentication failed`; clients stop instead of retrying.
+- **Pairing (default):** the hello is held and a `hostlink.pairing` notification gives the remote a six-character code from `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, valid for ten minutes, which the remote prints. The operator approves it on this machine with `host.link.approve(code)` or `npm run host:approve -- <code>` (a local-only endpoint under `/__host-link/`). The hello result then carries `deviceKey`, which the client keeps (in memory, or in a temporary file across `connect.sh` restarts) and sends on reconnect. The sidecar stores a digest per profile name in `.cache/hostlink-devices.json`, so a key only opens its own name and survives a Host restart; `host.link.forget(name)` or `npm run host:approve -- --forget <name>` removes it. A name without a key can be taken only through a new pairing. The code is never logged on the Host side: carrying it from the remote's screen is what ties the approval to that machine. The HTTP execution transport (`exec.wl`) cannot hold a request, so its first hello returns `pairing: { code, ticket }` and it repeats the hello with `pairingTicket` until approved.
+- **Open:** `HOST_LINK_PAIRING=false` without a password accepts every hello, as before; the sidecar warns at startup.
+
+The password travels inside the WebSocket, so without TLS anyone on the path can read it, and without TLS a downloaded connect script can be replaced in transit. Serve `/host-link` over HTTPS where the remote can use it.
+
 ## Shell profiles
 
 Each shell run or console is a channel on the profile's one WebSocket. Host opens it with a `shell.open` request whose id is the channel number and sends input right behind it without waiting for the answer; output and input travel as kind-1 binary messages, and the channel ends with the remote's `shell.exit` notification or Host's `shell.close`. The channel outlives the `shell.open` request: the answer only says the shell started. A one-shot run and a retained console therefore occupy different channels instead of borrowing the whole connection, and file payloads never become shell source.

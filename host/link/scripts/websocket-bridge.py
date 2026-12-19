@@ -14,6 +14,17 @@ import time
 import urllib.parse
 
 url, profile = sys.argv[1], sys.argv[2]
+# Set by connect.sh: the Host's password, if it requires one, and a file that
+# keeps the device key from an approved pairing across reconnects.
+password = os.environ.get("HOSTLINK_PASSWORD", "")
+device_key_file = os.environ.get("HOSTLINK_DEVICE_KEY_FILE", "")
+device_key = ""
+if device_key_file:
+    try:
+        with open(device_key_file, "r", encoding="ascii") as handle:
+            device_key = handle.read().strip()
+    except OSError:
+        device_key = ""
 uri = urllib.parse.urlsplit(url)
 secure = uri.scheme == "wss"
 host = uri.hostname
@@ -405,6 +416,16 @@ def handle_message(message):
         if request_id == 1 and message.get("error"):
             print("HostLink refused this profile: %s" % message["error"].get("message"), file=sys.stderr, flush=True)
             raise SystemExit(75)
+        result = message.get("result")
+        if request_id == 1 and isinstance(result, dict) and result.get("deviceKey") and device_key_file:
+            with open(device_key_file, "w", encoding="ascii") as handle:
+                handle.write(str(result["deviceKey"]))
+        return
+    if method == "hostlink.pairing":
+        code = str(params.get("code") or "")
+        minutes = int(round(float(params.get("expiresInSec") or 600) / 60))
+        print("HostLink pairing code for %s: %s" % (profile, code), file=sys.stderr, flush=True)
+        print("Approve it on the Host machine within %d minutes: npm run host:approve -- %s" % (minutes, code), file=sys.stderr, flush=True)
         return
     if method == "hostlink.replaced":
         raise SystemExit(75)
@@ -455,7 +476,11 @@ send_json({
     "jsonrpc": "2.0",
     "id": 1,
     "method": "hostlink.hello",
-    "params": {"profile": profile, "kind": "shell", "shell": "sh", "client": {"name": "connect.sh", "version": "2"}},
+    "params": dict(
+        {"profile": profile, "kind": "shell", "shell": "sh", "client": {"name": "connect.sh", "version": "3"}},
+        **({"password": password} if password else {}),
+        **({"deviceKey": device_key} if device_key else {})
+    ),
 })
 threading.Thread(target=heartbeat_loop, daemon=True).start()
 try:

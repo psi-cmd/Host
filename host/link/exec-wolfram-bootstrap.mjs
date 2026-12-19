@@ -2,7 +2,7 @@ function wolframString(value) {
   return JSON.stringify(String(value));
 }
 
-export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs = 1000, pollLanes = 4 } = {}) {
+export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs = 1000, pollLanes = 4, askPassword = false } = {}) {
   const targetUrl = String(url || "");
   const targetProfile = String(profile || "").trim().toLowerCase();
   if (!targetUrl) throw new Error("Wolfram execution bootstrap requires an HTTP URL");
@@ -15,6 +15,12 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
   {url = ${wolframString(targetUrl)}, profile = ${wolframString(targetProfile)}, retry = ${retrySeconds},
    laneCount = ${laneCount}, context = $Context, contextPath = $ContextPath,
    session = None, active = True, registering = False,
+   (* HostLink authentication: a password when the Host requires one (set
+      Global\`$HostLinkPassword first to skip the prompt), or a pairing code to
+      approve on the Host; the device key it returns lets later registrations
+      skip pairing while this kernel lives. *)
+   password = ${askPassword ? `If[StringQ[Global\`$HostLinkPassword], Global\`$HostLinkPassword, InputString["HostLink password for profile ${targetProfile}: "]]` : `""`},
+   deviceKey = None, pairingTicket = None, pairingCode = None,
    registerTask = None, registerRetryTask = None,
    tasks = ConstantArray[None, ${laneCount}], retryTasks = ConstantArray[None, ${laneCount}],
    submit, register, startLanes, onRegisterBody, onRegisterFail,
@@ -100,12 +106,32 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
     registering = False;
     response = Quiet @ Check[ImportString[Lookup[assoc, "Body", ""], "RawJSON"], $Failed];
     statusCode = Lookup[assoc, "StatusCode", 200];
+    If[TrueQ[statusCode == 401] && AssociationQ[response],
+      active = False;
+      Print["HostLink refused this profile: ", Lookup[Lookup[response, "error", <||>], "message", "unauthorized"]];
+      Return[Null]
+    ];
     If[!AssociationQ[response] || TrueQ[statusCode >= 400] || KeyExistsQ[response, "error"],
       scheduleRegisterRetry[];
       Return[Null]
     ];
+    If[AssociationQ[Lookup[Lookup[response, "result", <||>], "pairing", None]],
+      With[{pairing = response["result"]["pairing"]},
+        pairingTicket = pairing["ticket"];
+        If[pairingCode =!= pairing["code"],
+          pairingCode = pairing["code"];
+          Print["HostLink pairing code for ", profile, ": ", pairingCode];
+          Print["Approve it on the Host machine within ", Round[Lookup[pairing, "expiresInSec", 600]/60], " minutes: npm run host:approve -- ", pairingCode]
+        ]
+      ];
+      removeTask[registerRetryTask];
+      registerRetryTask = RunScheduledTask[register[], {3}];
+      Return[Null]
+    ];
     nextSession = Lookup[Lookup[response, "result", <||>], "session", None];
     If[!StringQ[nextSession], scheduleRegisterRetry[]; Return[Null]];
+    If[StringQ[Lookup[response["result"], "deviceKey", None]], deviceKey = response["result"]["deviceKey"]];
+    pairingTicket = None; pairingCode = None;
     session = nextSession;
     startLanes[];
     Null
@@ -116,7 +142,10 @@ export function renderHostLinkWolframExecBootstrap({ url, profile, reconnectMs =
     registering = True;
     body = <|"jsonrpc" -> "2.0", "id" -> 1, "method" -> "hostlink.hello", "params" -> <|
       "profile" -> profile, "kind" -> "exec", "language" -> "wolfram",
-      "client" -> <|"name" -> "exec.wl", "version" -> "2"|>
+      "client" -> <|"name" -> "exec.wl", "version" -> "3"|>,
+      If[password =!= "", <|"password" -> password|>, <||>],
+      If[StringQ[deviceKey], <|"deviceKey" -> deviceKey|>, <||>],
+      If[StringQ[pairingTicket], <|"pairingTicket" -> pairingTicket|>, <||>]
     |>|>;
     request = HTTPRequest[url, <|
       "Method" -> "POST",

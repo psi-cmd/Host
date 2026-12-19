@@ -26,7 +26,7 @@ The loopback MCP listener (default `127.0.0.1:8790`, no authentication) must sta
 
 ## OAuth
 
-OAuth is enabled by default. Discovery, dynamic registration, authorization, token, and revocation routes are served by the gateway. `/authorize` displays a passcode form; the passcode belongs in `secrets.env`, not in the public issuer URL. It is the one secret on the public endpoint that a person could guess, so make it long and random, for example `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`. Wrong passcodes are limited to 5 per client address in 15 minutes; successful sign-ins do not count.
+OAuth is enabled by default; [security.md](security.md) lists what Host guards and what the deployer owns. Discovery, dynamic registration, authorization, token, and revocation routes are served by the gateway. `/authorize` displays a passcode form; the passcode belongs in `secrets.env`, not in the public issuer URL. It is the one secret on the public endpoint that a person could guess, so make it long and random, for example `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`. Wrong passcodes are limited to 5 per client address in 15 minutes; successful sign-ins do not count.
 
 ### Client tokens
 

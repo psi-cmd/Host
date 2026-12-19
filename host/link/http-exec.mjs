@@ -173,7 +173,7 @@ export function createHttpPollExecutionEndpoint({ name, language, onIdle }) {
  * `register({ name, language })` creates and publishes a new one, and
  * `close(endpoint)` retires it at the remote's request.
  */
-export async function handleHttpExecutionRequest(req, res, { findSession, retiredReason, register, close }) {
+export async function handleHttpExecutionRequest(req, res, { findSession, retiredReason, register, close, authorize = () => ({}) }) {
   const sessionId = String(req.headers[HOST_LINK_SESSION_HEADER] || "").trim();
   let message;
   try {
@@ -197,8 +197,21 @@ export async function handleHttpExecutionRequest(req, res, { findSession, retire
       sendJson(res, rpcError(id, HOST_LINK_ERROR.invalidParams, "HostLink HTTP execution expects a hostlink.hello request with kind exec, a profile and a language"), { status: 400 });
       return;
     }
+    let auth;
+    try {
+      auth = authorize(params);
+    } catch (error) {
+      sendJson(res, rpcError(id, HOST_LINK_ERROR.unauthorized, String(error?.message || error), { reason: error?.reason || "unauthorized" }), { status: 401 });
+      return;
+    }
+    // Pairing: the remote shows the code and repeats this hello with the ticket.
+    if (auth.pairing) {
+      sendJson(res, rpcResult(id, { pairing: auth.pairing }));
+      return;
+    }
     const endpoint = register({ name, language });
-    sendJson(res, rpcResult(id, { session: endpoint.sessionId }), { headers: { "HostLink-Session": endpoint.sessionId } });
+    const result = { session: endpoint.sessionId, ...(auth.deviceKey ? { deviceKey: auth.deviceKey } : {}) };
+    sendJson(res, rpcResult(id, result), { headers: { "HostLink-Session": endpoint.sessionId } });
     return;
   }
 

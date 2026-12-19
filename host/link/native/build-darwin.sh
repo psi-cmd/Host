@@ -16,7 +16,7 @@ SDK=$(xcrun --sdk macosx --show-sdk-path)
 
 build_one() {
   target_arch=$1
-  OUT="$OUTDIR/darwin-$target_arch.v4"
+  OUT="$OUTDIR/darwin-$target_arch.v5"
   xcrun clang \
     -fobjc-arc -fblocks -Os -DNDEBUG \
     -mmacosx-version-min=10.15 \

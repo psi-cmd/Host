@@ -14,7 +14,7 @@ import { WebSocketServer } from "ws";
 import { renderHostLinkPowerShellScript } from "./bootstrap.mjs";
 import { decodeBinaryMessage, encodeBinaryMessage, HOST_LINK_SUBPROTOCOL } from "./rpc.mjs";
 
-const NATIVE_WINDOWS = fileURLToPath(new URL("./native-bin/windows-x86_64.v4.exe", import.meta.url));
+const NATIVE_WINDOWS = fileURLToPath(new URL("./native-bin/windows-x86_64.v5.exe", import.meta.url));
 const PYTHON_BRIDGE = fileURLToPath(new URL("./scripts/websocket-bridge.py", import.meta.url));
 
 function availablePython() {

@@ -8,6 +8,8 @@ set "HOSTLINK_PROFILE=%~1"
 set "HOSTLINK_URL=@@HOSTLINK_URL@@"
 set "HOSTLINK_NATIVE_URL=@@NATIVE_URL@@"
 set "HOSTLINK_NATIVE_SHA256=@@NATIVE_SHA256@@"
+rem 1 when the Host requires a password; the helper then asks for it unless HOSTLINK_PASSWORD is set.
+set "HOSTLINK_ASK_PASSWORD=@@ASK_PASSWORD@@"
 
 if defined HOSTLINK_EXE if exist "%HOSTLINK_EXE%" goto run
 if exist "%~dp0hostlink.exe" (
@@ -15,10 +17,10 @@ if exist "%~dp0hostlink.exe" (
   goto run
 )
 
-set "HOSTLINK_CACHE=%~dp0windows-x86_64.v4.exe"
+set "HOSTLINK_CACHE=%~dp0windows-x86_64.v5.exe"
 if defined HOSTLINK_CACHE_DIR (
   if not exist "%HOSTLINK_CACHE_DIR%" md "%HOSTLINK_CACHE_DIR%" >nul 2>nul
-  set "HOSTLINK_CACHE=%HOSTLINK_CACHE_DIR%\windows-x86_64.v4.exe"
+  set "HOSTLINK_CACHE=%HOSTLINK_CACHE_DIR%\windows-x86_64.v5.exe"
 )
 if exist "%HOSTLINK_CACHE%" (
   set "HOSTLINK_EXE=%HOSTLINK_CACHE%"

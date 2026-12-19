@@ -6,6 +6,20 @@ if [ -z "$PROFILE" ]; then
   exit 2
 fi
 WS_URL=@@HOSTLINK_URL@@
+# HostLink authentication: a password when the Host requires one (HOSTLINK_PASSWORD
+# skips the prompt), or a pairing code to approve on the Host; the device key it
+# returns is kept in a temporary file so reconnects skip pairing while this runs.
+if [ @@ASK_PASSWORD@@ = 1 ] && [ -z "${HOSTLINK_PASSWORD:-}" ]; then
+  printf 'HostLink password for profile %s: ' "$PROFILE" >&2
+  stty -echo 2>/dev/null || true
+  IFS= read -r HOSTLINK_PASSWORD || true
+  stty echo 2>/dev/null || true
+  printf '\n' >&2
+fi
+HOSTLINK_PASSWORD=${HOSTLINK_PASSWORD:-}
+HOSTLINK_DEVICE_KEY_FILE=$(mktemp "${TMPDIR:-/tmp}/host-link-key.XXXXXX")
+export HOSTLINK_PASSWORD HOSTLINK_DEVICE_KEY_FILE
+trap 'rm -f "$HOSTLINK_DEVICE_KEY_FILE"' EXIT HUP INT TERM
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
   HOSTLINK_WS=python3
 else
@@ -48,7 +62,7 @@ else
   fi
   TMPBASE=$(mktemp -d "${TMPDIR:-/tmp}/host-link.XXXXXX")
   NATIVE_BIN="$TMPBASE/hostlink"
-  cleanup_native() { rm -rf "$TMPBASE"; }
+  cleanup_native() { rm -rf "$TMPBASE"; rm -f "$HOSTLINK_DEVICE_KEY_FILE"; }
   trap cleanup_native EXIT HUP INT TERM
   curl -fsSL --retry 2 "$NATIVE_URL" -o "$NATIVE_BIN"
   if command -v shasum >/dev/null 2>&1; then

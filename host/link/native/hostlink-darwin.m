@@ -441,7 +441,23 @@ static void handleMessage(
       NSString *reason = [message[@"error"][@"message"] description] ?: @"refused";
       fprintf(stderr, "HostLink refused this profile: %s\n", reason.UTF8String);
       gReplaced = 1;
+    } else if (idNumber.longLongValue == 1 && [message[@"result"] isKindOfClass:[NSDictionary class]]) {
+      /* An approved pairing returns a device key; connect.sh keeps it in a
+       * temporary file so the next connection skips pairing. */
+      NSString *deviceKey = [message[@"result"][@"deviceKey"] isKindOfClass:[NSString class]] ? message[@"result"][@"deviceKey"] : nil;
+      const char *keyFile = getenv("HOSTLINK_DEVICE_KEY_FILE");
+      if (deviceKey.length && keyFile && *keyFile) {
+        [deviceKey writeToFile:[NSString stringWithUTF8String:keyFile] atomically:YES encoding:NSASCIIStringEncoding error:nil];
+      }
+      fprintf(stderr, "HostLink connected\n");
     }
+    return;
+  }
+  if ([method isEqualToString:@"hostlink.pairing"]) {
+    NSString *code = [params[@"code"] description] ?: @"";
+    long minutes = lround([params[@"expiresInSec"] doubleValue] / 60.0);
+    fprintf(stderr, "HostLink pairing code: %s\nApprove it on the Host machine within %ld minutes: npm run host:approve -- %s\n",
+            code.UTF8String, minutes, code.UTF8String);
     return;
   }
   if ([method isEqualToString:@"hostlink.replaced"]) {
@@ -562,16 +578,27 @@ int main(int argc, const char *argv[]) {
       return 1;
     }
 
+    /* HostLink authentication, set up by connect.sh: the Host's password when
+     * it requires one, and the device key of an earlier approved pairing. */
+    NSMutableDictionary *helloParams = [@{
+      @"profile": profile,
+      @"kind": @"shell",
+      @"shell": @"sh",
+      @"client": @{@"name": @"hostlink-darwin", @"version": @"3"},
+    } mutableCopy];
+    const char *password = getenv("HOSTLINK_PASSWORD");
+    if (password && *password) helloParams[@"password"] = [NSString stringWithUTF8String:password];
+    const char *keyFile = getenv("HOSTLINK_DEVICE_KEY_FILE");
+    if (keyFile && *keyFile) {
+      NSString *deviceKey = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:keyFile] encoding:NSASCIIStringEncoding error:nil];
+      deviceKey = [deviceKey stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+      if (deviceKey.length) helloParams[@"deviceKey"] = deviceKey;
+    }
     if (!sendJSON(socket, @{
           @"jsonrpc": @"2.0",
           @"id": @1,
           @"method": @"hostlink.hello",
-          @"params": @{
-            @"profile": profile,
-            @"kind": @"shell",
-            @"shell": @"sh",
-            @"client": @{@"name": @"hostlink-darwin", @"version": @"2"},
-          },
+          @"params": helloParams,
         })) {
       fprintf(stderr, "hostlink connect: failed to send hello\n");
       [session invalidateAndCancel];

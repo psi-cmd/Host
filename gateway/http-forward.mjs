@@ -14,6 +14,10 @@ function upstreamOptions(route, req) {
   const upstream = new URL(route.upstream);
   const incoming = new URL(req.url || "/", "http://localhost");
   const headers = { ...req.headers };
+  // Always append the connecting address, as a proxy does: an upstream on this
+  // machine can then tell a forwarded request from a direct local one.
+  const peer = req.socket?.remoteAddress || "unknown";
+  headers["x-forwarded-for"] = headers["x-forwarded-for"] ? `${headers["x-forwarded-for"]}, ${peer}` : peer;
   if (!headers["x-forwarded-proto"]) headers["x-forwarded-proto"] = req.socket?.encrypted ? "https" : "http";
   if (!headers["x-forwarded-host"] && req.headers.host) headers["x-forwarded-host"] = req.headers.host;
   return {

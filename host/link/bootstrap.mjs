@@ -38,30 +38,32 @@ function renderNativeHelperCases(nativeHelpers = []) {
   return rows.join("\n");
 }
 
-export function renderHostLinkShellScript({ url, nativeHelpers = [] }) {
+export function renderHostLinkShellScript({ url, nativeHelpers = [], askPassword = false }) {
   const target = normalizeWebSocketUrl(url);
   return fillTemplate(readScript("connect.sh.tmpl"), {
     HOSTLINK_URL: shSingleQuote(target.href),
     PYTHON_BRIDGE: readScript("websocket-bridge.py"),
     NATIVE_CASES: renderNativeHelperCases(nativeHelpers) || "    *) ;;",
+    ASK_PASSWORD: askPassword ? "1" : "0",
   });
 }
 
-export function renderHostLinkPowerShellScript({ url }) {
+export function renderHostLinkPowerShellScript({ url, askPassword = false }) {
   const target = normalizeWebSocketUrl(url);
-  return fillTemplate(readScript("connect.ps1.tmpl"), { HOSTLINK_URL: psSingleQuote(target.href) });
+  return fillTemplate(readScript("connect.ps1.tmpl"), { HOSTLINK_URL: psSingleQuote(target.href), ASK_PASSWORD: askPassword ? "$true" : "$false" });
 }
 
 function cmdLiteral(value) {
   return String(value ?? "").replaceAll("%", "%%");
 }
 
-export function renderHostLinkCmdScript({ url, nativeHelpers = [] }) {
+export function renderHostLinkCmdScript({ url, nativeHelpers = [], askPassword = false }) {
   const target = normalizeWebSocketUrl(url);
   const helper = nativeHelpers.find((row) => row?.target === "windows-x86_64") || null;
   return fillTemplate(readScript("connect.cmd.tmpl"), {
     HOSTLINK_URL: cmdLiteral(target.href),
     NATIVE_URL: cmdLiteral(helper?.url || ""),
     NATIVE_SHA256: cmdLiteral(String(helper?.sha256 || "").toLowerCase()),
+    ASK_PASSWORD: askPassword ? "1" : "0",
   });
 }

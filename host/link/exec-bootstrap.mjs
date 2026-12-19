@@ -2,7 +2,7 @@ function jsString(value) {
   return JSON.stringify(String(value));
 }
 
-export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectMs = 1000 } = {}) {
+export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectMs = 1000, askPassword = false } = {}) {
   const targetUrl = String(url || "");
   const targetProfile = String(profile || "").trim().toLowerCase();
   if (!targetUrl) throw new Error("JavaScript execution bootstrap requires a WebSocket URL");
@@ -15,6 +15,12 @@ export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectM
   const __hostProfile = ${jsString(targetProfile)};
   const __hostRetryMs = ${Math.floor(retry)};
   const __hostEvaluate = (source) => eval(source);
+  // HostLink authentication: a password when the Host requires one (set
+  // globalThis.HOSTLINK_PASSWORD before pasting to skip the prompt), or a
+  // pairing code to approve on the Host; the device key it returns lets
+  // reconnects skip pairing for as long as this page lives.
+  const __hostPassword = ${askPassword ? `String(globalThis.HOSTLINK_PASSWORD ?? (typeof prompt === "function" ? prompt("HostLink password for profile " + __hostProfile) ?? "" : ""))` : `""`};
+  let __hostDeviceKey = "";
   const __hostText = (value) => {
     if (typeof value === "string") return value;
     if (value === undefined) return "undefined";
@@ -110,7 +116,14 @@ export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectM
         jsonrpc: "2.0",
         id: 1,
         method: "hostlink.hello",
-        params: { profile: __hostProfile, kind: "exec", language: "javascript", client: { name: "exec.js", version: "2" } },
+        params: {
+          profile: __hostProfile,
+          kind: "exec",
+          language: "javascript",
+          client: { name: "exec.js", version: "3" },
+          ...(__hostPassword ? { password: __hostPassword } : {}),
+          ...(__hostDeviceKey ? { deviceKey: __hostDeviceKey } : {}),
+        },
       });
     });
     socket.addEventListener("message", (event) => {
@@ -120,6 +133,12 @@ export function renderHostLinkJavaScriptExecBootstrap({ url, profile, reconnectM
       if (!message || message.jsonrpc !== "2.0") return;
       if (message.method === "exec.run" && message.id != null) {
         void __hostExecute(socket, message.id, message.params);
+      } else if (message.method === "hostlink.pairing") {
+        const code = String(message.params?.code || "");
+        const minutes = Math.round(Number(message.params?.expiresInSec || 600) / 60);
+        console.warn("HostLink pairing code for " + __hostProfile + ": " + code + "\\nApprove it on the Host machine within " + minutes + " minutes: npm run host:approve -- " + code);
+      } else if (message.id === 1 && message.result) {
+        if (message.result.deviceKey) __hostDeviceKey = String(message.result.deviceKey);
       } else if (message.method === "hostlink.replaced") {
         // A newer connection owns this profile name: stop for good.
         __hostStopped = true;

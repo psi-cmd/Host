@@ -26,7 +26,8 @@ import {
   createHostLinkConnection,
 } from "./rpc.mjs";
 import { executionOutcome, executionTimeoutError, newConnectionId } from "./endpoint.mjs";
-import { createHttpPollExecutionEndpoint, handleHttpExecutionRequest as handleHttpExecution } from "./http-exec.mjs";
+import { createHttpPollExecutionEndpoint, handleHttpExecutionRequest as handleHttpExecution, readJsonRequest, sendJson } from "./http-exec.mjs";
+import { createHostLinkAuth, isDirectLocalRequest, setActiveHostLinkAuth } from "./auth.mjs";
 
 export const HOST_LINK_PROTOCOL_VERSION = 2;
 export const HOST_LINK_PUBLIC_PREFIX = "/host-link";
@@ -37,8 +38,10 @@ export const HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH = `${HOST_LINK_PUBLIC_PREFIX}
 export const HOST_LINK_HTTP_EXEC_PATH = `${HOST_LINK_PUBLIC_PREFIX}/exec-http`;
 const INTERACTIVE_BOOTSTRAP_PATHS = new Set([HOST_LINK_EXEC_BOOTSTRAP_PATH, HOST_LINK_PYTHON_EXEC_BOOTSTRAP_PATH, HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH]);
 export const HOST_LINK_INTERNAL_OPEN_PATH = "/__host-link/open";
+// Local-only pairing administration; the gateway forwards only /host-link.
+export const HOST_LINK_INTERNAL_PREFIX = "/__host-link/";
 export const HOST_LINK_NATIVE_TARGETS = Object.freeze(["darwin-arm64", "darwin-x86_64", "windows-x86_64"]);
-export const HOST_LINK_NATIVE_PROTOCOL_VERSION = 4;
+export const HOST_LINK_NATIVE_PROTOCOL_VERSION = 5;
 
 const PROFILE_RE = /^[a-z][a-z0-9-]*$/;
 const LANGUAGE_RE = /^[a-z][a-z0-9+_.-]*$/;
@@ -128,6 +131,7 @@ export async function startHostLinkServer({
   nativeDir = process.env.HOST_LINK_NATIVE_DIR || new URL("./native-bin/", import.meta.url),
   heartbeatIntervalMs = 30_000,
   heartbeatMisses = 3,
+  auth = createHostLinkAuth(),
 } = {}) {
   const endpoints = new Map();
   const httpSessions = new Map();
@@ -371,6 +375,7 @@ export async function startHostLinkServer({
   };
 
   const handleHttpExecutionRequest = (req, res) => handleHttpExecution(req, res, {
+    authorize: (params) => auth.authorizeHttpHello({ params, req }),
     findSession: (sessionId) => httpSessions.get(sessionId),
     retiredReason: (sessionId) => retiredHttpSessions.get(sessionId) || "",
     register: ({ name, language }) => {
@@ -395,16 +400,62 @@ export async function startHostLinkServer({
 
   // A hello is the first message on every HostLink WebSocket. Until it is
   // answered the remote sends nothing else.
-  const acceptRemote = (ws) => {
+  const acceptRemote = (ws, req) => {
     let endpoint = null;
+    let helloSeen = false;
+    const pairingAbort = new AbortController();
+
+    // The hello is answered only once the remote is allowed in: at once for a
+    // local, password or device-key connection, after approval for pairing.
+    const completeHello = async (id, params, name, kind) => {
+      // Keep the socket alive through proxies while a pairing code waits.
+      const keepAlive = setInterval(() => { try { ws.ping(); } catch {} }, 30_000);
+      keepAlive.unref?.();
+      let granted;
+      try {
+        granted = await auth.authorizeHello({
+          params,
+          req,
+          signal: pairingAbort.signal,
+          onPairing: (pairing) => connection.notify("hostlink.pairing", pairing),
+        });
+      } catch (error) {
+        if (connection.closed) return;
+        connection.respondError(id, HOST_LINK_ERROR.unauthorized, error.message, { reason: error.reason || "unauthorized" });
+        connection.close(1008, "authentication failed");
+        return;
+      } finally {
+        clearInterval(keepAlive);
+      }
+      if (connection.closed) return;
+      try {
+        if (kind === "shell") {
+          endpoint = acceptShellRemote({ name, shell: normalizeHostLinkShell(params?.shell) }, ws, connection);
+        } else if (kind === "exec") {
+          const language = String(params?.language || "").trim().toLowerCase();
+          if (!LANGUAGE_RE.test(language)) throw new Error("HostLink execution language is invalid");
+          endpoint = acceptExecutionRemote({ name, language }, ws, connection);
+        } else {
+          throw new Error("HostLink hello kind must be shell or exec");
+        }
+      } catch (error) {
+        connection.respondError(id, HOST_LINK_ERROR.invalidParams, error.message);
+        connection.close(1008, "invalid hello");
+        return;
+      }
+      startHeartbeat(endpoint, ws);
+      connection.respond(id, { session: endpoint.connectionId, ...(granted.deviceKey ? { deviceKey: granted.deviceKey } : {}) });
+    };
+
     const connection = createHostLinkConnection(ws, {
       onBinary: (message) => endpoint?.connection.onBinary?.(message),
       onNotification: (method, params) => endpoint?.connection.onNotification?.(method, params),
       onRequest: (id, method, params) => {
-        if (endpoint || method !== "hostlink.hello") {
+        if (endpoint || helloSeen || method !== "hostlink.hello") {
           connection.abort(new Error("HostLink protocol error: unexpected request"), 1002, "unexpected request");
           return;
         }
+        helloSeen = true;
         clearTimeout(helloTimer);
         const name = String(params?.profile || "").trim().toLowerCase();
         const kind = String(params?.kind || "");
@@ -413,26 +464,11 @@ export async function startHostLinkServer({
           connection.close(1008, "invalid profile");
           return;
         }
-        try {
-          if (kind === "shell") {
-            endpoint = acceptShellRemote({ name, shell: normalizeHostLinkShell(params?.shell) }, ws, connection);
-          } else if (kind === "exec") {
-            const language = String(params?.language || "").trim().toLowerCase();
-            if (!LANGUAGE_RE.test(language)) throw new Error("HostLink execution language is invalid");
-            endpoint = acceptExecutionRemote({ name, language }, ws, connection);
-          } else {
-            throw new Error("HostLink hello kind must be shell or exec");
-          }
-        } catch (error) {
-          connection.respondError(id, HOST_LINK_ERROR.invalidParams, error.message);
-          connection.close(1008, "invalid hello");
-          return;
-        }
-        startHeartbeat(endpoint, ws);
-        connection.respond(id, { session: endpoint.connectionId });
+        void completeHello(id, params, name, kind);
       },
       onClose: () => {
         clearTimeout(helloTimer);
+        pairingAbort.abort();
         if (endpoint) removeEndpoint(endpoint);
       },
     });
@@ -496,6 +532,27 @@ export async function startHostLinkServer({
     proxy.resume();
   };
 
+  // npm run host:approve talks to these from this machine only.
+  const handlePairingAdmin = async (pathname, req, res) => {
+    if (!isDirectLocalRequest(req)) {
+      sendText(res, "Not Found\n", { status: 404 });
+      return;
+    }
+    try {
+      if (pathname === `${HOST_LINK_INTERNAL_PREFIX}pairing` && req.method === "GET") {
+        sendJson(res, { mode: auth.mode, pending: auth.pending(), devices: auth.devices() });
+      } else if (pathname === `${HOST_LINK_INTERNAL_PREFIX}approve` && req.method === "POST") {
+        sendJson(res, auth.approve((await readJsonRequest(req, 4096))?.code));
+      } else if (pathname === `${HOST_LINK_INTERNAL_PREFIX}forget` && req.method === "POST") {
+        sendJson(res, { forgotten: auth.forget((await readJsonRequest(req, 4096))?.name) });
+      } else {
+        sendText(res, "Not Found\n", { status: 404 });
+      }
+    } catch (error) {
+      sendJson(res, { error: String(error?.message || error) }, { status: error?.name === "HostLinkAuthError" ? 404 : 400 });
+    }
+  };
+
   const webSocketServer = new WebSocketServer({
     noServer: true,
     clientTracking: false,
@@ -527,6 +584,10 @@ export async function startHostLinkServer({
         return;
       }
     }
+    if (pathname.startsWith(HOST_LINK_INTERNAL_PREFIX) && pathname !== HOST_LINK_INTERNAL_OPEN_PATH) {
+      void handlePairingAdmin(pathname, req, res);
+      return;
+    }
     if (pathname === HOST_LINK_HTTP_EXEC_PATH) {
       if (req.method !== "POST" && req.method !== "DELETE") {
         sendText(res, "Method Not Allowed\n", { status: 405, headers: { allow: "POST, DELETE" } });
@@ -549,11 +610,12 @@ export async function startHostLinkServer({
       sendText(res, renderHostLinkShellScript({
         url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort),
         nativeHelpers: helpers,
+        askPassword: auth.mode === "password" && !isDirectLocalRequest(req),
       }), { filename: "connect.sh" });
       return;
     }
     if (pathname === `${HOST_LINK_PUBLIC_PREFIX}/connect.ps1`) {
-      sendText(res, renderHostLinkPowerShellScript({ url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort) }), { filename: "connect.ps1" });
+      sendText(res, renderHostLinkPowerShellScript({ url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort), askPassword: auth.mode === "password" && !isDirectLocalRequest(req) }), { filename: "connect.ps1" });
       return;
     }
     if (pathname === `${HOST_LINK_PUBLIC_PREFIX}/connect.cmd`) {
@@ -566,6 +628,7 @@ export async function startHostLinkServer({
       sendText(res, renderHostLinkCmdScript({
         url: publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort),
         nativeHelpers: helpers,
+        askPassword: auth.mode === "password" && !isDirectLocalRequest(req),
       }), { filename: "connect.cmd" });
       return;
     }
@@ -591,7 +654,8 @@ export async function startHostLinkServer({
       const url = pathname === HOST_LINK_WOLFRAM_EXEC_BOOTSTRAP_PATH
         ? publicRequestUrl(req, HOST_LINK_HTTP_EXEC_PATH, boundPort)
         : publicRequestUrl(req, HOST_LINK_CONNECT_PATH, boundPort).replace(/^http:/, "ws:").replace(/^https:/, "wss:");
-      sendText(res, renderExecBootstrap({ url, profile }), { headers: { "cache-control": "no-store" } });
+      const askPassword = auth.mode === "password" && !isDirectLocalRequest(req);
+      sendText(res, renderExecBootstrap({ url, profile, askPassword }), { headers: { "cache-control": "no-store" } });
       return;
     }
     if (pathname === HOST_LINK_CONNECT_PATH) {
@@ -644,7 +708,7 @@ export async function startHostLinkServer({
         });
         return;
       }
-      webSocketServer.handleUpgrade(req, socket, head, (ws) => acceptRemote(ws));
+      webSocketServer.handleUpgrade(req, socket, head, (ws) => acceptRemote(ws, req));
       return;
     }
 
@@ -691,6 +755,10 @@ export async function startHostLinkServer({
     throw new Error("HostLink server did not receive a TCP address");
   }
   boundPort = address.port;
+  setActiveHostLinkAuth(auth);
+  if (auth.mode === "open") {
+    console.error("HostLink: no HOST_LINK_PASSWORD and HOST_LINK_PAIRING=false, so any connection forwarded by the gateway can register a profile and receive its commands.");
+  }
 
   return Object.freeze({
     pid: process.pid,
@@ -710,6 +778,8 @@ export async function startHostLinkServer({
     async close() {
       if (closed) return;
       closed = true;
+      auth.close();
+      setActiveHostLinkAuth(null);
       for (const endpoint of endpoints.values()) {
         detachConnectedProfile(endpoint.name, endpoint.connectionId);
         endpoint.retire?.(new Error("HostLink server closed"), { reason: "" });

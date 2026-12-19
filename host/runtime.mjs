@@ -47,6 +47,7 @@ import {
 import { FLOW_ID_RULE, isValidFlowId } from "./flow-id.mjs";
 import { errorCodeOf, GENERIC_ERROR_CODE, HostError } from "./errors.mjs";
 import { requestHostRestart } from "./restart.mjs";
+import { activeHostLinkAuth } from "./link/auth.mjs";
 import { readHostDoc } from "./docs.mjs";
 import {
   forgetFlowApplyActivity,
@@ -976,6 +977,23 @@ function createHostInboxApi(flowId, applyGate) {
   };
 }
 
+// host.link: HostLink pairing on this Host. Approve only a code that a person
+// read from the remote machine's own screen.
+function createHostLinkPairingApi() {
+  const auth = () => {
+    const value = activeHostLinkAuth();
+    if (!value) throw new HostError("HOST_LINK_UNAVAILABLE", "HostLink is not running in this Host process.");
+    return value;
+  };
+  return Object.freeze({
+    mode: () => auth().mode,
+    pending: () => auth().pending(),
+    approve: (code) => auth().approve(code),
+    devices: () => auth().devices(),
+    forget: (name) => auth().forget(name),
+  });
+}
+
 export function createHostApi(
   flowId,
   applyGate = {
@@ -1347,6 +1365,7 @@ export function createHostApi(
     restart() {
       return requestHostRestart();
     },
+    link: createHostLinkPairingApi(),
     list() {
       return [...sessions.values()].filter((session) => !session.closed).map((session) => session.info());
     },

@@ -106,6 +106,12 @@ struct HLConnection {
   volatile LONG workers;
 };
 
+/* HostLink authentication: the Host's password when it requires one
+ * (HOSTLINK_PASSWORD, or typed at the prompt connect.cmd asks for), and the
+ * device key of an approved pairing, kept for later connections. */
+static char *g_password = NULL;
+static char *g_device_key = NULL;
+
 static char *dup_text(const char *value) {
   size_t length = value ? strlen(value) : 0;
   char *copy = (char *)malloc(length + 1);
@@ -1155,13 +1161,31 @@ static void handle_message(HLConnection *connection, const char *json) {
   if (!method) {
     /* A response: only the hello (id 1) is answered to us. */
     if (has_id && id_value == 1 && strstr(json, "\"error\"")) {
-      fprintf(stderr, "HostLink refused this profile: %s\n", json);
+      char *reason = json_get_string(json, "message");
+      fprintf(stderr, "HostLink refused this profile: %s\n", reason ? reason : json);
+      free(reason);
       InterlockedExchange(&connection->replaced, 1);
+    } else if (has_id && id_value == 1) {
+      char *device_key = json_get_string(json, "deviceKey");
+      if (device_key && *device_key) {
+        free(g_device_key);
+        g_device_key = device_key;
+      } else {
+        free(device_key);
+      }
+      fprintf(stderr, "HostLink connected\n");
     }
     return;
   }
 
-  if (strcmp(method, "hostlink.replaced") == 0) {
+  if (strcmp(method, "hostlink.pairing") == 0) {
+    char *code = json_get_string(json, "code");
+    unsigned long long seconds = 600;
+    json_get_uint(json, "expiresInSec", &seconds);
+    fprintf(stderr, "HostLink pairing code: %s\nApprove it on the Host machine within %llu minutes: npm run host:approve -- %s\n",
+            code ? code : "?", (seconds + 30) / 60, code ? code : "?");
+    free(code);
+  } else if (strcmp(method, "hostlink.replaced") == 0) {
     InterlockedExchange(&connection->replaced, 1);
   } else if (strcmp(method, "shell.open") == 0 && has_id) {
     EnterCriticalSection(&connection->state_lock);
@@ -1430,11 +1454,17 @@ static int run_connection(const wchar_t *url, const char *profile) {
   }
 
   char *escaped_profile = json_escape(profile);
-  size_t hello_capacity = (escaped_profile ? strlen(escaped_profile) : 0) + 256;
+  char *escaped_password = json_escape(g_password ? g_password : "");
+  char *escaped_key = json_escape(g_device_key ? g_device_key : "");
+  size_t hello_capacity = (escaped_profile ? strlen(escaped_profile) : 0)
+    + (escaped_password ? strlen(escaped_password) : 0)
+    + (escaped_key ? strlen(escaped_key) : 0) + 320;
   char *hello = (char *)malloc(hello_capacity);
-  if (!hello || !escaped_profile) {
+  if (!hello || !escaped_profile || !escaped_password || !escaped_key) {
     free(hello);
     free(escaped_profile);
+    free(escaped_password);
+    free(escaped_key);
     goto done;
   }
   snprintf(
@@ -1442,16 +1472,20 @@ static int run_connection(const wchar_t *url, const char *profile) {
     hello_capacity,
     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hostlink.hello\",\"params\":"
     "{\"profile\":\"%s\",\"kind\":\"shell\",\"shell\":\"cmd\","
-    "\"client\":{\"name\":\"hostlink-windows\",\"version\":\"2\"}}}",
-    escaped_profile
+    "\"client\":{\"name\":\"hostlink-windows\",\"version\":\"3\"}%s%s%s%s%s%s}}",
+    escaped_profile,
+    *escaped_password ? ",\"password\":\"" : "", escaped_password, *escaped_password ? "\"" : "",
+    *escaped_key ? ",\"deviceKey\":\"" : "", escaped_key, *escaped_key ? "\"" : ""
   );
   free(escaped_profile);
-  if (!websocket_send(&connection, hello)) {
-    free(hello);
-    goto done;
-  }
+  SecureZeroMemory(escaped_password, strlen(escaped_password));
+  free(escaped_password);
+  free(escaped_key);
+  BOOL sent = websocket_send(&connection, hello);
+  SecureZeroMemory(hello, strlen(hello));
   free(hello);
-  fprintf(stderr, "HostLink connected as profile %s\n", profile);
+  if (!sent) goto done;
+  fprintf(stderr, "HostLink connecting as profile %s\n", profile);
 
   /* Fragments accumulate until the final part of a message arrives. */
   BYTE *pending = NULL;
@@ -1507,6 +1541,28 @@ done:
   return result;
 }
 
+/* Reads the Host's password from the console without echoing it. */
+static char *read_console_password(const char *profile) {
+  HANDLE input = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+  if (input == INVALID_HANDLE_VALUE) return NULL;
+  DWORD mode = 0;
+  GetConsoleMode(input, &mode);
+  SetConsoleMode(input, (mode & ~ENABLE_ECHO_INPUT) | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT);
+  fprintf(stderr, "HostLink password for profile %s: ", profile);
+  wchar_t buffer[512];
+  DWORD count = 0;
+  BOOL ok = ReadConsoleW(input, buffer, 511, &count, NULL);
+  SetConsoleMode(input, mode);
+  CloseHandle(input);
+  fprintf(stderr, "\n");
+  if (!ok) return NULL;
+  while (count && (buffer[count - 1] == L'\r' || buffer[count - 1] == L'\n')) count--;
+  buffer[count] = 0;
+  char *value = wide_to_utf8(buffer);
+  SecureZeroMemory(buffer, sizeof(buffer));
+  return value;
+}
+
 int wmain(int argc, wchar_t **argv) {
   /* Diagnostics must survive redirection and abrupt termination. */
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -1521,6 +1577,17 @@ int wmain(int argc, wchar_t **argv) {
     free(profile);
     return 2;
   }
+
+  wchar_t password_buffer[512];
+  DWORD password_length = GetEnvironmentVariableW(L"HOSTLINK_PASSWORD", password_buffer, 512);
+  if (password_length > 0 && password_length < 512) {
+    g_password = wide_to_utf8(password_buffer);
+  } else {
+    wchar_t ask[8];
+    DWORD ask_length = GetEnvironmentVariableW(L"HOSTLINK_ASK_PASSWORD", ask, 8);
+    if (ask_length == 1 && ask[0] == L'1') g_password = read_console_password(profile);
+  }
+  SecureZeroMemory(password_buffer, sizeof(password_buffer));
 
   /* Reconnect promptly after a dropped session, but back off (with jitter)
    * while the endpoint keeps refusing, instead of hammering the edge proxy. */
