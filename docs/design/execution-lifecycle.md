@@ -211,8 +211,10 @@ and report cursor gaps. Keep open spans visible when trimming older events.
 Omit arguments and return bodies by default. No repeated source or mailbox
 content in progress events.
 
-Capture a progress reporter at the call site. Both absolute snapshots and
-counter increments update the same span. A callback from a shared worker
+Capture a progress reporter at the call site. Text, absolute snapshots and
+counter increments update the same span. Text overrides the display while
+preserving the structured count. Repeated identical text leaves the cursor
+unchanged. A callback from a shared worker
 can report to multiple callers by invoking each caller's reporter. The
 kernel releases the reporter's references to the event and trace on
 settlement. Providers own subscription cleanup. See the

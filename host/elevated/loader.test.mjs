@@ -686,7 +686,7 @@ test("retained elevated progress callbacks update their originating spans from a
       emit() {
         count.update(2);
         count.update();
-        status({ phase: "loading" });
+        status.update("loading model");
         release();
       }
     };
@@ -707,6 +707,6 @@ test("retained elevated progress callbacks update their originating spans from a
   `, { id });
   const history = await runHostEdit(`return host.execution.trace("${result.execution.id}").trace`, { id });
   assert.match(history.value, /progress-lab\.download ok \S+ 3\/10 bytes/);
-  assert.match(history.value, /progress-lab\.watch ok \S+ loading/);
+  assert.match(history.value, /progress-lab\.watch ok \S+ loading model/);
   assert.doesNotMatch(history.value, /progress-lab\.emit ok \S+ (loading|3)/);
 });

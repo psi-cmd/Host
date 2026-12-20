@@ -8,8 +8,9 @@ A retained elevated capability can use `background.host.current()` inside a late
 
 Await long operations directly. Inside a capability method, `background.execution.current()` returns `{id,signal,progress}` for the current execution or null outside it. Check `signal.throwIfAborted()` between batches.
 
+- For free text, use `const {progress} = background.execution.current()` and `progress.update("Downloading model")`. A string passed directly to `progress(text)` works too. Host displays one line (up to 160 UTF-16 code units). An empty string clears the text. The next increment resumes the previous count.
 - For a counter, create `const progress = background.execution.progress({total: items.length, unit: "items"})` once per method call. After each batch call `progress.update(batch.length)`. With no argument it adds one. Set `done` to start from a saved count.
-- For absolute progress, use `const {progress} = background.execution.current()`. Each `progress({phase,done,total,unit,pending,op})` replaces the snapshot. All fields are optional. Keep `op` for an operation ID.
+- For absolute progress, each `progress({phase,done,total,unit,pending,op})` replaces the snapshot. All fields are optional. Keep `op` for an operation ID.
 - Pass the callback directly to shared producers. It stays bound to this call and ignores updates after settlement. Remove subscriptions when done. Keep message bodies and secrets out of progress.
 
 `background.apply` ties capability work to the flow's current apply: `effect({ flush, abort })` makes the apply await `flush()` before returning (or calls `abort(error)` when it fails) and returns an opaque per-apply key for the capability's own bookkeeping; `value(object, resolve)` makes a returned object resolve through `resolve()` before JSON projection; `console()` is that apply's captured console, or null outside it. Capabilities use these instead of importing Host's apply internals.

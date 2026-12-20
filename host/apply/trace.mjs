@@ -13,6 +13,15 @@ export function captureCallProgress() {
 function createReporter(event, changed) {
   const report = fields => {
     if (!event) return;
+    if (typeof fields === "string") {
+      // Text temporarily replaces the display, leaving the counter intact.
+      const text = fields.slice(0, 160).replace(/[\s\x00-\x1f\x7f-\x9f]+/gu, " ").trim().toWellFormed();
+      if ((event.progress?.text ?? "") === text) return;
+      if (text) (event.progress ??= {}).text = text;
+      else delete event.progress.text;
+      changed(event);
+      return;
+    }
     const update = {};
     for (const key of ["done", "total", "pending", "phase", "unit", "op"]) {
       const value = fields?.[key];
@@ -23,10 +32,12 @@ function createReporter(event, changed) {
     changed(event);
   };
   report.update = (delta = 1) => {
+    if (typeof delta === "string") return report(delta);
     if (!event || !Number.isFinite(delta) || delta === 0) return;
     const progress = event.progress ??= {};
     const done = (Number(progress.done) || 0) + delta;
     if (!Number.isFinite(done)) return;
+    delete progress.text;
     progress.done = done;
     if (Number.isFinite(progress.pending)) progress.pending = Math.max(0, progress.pending - delta);
     changed(event);
@@ -134,7 +145,8 @@ export function formatTrace(events) {
     const duration = elapsedMs < 1000 ? elapsedMs + "ms" : Math.round(elapsedMs / 100) / 10 + "s";
     const state = status === "started" ? "running" : status;
     const parts = [location + operation.replace(/^bang\[(\d+)\]@L\d+ /, "bang[$1] "), state, duration];
-    if (progress) {
+    if (progress?.text) parts.push(progress.text);
+    else if (progress) {
       const { phase, done, total, pending, unit, op } = progress;
       if (phase && !operation.endsWith("." + phase)) parts.push(phase);
       if (done != null) {

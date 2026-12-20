@@ -151,13 +151,13 @@ export default async ({ host, background }) => {
   const runTurn = async (question, newSession, { limit = 10, waitMs } = {}) => {
     const { signal, progress } = background?.execution?.current() ?? {};
     signal?.throwIfAborted();
-    progress?.({ phase: 'submitting' });
+    progress?.update('submitting');
     await start(question, { newSession });
     // Stay on the submitted page. A restarted browser has lost this turn.
     const page = ownPage;
     const waitAttempt = async () => {
       const deadline = waitMs == null ? Infinity : Date.now() + Number(waitMs);
-      progress?.({ phase: 'waiting' });
+      progress?.update('waiting');
       for (;;) {
         signal?.throwIfAborted();
         const result = await parse(question, limit, page);

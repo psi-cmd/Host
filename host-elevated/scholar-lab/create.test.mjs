@@ -94,7 +94,7 @@ test("search waits for a result, explicit waits and polls can return pending", a
   const controller = new AbortController();
   const phases = [];
   const scholar = await create({ host, background: { execution: { current: () =>
-    ({ signal: controller.signal, progress: p => phases.push(p.phase) }) } } });
+    ({ signal: controller.signal, progress: { update: text => phases.push(text) } }) } } });
   await scholar.signInStatus();
   const page = pages[0];
   let reads = 0;

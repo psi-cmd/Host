@@ -191,3 +191,31 @@ test("progress follows the captured call across parallel spans and expires on se
   assert.deepEqual(trace.snapshot(), settled);
   assert.equal(trace.captureProgress(), undefined);
 });
+
+test("free text overrides the display without losing the counter or advancing duplicate cursors", () => {
+  const trace = createApplyTrace({ now: () => 0 });
+  let progress;
+  trace.call("mail.archive", [], () => {
+    progress = trace.captureProgress();
+    progress({ done: 7, total: 10, unit: "messages", op: "op-1" });
+    progress.update("  7/10 messages,\r\n1 failed\t\u2028retrying  ");
+    assert.equal(formatTrace(trace.active()), "mail.archive running 0ms 7/10 messages, 1 failed retrying");
+    const snapshot = trace.snapshot();
+    progress.update("7/10 messages, 1 failed retrying");
+    assert.equal(trace.snapshot().cursor, snapshot.cursor);
+    progress.update(2);
+    assert.equal(formatTrace(trace.active()), "mail.archive running 0ms 9/10 messages op-1");
+    assert.equal(snapshot.events[0].progress.text, "7/10 messages, 1 failed retrying");
+    progress.update("x".repeat(159) + "\u{1f3a7}".repeat(20));
+    const text = trace.active()[0].progress.text;
+    assert.ok(text.length <= 160 && text.isWellFormed());
+    progress.update("");
+    assert.equal(trace.active()[0].progress.text, undefined);
+    progress("finalizing");
+    progress({ phase: "saved" });
+    assert.equal(formatTrace(trace.active()), "mail.archive running 0ms saved");
+  });
+  const end = trace.snapshot();
+  progress.update("late");
+  assert.deepEqual(trace.snapshot(), end);
+});
