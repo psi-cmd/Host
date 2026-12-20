@@ -38,23 +38,4 @@ return await host.observe.image(r.value);
 
 ## Native COM compatibility
 
-The fork automatically uses dispatch arrays for AddRelation, MultiSelect2 and AddSelectionListObjects. Use normal SwPy calls or explicit dispatch_array for other documented special cases. A raw CLR interface bypasses the proxy. Persistent references and safe entities do not restore deleted geometry.
-
-~~~python
-from swpy.com import dispatch_array
-from swpy.compat import PersistentReference, safe_entity, selection_scope
-
-sketch.RelationManager.AddRelation([point, line], 12)
-doc.Extension.MultiSelect2([face1, face2], False, None)
-items = dispatch_array([face1, face2])
-
-ref = PersistentReference(doc, feature)
-model.rebuild()
-feature = ref.resolve()
-face = safe_entity(face)
-
-with selection_scope(doc, [face1, face2]) as manager:
-    pass  # API that consumes the temporary system selection list
-~~~
-
-SW 2026 SP4.1 reproducibly crashed with AddRelation using SAFEARRAY(VT_VARIANT), with or without a preceding coincident relation. SAFEARRAY(VT_DISPATCH) succeeded. Other array inference is unchanged. selection_scope restores the suspended list on normal or exceptional exit; nested scopes and application termination are not covered.
+Some COM calls need the fork's compatibility helpers (dispatch arrays, persistent references, selection scopes). Their behavior and known SOLIDWORKS crashes are documented in the fork's README under Native COM compatibility; follow that README for the runtime you have loaded.
