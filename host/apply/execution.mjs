@@ -7,7 +7,7 @@ import { hostCachePath } from "../cache-paths.mjs";
 import { HostError } from "../errors.mjs";
 import { failureOutcome } from "./response.mjs";
 import { occupiedKeys, releaseNamespace } from "./namespace.mjs";
-import { createApplyTrace, formatTrace } from "./trace.mjs";
+import { createApplyTrace, formatElapsed, formatTrace } from "./trace.mjs";
 
 const flows = new Map();
 const retained = new Set();
@@ -115,7 +115,7 @@ export function backgroundStatus(flowId) {
   let remaining = 240;
   outer: for (const group of [flow.failed, flow.running, flow.succeeded]) {
     for (const r of group) {
-      const line = r.id + " " + r.state + " " + Math.floor(elapsed(r) / 1000) + "s" + (r.end == null ? "" : " unclaimed");
+      const line = r.id + " " + r.state + " " + formatElapsed(elapsed(r)) + (r.end == null ? "" : " unclaimed");
       if (line.length + 3 > remaining) break outer;
       remaining -= line.length + 3;
       lines.push(line);

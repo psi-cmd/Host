@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { hostBrowserSessionCount, setHostBrowserLaunchForTest } from "../automation/browser.mjs";
 import { setHostFridaForTest } from "../frida.mjs";
 import {
   applyElevatedCatalogToSkill,
@@ -709,4 +710,44 @@ test("retained elevated progress callbacks update their originating spans from a
   assert.match(history.value, /progress-lab\.download ok \S+ 3\/10 bytes/);
   assert.match(history.value, /progress-lab\.watch ok \S+ loading model/);
   assert.doesNotMatch(history.value, /progress-lab\.emit ok \S+ (loading|3)/);
+});
+
+test("a traced browser capability retains its lease across applies and releases it on close", async t => {
+  let closed = false;
+  setHostBrowserLaunchForTest(async () => ({
+    isConnected: () => !closed,
+    close: async () => { closed = true; },
+    newContext: async () => ({ newPage: async () => {
+      if (closed) throw new Error("browser closed");
+      return { title: "test" };
+    } }),
+  }));
+  t.after(() => setHostBrowserLaunchForTest());
+  const source = `async ({host}) => {
+    const web = await host.browser.launch({});
+    web.readTitle = async () => (await web.newPage()).title;
+    return web;
+  }`;
+  const { id } = await runHostEdit(`
+    await host.elevated.register({
+      name: "browser-lab", summary: "browser lease", usageLine: "load then readTitle()", doc: "test",
+      source: ${JSON.stringify(source)}
+    });
+    host.ns.web = await host.elevated.load("browser-lab");
+  `);
+  assert.equal(hostBrowserSessionCount(), 1);
+  const read = await runHostEdit("return await host.ns.web.readTitle()", { id });
+  assert.equal(read.value, "test");
+  const history = await runHostEdit(`return host.execution.trace("${read.execution.id}").trace`, { id });
+  assert.match(history.value, /browser-lab\.readTitle ok/);
+  await runHostEdit("await host.close()", { id });
+  assert.equal(hostBrowserSessionCount(), 0);
+
+  closed = false;
+  await runHostEdit(`
+    const web = await host.elevated.load("browser-lab");
+    host.ns.copy = { id: web.id };
+    host.ns.nested = { web };
+  `);
+  assert.equal(hostBrowserSessionCount(), 0);
 });

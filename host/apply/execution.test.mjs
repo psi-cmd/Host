@@ -139,3 +139,17 @@ test("unavailable storage preserves terminal state and the unclaimed reminder", 
   assert.equal(reply.value.unclaimed, true);
   assert.match(backgroundStatus(flow), /succeeded .* unclaimed/);
 });
+
+test("the status bar uses the same subsecond precision and rounding as active calls", async () => {
+  const flow = "exec-rounding";
+  const target = beginExecution(flow, 0);
+  const release = Promise.withResolvers();
+  await supervise(target, () => release.promise);
+  release.resolve({ id: flow, value: 1 });
+  await new Promise(resolve => setImmediate(resolve));
+  for (const [ms, expected] of [[42, "42ms"], [2418, "2.4s"], [24998, "25s"]]) {
+    target.start = 0;
+    target.end = ms;
+    assert.equal(backgroundStatus(flow), target.id + " succeeded " + expected + " unclaimed");
+  }
+});

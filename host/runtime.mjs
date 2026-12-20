@@ -62,6 +62,7 @@ import { BangSyntaxError, transformBangCells } from "./bang.mjs";
 import {
   bangTraceArgs,
   bangTraceLabel,
+  capabilityTarget,
   captureCallProgress,
   createTracedHostApi,
 } from "./apply/trace.mjs";
@@ -572,7 +573,7 @@ function collectRetainedSessionIds(bag) {
   const ids = new Set();
   if (!bag || typeof bag !== "object") return ids;
   for (const key of Object.keys(bag)) {
-    const value = Object.getOwnPropertyDescriptor(bag, key)?.value;
+    const value = capabilityTarget(Object.getOwnPropertyDescriptor(bag, key)?.value);
     if (
       (consoleHandles.has(value) || isHostCdpHandle(value) || isHostBrowserSession(value) || isHostFridaHandle(value)) &&
       typeof value.id === "string"
@@ -1525,7 +1526,7 @@ function createBangDispatcher(host, cells, sessionId, trace, unboundResults = []
     return cell;
   };
   const requireConsole = (cell, handle) => {
-    if (!consoleHandles.has(handle)) {
+    if (!consoleHandles.has(capabilityTarget(handle))) {
       throw new HostEditError(`bang console target ${cell.target} is not a Host console`, sessionId);
     }
     if (cell.profile && handle.on !== cell.profile) {

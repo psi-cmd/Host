@@ -139,10 +139,14 @@ function errorText(error, stringLimit = DEFAULT_STRING_LIMIT) {
 
 // Agent output is one line per call. The event store and history keep span
 // identities, precise timings and cursors for correlation.
+export function formatElapsed(elapsedMs) {
+  return elapsedMs < 1000 ? elapsedMs + "ms" : Math.round(elapsedMs / 100) / 10 + "s";
+}
+
 export function formatTrace(events) {
   return events.map(({ line, column, operation, status, elapsedMs, progress }) => {
     const location = line ? "L" + line + (column ? ":" + column : "") + " " : "";
-    const duration = elapsedMs < 1000 ? elapsedMs + "ms" : Math.round(elapsedMs / 100) / 10 + "s";
+    const duration = formatElapsed(elapsedMs);
     const state = status === "started" ? "running" : status;
     const parts = [location + operation.replace(/^bang\[(\d+)\]@L\d+ /, "bang[$1] "), state, duration];
     if (progress?.text) parts.push(progress.text);
@@ -371,6 +375,14 @@ const TRACE_BRANCHES = new Set([
 // target cannot return a different function for a non-writable own method.
 // Materialize those records once, wrapping only methods on the public surface.
 const capabilityViews = new WeakMap();
+const capabilityTargets = new WeakMap();
+
+// Handle ownership is checked against the factory object. Only unwrap views
+// created here, never caller-provided proxies or objects with matching IDs.
+export function capabilityTarget(value) {
+  return capabilityTargets.get(value) ?? value;
+}
+
 function tracedCapability(target, name) {
   if (!target || typeof target !== "object") return target;
   if (capabilityViews.has(target)) return capabilityViews.get(target);
@@ -407,6 +419,7 @@ function tracedCapability(target, name) {
     });
   }
   capabilityViews.set(target, view);
+  capabilityTargets.set(view, capabilityTarget(target));
   return view;
 }
 
