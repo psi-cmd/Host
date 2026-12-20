@@ -217,14 +217,15 @@ def host_capture_view(w,h):
     throw new HostError("HOUDINI_STARTING","Houdini is still starting ("+Math.round(elapsedMs/1000)+" s since launch); call open() again. A cold start of Houdini 22 takes about 45-50 s.",{details:{elapsedMs}});
  }
  async function findExe(){
-    if(exe)return exe;
+    const chosen=exe||process.env.HOST_HOUDINI_EXE?.trim();
+    if(chosen)return chosen;
     const fs=await import("node:fs/promises"),path=await import("node:path");
     const root=path.join(process.env.ProgramFiles||"C:/Program Files","Side Effects Software");
     let names=[];try{names=await fs.readdir(root)}catch{}
     for(const v of names.filter(n=>/^Houdini\s+\d/i.test(n)).sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}))){
       const p=path.join(root,v,"bin","houdini.exe");try{await fs.access(p);return p}catch{}
     }
-    throw new HostError("HOUDINI_EXE_MISSING","Houdini not found under "+root+". Pass { exe: absolutePath } to host.elevated.load(\"houdini\", ...); see docs/setup/capabilities.md.",{details:{searched:root}});
+    throw new HostError("HOUDINI_EXE_MISSING","Houdini not found under "+root+". Set HOST_HOUDINI_EXE in secrets.env or pass { exe: absolutePath } to host.elevated.load(\"houdini\", ...); see docs/setup/capabilities.md.",{details:{searched:root}});
  }
  async function launch(){
     const fs=await import("node:fs/promises"),path=await import("node:path"),{spawn}=await import("node:child_process");

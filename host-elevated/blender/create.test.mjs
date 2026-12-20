@@ -6,9 +6,13 @@ import { fileURLToPath } from "node:url";
 import create from "./create.mjs";
 
 test("missing Blender installation and explicit executable give actionable errors", async (t) => {
-  const old = process.env.ProgramFiles;
-  t.after(() => { if (old === undefined) delete process.env.ProgramFiles; else process.env.ProgramFiles = old; });
+  const old = process.env.ProgramFiles, oldExe = process.env.HOST_BLENDER_EXE;
+  t.after(() => {
+    if (old === undefined) delete process.env.ProgramFiles; else process.env.ProgramFiles = old;
+    if (oldExe === undefined) delete process.env.HOST_BLENDER_EXE; else process.env.HOST_BLENDER_EXE = oldExe;
+  });
   process.env.ProgramFiles = fileURLToPath(new URL("./missing-programs", import.meta.url));
+  delete process.env.HOST_BLENDER_EXE;
   const host = { profiles: { list: () => [] } };
   for (const exe of [undefined, process.env.ProgramFiles + "/blender.exe"]) {
     const blender = create({ host }, { exe });
@@ -16,6 +20,17 @@ test("missing Blender installation and explicit executable give actionable error
       code: "BLENDER_EXE_MISSING", message: /exe: absolutePath.*docs\/setup\/capabilities\.md/,
     });
   }
+});
+
+test("HOST_BLENDER_EXE replaces the Program Files search, and an explicit exe wins over it", async (t) => {
+  const oldExe = process.env.HOST_BLENDER_EXE;
+  t.after(() => { if (oldExe === undefined) delete process.env.HOST_BLENDER_EXE; else process.env.HOST_BLENDER_EXE = oldExe; });
+  const configured = fileURLToPath(new URL("./missing-programs/configured/blender.exe", import.meta.url));
+  const explicit = fileURLToPath(new URL("./missing-programs/explicit/blender.exe", import.meta.url));
+  process.env.HOST_BLENDER_EXE = configured;
+  const host = { profiles: { list: () => [] } };
+  await assert.rejects(create({ host }).open(), { code: "BLENDER_EXE_MISSING", details: { path: configured }, message: /HOST_BLENDER_EXE/ });
+  await assert.rejects(create({ host }, { exe: explicit }).open(), { code: "BLENDER_EXE_MISSING", details: { path: explicit } });
 });
 
 test("open reuses an existing local Blender Python profile without launching", async () => {

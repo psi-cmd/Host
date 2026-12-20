@@ -28,7 +28,7 @@ export default ({host,background,cacheDir}, {exe}={})=>{
     return {manifest,plugin:"Host Figma"};
   }
   async function launch(){
-    const binary=exe||path.join(process.env.LOCALAPPDATA||"","Figma","Figma.exe");
+    const binary=exe||process.env.HOST_FIGMA_EXE?.trim()||path.join(process.env.LOCALAPPDATA||"","Figma","Figma.exe");
     await fs.access(binary);
     const child=spawn(binary,[],{detached:true,stdio:"ignore"});
     await new Promise((res,rej)=>{child.once("spawn",res);child.once("error",rej);});

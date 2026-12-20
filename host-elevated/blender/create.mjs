@@ -14,6 +14,7 @@ const marker = "HOST_BLENDER_STATE:";
 const sourceFile = new URL("./host_blender.py", import.meta.url);
 
 async function findExe(exe) {
+  exe ||= process.env.HOST_BLENDER_EXE?.trim() || undefined;
   const root = path.join(process.env.ProgramFiles || "C:/Program Files", "Blender Foundation");
   let cause;
   try {
@@ -30,7 +31,7 @@ async function findExe(exe) {
     cause = error;
   }
   throw new HostError("BLENDER_EXE_MISSING",
-    `No accessible Blender executable at ${exe || root}. Install Blender or load blender with {exe: absolutePath} (see docs/setup/capabilities.md#blender).`,
+    `No accessible Blender executable at ${exe || root}. Install Blender, set HOST_BLENDER_EXE in secrets.env, or load blender with {exe: absolutePath} (see docs/setup/capabilities.md#blender).`,
     { cause, details: { path: exe || root } });
 }
 

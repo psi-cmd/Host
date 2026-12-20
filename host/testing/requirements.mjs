@@ -66,9 +66,9 @@ export const TEST_REQUIREMENTS = Object.freeze({
     check: () => onPath("git"),
   },
   ffmpeg: {
-    label: "ffmpeg on PATH",
+    label: "ffmpeg on PATH or at HOST_FFMPEG_EXE",
     install: "winget install Gyan.FFmpeg",
-    check: () => onPath("ffmpeg"),
+    check: () => (process.env.HOST_FFMPEG_EXE?.trim() ? fs.existsSync(process.env.HOST_FFMPEG_EXE.trim()) : onPath("ffmpeg")),
   },
   "npm-global-sharp": {
     label: "sharp installed globally with npm",

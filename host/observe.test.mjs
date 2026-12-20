@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   cropObservedImage,
   decodeObservedAudio,
@@ -174,12 +175,29 @@ test("mcpContentFromHostEdit emits audio content", () => {
 test("missing ffmpeg affects conversions but leaves WAV passthrough available", async (t) => {
   const { prepareObservedAudio } = await import("./observe-audio.mjs");
   const decoded = { mimeType: "audio/wav", bytes: WAV_EMPTY };
-  const previous = process.env.PATH;
-  t.after(() => { if (previous === undefined) delete process.env.PATH; else process.env.PATH = previous; });
+  const previous = process.env.PATH, previousExe = process.env.HOST_FFMPEG_EXE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PATH; else process.env.PATH = previous;
+    if (previousExe === undefined) delete process.env.HOST_FFMPEG_EXE; else process.env.HOST_FFMPEG_EXE = previousExe;
+  });
   process.env.PATH = "";
+  delete process.env.HOST_FFMPEG_EXE;
   assert.deepEqual(await prepareObservedAudio(decoded), [decoded]);
   await assert.rejects(prepareObservedAudio(decoded, { sampleRate: 16000 }), {
     code: "HOST_FFMPEG_UNAVAILABLE", message: /ffmpeg.*docs\/setup\/native\.md/,
+  });
+});
+
+test("HOST_FFMPEG_EXE selects the ffmpeg executable", async (t) => {
+  const { ffmpegCommand, prepareObservedAudio } = await import("./observe-audio.mjs");
+  assert.equal(ffmpegCommand({}), "ffmpeg");
+  assert.equal(ffmpegCommand({ HOST_FFMPEG_EXE: "  " }), "ffmpeg");
+  assert.equal(ffmpegCommand({ HOST_FFMPEG_EXE: " C:/tools/ffmpeg.exe " }), "C:/tools/ffmpeg.exe");
+  const previous = process.env.HOST_FFMPEG_EXE;
+  t.after(() => { if (previous === undefined) delete process.env.HOST_FFMPEG_EXE; else process.env.HOST_FFMPEG_EXE = previous; });
+  process.env.HOST_FFMPEG_EXE = fileURLToPath(new URL("./missing-ffmpeg/ffmpeg.exe", import.meta.url));
+  await assert.rejects(prepareObservedAudio({ mimeType: "audio/wav", bytes: WAV_EMPTY }, { sampleRate: 16000 }), {
+    code: "HOST_FFMPEG_UNAVAILABLE", message: /HOST_FFMPEG_EXE/,
   });
 });
 

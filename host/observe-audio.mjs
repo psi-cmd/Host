@@ -9,11 +9,16 @@ const projections = new Map([
   ["right", (_, r) => r],
 ]);
 
+/** HOST_FFMPEG_EXE when set, otherwise ffmpeg from PATH. */
+export function ffmpegCommand(env = process.env) {
+  return env.HOST_FFMPEG_EXE?.trim() || "ffmpeg";
+}
+
 // Decode once per observation. Force the demuxer for untrusted input bytes.
 function decodePcm({ bytes, mimeType }, rate, mono) {
   const format = { "audio/flac": "flac", "audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/wav": "wav" }[mimeType];
   return new Promise((resolve, reject) => {
-    const child = spawn("ffmpeg", [
+    const child = spawn(ffmpegCommand(), [
       "-v", "error", "-xerror", "-f", format, "-i", "pipe:0", "-map", "0:a:0",
       ...(rate ? ["-ar", String(rate)] : []), ...(mono ? ["-ac", "1"] : []),
       "-c:a", "pcm_s16le", "-bitexact", "-f", "wav", "pipe:1",
@@ -22,7 +27,7 @@ function decodePcm({ bytes, mimeType }, rate, mono) {
     let size = 0, error = "";
     child.on("error", (cause) => reject(cause.code === "ENOENT"
       ? new HostError("HOST_FFMPEG_UNAVAILABLE",
-        "Audio conversion requires ffmpeg on the Host PATH (see docs/setup/native.md). Unmodified WAV and MP3 can be observed without conversion.",
+        "Audio conversion requires ffmpeg on the Host PATH or its path in HOST_FFMPEG_EXE (see docs/setup/native.md). Unmodified WAV and MP3 can be observed without conversion.",
         { cause })
       : cause));
     child.stdin.on("error", (err) => { if (err.code !== "EPIPE") reject(err); });

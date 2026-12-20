@@ -30,11 +30,15 @@ Use the same [Camoufox installation](browser.md). The Google account must have a
 
 ## blender
 
-Install Blender locally. On Windows, Host searches the Blender Foundation directory under Program Files. For other locations, pass `{ exe: absolutePath }` to `host.elevated.load("blender", ...)`. Call `await blender.open()` and check for `host-blender-py` in `host.profiles.list()`. This can launch Blender and requires a reachable local HostLink listener. Blender's bundled Python is sufficient. The persistent add-on is optional and changes Blender's startup preferences.
+Install Blender locally. On Windows, Host searches the Blender Foundation directory under Program Files. For other locations, set `HOST_BLENDER_EXE` in `secrets.env` to the executable, or pass `{ exe: absolutePath }` to `host.elevated.load("blender", ...)` for one load. Call `await blender.open()` and check for `host-blender-py` in `host.profiles.list()`. This can launch Blender and requires a reachable local HostLink listener. Blender's bundled Python is sufficient. The persistent add-on is optional and changes Blender's startup preferences.
+
+## figma
+
+Install the Figma desktop application. Host starts `%LOCALAPPDATA%/Figma/Figma.exe` by default; for another location set `HOST_FIGMA_EXE` in `secrets.env`, or pass `{ exe: absolutePath }` to `host.elevated.load("figma", ...)` for one load. A web editor in a debug browser needs no desktop application; see the [manual](../../host-elevated/figma/doc.md).
 
 ## houdini
 
-Install Houdini locally. On Windows, Host picks the newest `Houdini <version>` folder under `Program Files/Side Effects Software`. For other locations, pass `{ exe: absolutePath }` to `host.elevated.load("houdini", ...)`. Call `await houdini.open()` until it returns `houdini-py`; a cold start takes several calls, as the [manual](../../host-elevated/houdini/doc.md) describes. It launches Houdini with a temporary startup script and installs nothing permanently. It requires a reachable local HostLink listener. Houdini's bundled Python is sufficient.
+Install Houdini locally. On Windows, Host picks the newest `Houdini <version>` folder under `Program Files/Side Effects Software`. For other locations, set `HOST_HOUDINI_EXE` in `secrets.env` to the executable, or pass `{ exe: absolutePath }` to `host.elevated.load("houdini", ...)` for one load. Call `await houdini.open()` until it returns `houdini-py`; a cold start takes several calls, as the [manual](../../host-elevated/houdini/doc.md) describes. It launches Houdini with a temporary startup script and installs nothing permanently. It requires a reachable local HostLink listener. Houdini's bundled Python is sufficient.
 
 ## solidworks
 

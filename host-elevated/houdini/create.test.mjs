@@ -9,11 +9,15 @@ import create from "./create.mjs";
 const connected = [{ on: "houdini-py", connected: true, language: "python" }];
 
 test("a missing Houdini installation gives an actionable error", async (t) => {
-  const old = process.env.ProgramFiles;
-  t.after(() => { if (old === undefined) delete process.env.ProgramFiles; else process.env.ProgramFiles = old; });
+  const old = process.env.ProgramFiles, oldExe = process.env.HOST_HOUDINI_EXE;
+  t.after(() => {
+    if (old === undefined) delete process.env.ProgramFiles; else process.env.ProgramFiles = old;
+    if (oldExe === undefined) delete process.env.HOST_HOUDINI_EXE; else process.env.HOST_HOUDINI_EXE = oldExe;
+  });
   process.env.ProgramFiles = fileURLToPath(new URL("./missing-programs", import.meta.url));
+  delete process.env.HOST_HOUDINI_EXE;
   const houdini = create({ host: { profiles: { list: () => [] } }, cacheDir: os.tmpdir() });
-  await assert.rejects(houdini.open(), { code: "HOUDINI_EXE_MISSING", message: /exe: absolutePath.*docs\/setup\/capabilities\.md/ });
+  await assert.rejects(houdini.open(), { code: "HOUDINI_EXE_MISSING", message: /HOST_HOUDINI_EXE.*exe: absolutePath.*docs\/setup\/capabilities\.md/ });
 });
 
 test("open reuses a connected houdini-py profile and registers the image serializers once", async () => {
@@ -34,6 +38,19 @@ test("a launched process that exits before connecting reports HOUDINI_EXITED", a
   const houdini = create({ host: { profiles: { list: () => [] } }, cacheDir }, { exe: process.execPath });
   await assert.rejects(houdini.open(), { code: "HOUDINI_EXITED", details: { code: 1, signal: null } });
   assert.match(await fs.readFile(path.join(cacheDir, "host_houdini.py"), "utf8"), /exec\.py\?profile=houdini-py/);
+});
+
+test("HOST_HOUDINI_EXE is the executable that open() launches", async (t) => {
+  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), "host-houdini-test-"));
+  const oldExe = process.env.HOST_HOUDINI_EXE;
+  t.after(async () => {
+    if (oldExe === undefined) delete process.env.HOST_HOUDINI_EXE; else process.env.HOST_HOUDINI_EXE = oldExe;
+    await fs.rm(cacheDir, { recursive: true, force: true });
+  });
+  // Node stands in for Houdini: it exits at once, which proves it was the one launched.
+  process.env.HOST_HOUDINI_EXE = process.execPath;
+  const houdini = create({ host: { profiles: { list: () => [] } }, cacheDir });
+  await assert.rejects(houdini.open(), { code: "HOUDINI_EXITED" });
 });
 
 test("startup script fetches the HostLink bootstrap with the local token", () => {

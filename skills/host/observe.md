@@ -6,7 +6,7 @@
 
 `host.observe.image(input)` accepts PNG/JPEG/WebP bytes, path, data URL, or screenshot result; `host.observe.audio(input)` similarly accepts WAV/MP3/FLAC/Ogg. Each returns a small JSON stub while the actual media is emitted as a sibling MCP content block. Do not return raw media buffers or base64.
 
-FLAC and Ogg observations are converted to mono PCM16 WAV at source rate. WAV and MP3 pass through unless conversion is requested. Conversion requires ffmpeg on the Host PATH. The source clip remains unchanged.
+FLAC and Ogg observations are converted to mono PCM16 WAV at source rate. WAV and MP3 pass through unless conversion is requested. Conversion requires ffmpeg on the Host PATH or at the path in `HOST_FFMPEG_EXE`. The source clip remains unchanged.
 
 For A/B listening, `await host.observe.audio([original, edited])` takes a list of audio inputs and returns a flat list of stubs. Each input uses the same options. Media blocks follow input order, then requested channel order. A failed batch emits no partial audio.
 

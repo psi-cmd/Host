@@ -22,7 +22,7 @@ The root npm install includes `sharp`. Keep its platform-specific optional packa
 
 ## Audio conversion
 
-Install FFmpeg on the Host machine, for example with `winget install Gyan.FFmpeg` on Windows. Confirm `ffmpeg -version` works on the service account's PATH. Restart the service if its environment changed.
+Install FFmpeg on the Host machine, for example with `winget install Gyan.FFmpeg` on Windows. Confirm `ffmpeg -version` works on the service account's PATH, or set `HOST_FFMPEG_EXE` in `secrets.env` to the absolute path of the executable. Restart the service if its environment changed.
 
 `host.observe.audio` can pass WAV and MP3 through without FFmpeg when no conversion options are supplied. Other input types, selecting channels, requesting a sample rate or forcing WAV output require FFmpeg. For a conversion check use a short local clip and `await host.observe.audio(clip, { format: "wav" })`.
 

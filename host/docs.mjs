@@ -89,7 +89,7 @@ export function createHostDocs({ windows, profiles, missingGui, ocr, frida = tru
   if (windows && missingGui) notes.push("- Desktop automation unavailable (missing " + missingGui + ").");
   if (windows && !ocr) notes.push("- Local OCR unavailable (missing native addon).");
   if (!frida) notes.push("- Frida unavailable (missing package or native binding).");
-  if (!ffmpeg) notes.push("- Audio conversion unavailable (FFmpeg missing from PATH). Unmodified WAV and MP3 still work.");
+  if (!ffmpeg) notes.push("- Audio conversion unavailable (FFmpeg missing from PATH and HOST_FFMPEG_EXE). Unmodified WAV and MP3 still work.");
   if (!sharp) notes.push("- Image cropping unavailable (missing sharp). Uncropped images still work.");
   const rows = profiles.map(describeProfile);
   if (!shell) rows.push("No built-in command shell is available. Check `host.profiles.list()` for a connected target with the required capability.");
@@ -136,7 +136,7 @@ function hostDocs() {
     missingGui: windows && guiDependency(),
     ocr: windows && fs.existsSync(OCR_NATIVE_FILE),
     frida: hasModule("frida", "../frida_binding.node"),
-    ffmpeg: hasCommand("ffmpeg"),
+    ffmpeg: process.env.HOST_FFMPEG_EXE?.trim() ? fs.existsSync(process.env.HOST_FFMPEG_EXE.trim()) : hasCommand("ffmpeg"),
     sharp: hasModule("sharp"),
   });
 }
