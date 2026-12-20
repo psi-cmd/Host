@@ -41,8 +41,8 @@ test("bilibili runtime uses injected cache and exposes one transcript body", () 
 
 test("forced Whisper dispatch bypasses the Bilibili subtitle API", () => {
   const runtime = read("runtime.mjs");
-  const dispatch = runtime.slice(runtime.indexOf("transcript: (video, opts = {})"), runtime.indexOf("frames: (video, times, opts = {})"));
-  assert.match(dispatch, /if \(from === "whisper"\) \{[\s\S]*?await baseMeta\(video, opts\)[\s\S]*?return publicTranscriptState\(await startWhisper\(base, opts\), opts\);\s*\}\s*return originalTranscript/);
+  const dispatch = runtime.slice(runtime.indexOf("transcript: async (video, opts = {})"), runtime.indexOf("frames: (video, times, opts = {})"));
+  assert.match(dispatch, /if \(from === "whisper"\) \{[\s\S]*?baseMeta\(video, opts\)[\s\S]*?return publicTranscriptState\(await startWhisper\(base, opts, execution\), opts\);\s*\}\s*return serial\(\(\) => originalTranscript/);
   assert.match(dispatch, /const from = opts.from \?\? "original"/);
   assert.match(dispatch, /\["whisper", "original"\]\.includes\(from\)/);
   assert.match(read("asr-jobs.mjs"), /reason: "whisper_requested"/);
@@ -56,7 +56,7 @@ test("Whisper delegates background work and uses the shared DASH reader", () => 
   assert.match(runtime, /download: downloadFullAudio/);
   assert.match(runtime, /const track = await resolveAudioTrack\(base.bvid, base.cid, referer\)/);
   assert.match(runtime, /const track = await resolveAudioTrack\(p.bvid, pg.cid, referer\)/);
-  assert.match(runtime, /background\.apply\.console\(\)\?\.log/);
+  assert.match(runtime, /background\?\.apply\?\.console\(\)\?\.log/);
   assert.doesNotMatch(runtime, /host\.run\(|wsl-ubuntu|ASR_PY|whisper_worker/);
   assert.match(jobs, /adapter.transcribe\(audio,/);
   assert.match(jobs, /"asr-v3", base.bvid, base.cid, language/);

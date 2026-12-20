@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,41 @@ function stamp(seconds) {
   return (h ? pad(h) + ":" : "") + pad(m) + ":" + pad(s) + "." + pad(ms % 1000, 3);
 }
 
+// Each waiter owns its trace span and cancellation. The shared producer can
+// finish the cache even after the last waiter leaves.
+function join(entry, execution) {
+  const signal = execution?.signal;
+  return new Promise((resolve, reject) => {
+    function detach() {
+      entry.waiters.delete(waiter);
+      signal?.removeEventListener("abort", abort);
+    }
+    function abort() {
+      detach();
+      reject(signal.reason);
+    }
+    const waiter = {
+      progress: execution && AsyncLocalStorage.bind(execution.progress),
+      finish(error) {
+        detach();
+        if (error) reject(error);
+        else resolve({ ...entry.state });
+      },
+    };
+    if (signal?.aborted) return abort();
+    waiter.progress?.(progressOf(entry.state));
+    entry.waiters.add(waiter);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+function progressOf(state) {
+  const phase = state.stage;
+  if (phase === "downloading") return { phase, done: state.downloadedBytes, total: state.totalBytes, op: "bytes" };
+  if (phase === "transcribing") return { phase, done: state.processedSeconds, total: state.duration, op: "seconds" };
+  return { phase };
+}
+
 export function createAsrJobs({ cacheDir, download, loadAdapter, log }) {
   const root = path.join(cacheDir, "asr-jobs");
   function read(file) {
@@ -28,11 +64,12 @@ export function createAsrJobs({ cacheDir, download, loadAdapter, log }) {
     fs.writeFileSync(tmp, JSON.stringify(state));
     fs.renameSync(tmp, file);
   }
-  return function start(base, { language = "auto", retry = false } = {}) {
+  return function start(base, { language = "auto", retry = false, wait = true } = {}, execution) {
+    execution?.signal.throwIfAborted();
     const jobId = ["asr-v3", base.bvid, base.cid, language].join("-");
     const file = path.join(root, jobId + ".json");
     const running = active.get(file);
-    if (running) return { ...running.state };
+    if (running) return wait ? join(running, execution) : { ...running.state };
     let existing = read(file);
     if (existing?.status === "processing") {
       existing = { ...existing, status: "error", reason: "whisper_failed", error: "Host stopped before the job completed" };
@@ -49,15 +86,23 @@ export function createAsrJobs({ cacheDir, download, loadAdapter, log }) {
     }
     const initial = { ...base, jobId, status: "processing", stage: "starting", source: "whisper",
       reason: "whisper_requested", originalSubtitle: false, requestedLanguage: language, startedAt: Date.now() / 1000 };
-    const entry = { state: initial };
+    const entry = { state: initial, waiters: new Set() };
     write(file, initial);
     active.set(file, entry);
     const audio = path.join(root, jobId + ".m4a");
     function update(fields) {
       entry.state = { ...entry.state, ...fields };
-      write(file, entry.state);
+      if (entry.state.status === "processing") {
+        const progress = progressOf(entry.state);
+        for (const waiter of entry.waiters) waiter.progress?.(progress);
+      } else write(file, entry.state);
     }
-    // No apply-scoped APIs here: the persistent Host process owns the entire pipeline.
+    const result = wait ? join(entry, execution) : { ...initial };
+    function settle(error) {
+      active.delete(file);
+      if (error && !entry.waiters.size) console.error("Bilibili ASR job persistence failed:", error.message);
+      for (const waiter of entry.waiters) waiter.finish(error);
+    }
     void (async () => {
       let stage = "loading_adapter";
       const started = Date.now();
@@ -100,11 +145,10 @@ export function createAsrJobs({ cacheDir, download, loadAdapter, log }) {
         const detail = [error?.message, error?.cause?.code, error?.cause?.message].filter(Boolean).join(": ");
         update({ status: "error", stage, reason: "whisper_failed", error: detail || String(error), finishedAt: Date.now() / 1000 });
       } finally {
-        try { fs.rmSync(audio, { force: true }); }
-        finally { active.delete(file); }
+        fs.rmSync(audio, { force: true });
       }
-    })().catch(error => { active.delete(file); console.error("Bilibili ASR job persistence failed:", error.message); });
-    log?.("Whisper job started; repeat the same request for download and transcription progress.");
-    return { ...initial };
+    })().then(() => settle(), settle);
+    log?.("Whisper transcription started.");
+    return result;
   };
 }

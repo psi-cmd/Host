@@ -1,8 +1,10 @@
 DOI article reader over the operator's shared authenticated Camoufox profile.
 
-Single article: fetch(doi, opts). ACM may use poll(doi) for its eReader path.
+Await `fetch(doi, opts)` for one article, including the ACM eReader. For an explicit ACM progress snapshot use `fetch(doi,{wait:false})` and advance a pending read with `poll(doi)`.
 
-Batch article reading is autonomously scheduled. submitMany(dois,{concurrency=6,timeoutMs=60000,settleMs=5000,tickMs=500}) returns immediately. The batch continues across Host applies until completed, failed or cancelled. Retain the capability in `host.ns` to check results later. pollBatch(batchId) is observation-only; it does not advance scheduling. collectBatch(batchId) returns status while running and the ordered available results once terminal. cancelBatch(batchId) closes active pages/jobs.
+Await `fetchMany(dois,{concurrency:6,timeoutMs:60000,settleMs:5000,tickMs:500})` for a batch. Options are optional. The timeout applies per article. The returned `results` array contains `{doi,result}` entries in first-input order, with duplicates removed. Check each article's status. Host tracks the completed count. If the edit is still running, collect its execution. Cancelling the execution stops scheduling and closes its batch pages.
+
+For an independently managed batch, retain the capability in `host.ns` and call `submitMany(dois,opts)`. It returns a batch ID immediately. `pollBatch(id)` delivers newly completed items. `collectBatch(id)` returns a summary while running and the ordered available results once terminal. `cancelBatch(id)` stops that batch.
 
 Persistent caches: canonical DOI URL and normalized StructuredArticle. Raw HTML is opt-in only via keepRaw:true; reparseRaw:true consumes an existing raw snapshot if present. Only status:'ok' enters normalized cache.
 

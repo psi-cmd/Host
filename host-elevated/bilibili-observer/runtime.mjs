@@ -623,7 +623,7 @@ export async function createBilibiliCapability({ secrets, cacheDir, background }
   const startWhisper = createAsrJobs({
     cacheDir: runtimeCacheDir,
     download: downloadFullAudio,
-    log: (message) => background.apply.console()?.log(message),
+    log: (message) => background?.apply?.console()?.log(message),
   });
   const publicTranscriptState = (state, opts = {}) => {
     const { jobId, pid, startedAt, finishedAt, text, ...result } = state;
@@ -647,23 +647,23 @@ export async function createBilibiliCapability({ secrets, cacheDir, background }
 
   return {
     metadata: (video, opts = {}) => serial(() => metadata(video, opts)),
-    transcript: (video, opts = {}) =>
-      serial(async () => {
-        normalizeTranscriptRange(opts);
-        if ("fallback" in opts) throw new Error("transcript option fallback was replaced by from (whisper, original)");
-        if ("maxSyncSeconds" in opts) throw new Error("maxSyncSeconds was removed; Whisper always runs in the background");
-        const from = opts.from ?? "original";
-        if (!["whisper", "original"].includes(from)) throw new Error("from must be whisper or original");
-        const language = opts.language ?? "auto";
-        if (typeof language !== "string" || !language.trim()) throw new Error("language must be a non-empty string");
-        if (from === "whisper") {
-          if (!("auto af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi yi yo zh yue".split(" ").includes(language))) throw new Error("language must be auto or a supported Whisper language code");
-          const { p, d, pg } = await baseMeta(video, opts);
-          const base = { bvid: d.bvid, title: d.title, part: p.part, cid: pg.cid, duration: pg.duration };
-          return publicTranscriptState(await startWhisper(base, opts), opts);
-        }
-        return originalTranscript(video, opts);
-      }),
+    transcript: async (video, opts = {}) => {
+      normalizeTranscriptRange(opts);
+      if ("fallback" in opts) throw new Error("transcript option fallback was replaced by from (whisper, original)");
+      if ("maxSyncSeconds" in opts) throw new Error("maxSyncSeconds was removed; use wait:false for a progress snapshot");
+      const from = opts.from ?? "original";
+      if (!["whisper", "original"].includes(from)) throw new Error("from must be whisper or original");
+      const language = opts.language ?? "auto";
+      if (typeof language !== "string" || !language.trim()) throw new Error("language must be a non-empty string");
+      if (from === "whisper") {
+        if (!("auto af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi yi yo zh yue".split(" ").includes(language))) throw new Error("language must be auto or a supported Whisper language code");
+        const execution = background?.execution?.current();
+        const { p, d, pg } = await serial(() => baseMeta(video, opts));
+        const base = { bvid: d.bvid, title: d.title, part: p.part, cid: pg.cid, duration: pg.duration };
+        return publicTranscriptState(await startWhisper(base, opts, execution), opts);
+      }
+      return serial(() => originalTranscript(video, opts));
+    },
     frames: (video, times, opts = {}) => serial(() => grabFrames(video, times, opts)),
     audio: (video, opts = {}) => serial(() => grabAudio(video, opts)),
     searchVideos: (query, opts = {}) => serial(() => searchVideos(query, opts)),

@@ -63,3 +63,91 @@ test("fetch returns sign-in-required when the DOI resolves to an institutional s
   assert.equal(result.doi, "10.1000/example");
   assert.equal(result.resolvedUrl, signIn.url);
 });
+
+async function fakeReader({ execution, ready = true } = {}) {
+  const opened = Promise.withResolvers();
+  const pages = new Set();
+  let peak = 0;
+  const web = {
+    async newPage() {
+      let url = "about:blank";
+      const page = {
+        url: () => url,
+        isClosed: () => !pages.has(page),
+        async close() { pages.delete(page); },
+        async evaluate(fn, arg) {
+          if (typeof arg === "string") { url = arg; opened.resolve(); return; }
+          if (arg?.doi) return {
+            doi: arg.doi, title: "Article", authors: ["Author"], abstract: "Summary",
+            sections: [{ title: "Body" }], references: ["Reference"], resolvedUrl: url,
+          };
+          if (url.includes("/epdf/") && fn.toString().includes("getOutline"))
+            return { ok: true, pageCount: 2, sections: [{ title: "PDF" }] };
+          return ready;
+        },
+      };
+      pages.add(page);
+      peak = Math.max(peak, pages.size);
+      return page;
+    },
+  };
+  const host = {
+    browser: { launch: async () => web },
+    read: async () => { throw new Error("missing"); },
+    write: async () => {},
+  };
+  const doi = await create({ host, cacheDir: "fake", background: { execution: { current: () => execution } } });
+  return { doi, pages, opened: opened.promise, peak: () => peak };
+}
+
+test("fetchMany awaits ordered unique results, reports progress and closes pages", async () => {
+  const progress = [];
+  const { doi, pages, peak } = await fakeReader({
+    execution: { signal: new AbortController().signal, progress: p => progress.push(p) },
+  });
+  const a = "10.1103/PhysRevA.a", b = "10.1103/PhysRevB.b";
+  const batch = await doi.fetchMany([b, a, b], { concurrency: 1 });
+  assert.equal(batch.status, "done");
+  assert.deepEqual(batch.results.map(r => r.doi), [b, a]);
+  assert.ok(batch.results.every(r => r.result.status === "ok"));
+  assert.equal(peak(), 1);
+  assert.equal(pages.size, 0);
+  assert.deepEqual(progress.map(p => p.done), [0, 1, 2]);
+});
+
+test("ACM fetch waits for the reader and explicit polling still works", async () => {
+  const { doi, pages } = await fakeReader();
+  const result = await doi.fetch("10.1145/abc", { tickMs: 100 });
+  assert.equal(result.status, "ok");
+  assert.equal(result.pdfPageCount, 2);
+  assert.equal(pages.size, 0);
+  assert.equal((await doi.fetch("10.1145/other", { wait: false })).status, "pending");
+  assert.equal((await doi.poll("10.1145/other")).phase, "reader");
+  assert.equal((await doi.poll("10.1145/other")).status, "ok");
+  await doi.fetch("10.1145/switch", { wait: false });
+  assert.equal((await doi.fetch("10.1145/switch", { tickMs: 100 })).status, "ok");
+  assert.equal(pages.size, 0);
+});
+
+test("Host cancellation stops an awaited batch, detached batches own their cancellation", async () => {
+  const controller = new AbortController();
+  const { doi, pages, opened } = await fakeReader({
+    ready: false, execution: { signal: controller.signal, progress() {} },
+  });
+  const promise = doi.fetchMany(["10.1145/abc"], { tickMs: 5000 });
+  await opened;
+  controller.abort();
+  await assert.rejects(promise, { name: "AbortError" });
+  assert.equal(pages.size, 0);
+  const batch = await doi.submitMany(["10.1145/abc"], { tickMs: 5000 });
+  assert.equal(batch.status, "running");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await doi.pollBatch(batch.id)).active, 1);
+  assert.equal((await doi.cancelBatch(batch.id)).status, "cancelled");
+  assert.deepEqual((await doi.collectBatch(batch.id)).results, []);
+  assert.equal(pages.size, 0);
+  const timeout = await doi.submitMany(["10.1145/timeout"], { timeoutMs: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await doi.collectBatch(timeout.id)).results[0].result.status, "source-not-ready");
+  assert.equal(pages.size, 0);
+});

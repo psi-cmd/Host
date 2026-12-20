@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 const SIGN_IN_HINT='A person can sign in once in the shared Camoufox profile: await doi.openSignIn(url) shows that page in a visible window; after signing in, await doi.setHeadless(true) and fetch again with {refresh:true}.';
 const VERIFY_HINT='The publisher is showing a bot check. A person can complete it in a visible window: await doi.openSignIn(url), then await doi.setHeadless(true) and fetch again with {refresh:true}.';
 
@@ -22,7 +24,7 @@ export function annotateAccess(result){
   return result;
 }
 
-export default async ({ host, cacheDir }) => {
+export default async ({ host, cacheDir, background }) => {
   const web = await host.browser.launch({ engine: 'camoufox' });
   const CACHE_SCHEMA=1;
   if(!String(cacheDir||'').trim())throw new Error('doi-article cacheDir missing');
@@ -244,10 +246,10 @@ export default async ({ host, cacheDir }) => {
   const saveRawSnapshot=async(page,article)=>{if(!article?.doi||article.publisher==='acm'||!article.title||(!(article.sections?.length)&&String(article.abstract||'').length<200))return; let html=''; try{html=await page.content();}catch{return;} if(html.length<1000)return; const chunkSize=80000; let chunks=0; for(let i=0;i<html.length;i+=chunkSize){let end=Math.min(html.length,i+chunkSize); if(end<html.length){const c=html.charCodeAt(end-1); if(c>=0xD800&&c<=0xDBFF)end++;} await host.write(rawChunkPath(article.doi,chunks),html.slice(i,end)); chunks++; i=end-chunkSize;} await writeJson(cachePath('raw-meta',article.doi),{schema:CACHE_SCHEMA,doi:article.doi,publisher:article.publisher,resolvedUrl:article.resolvedUrl,representation:article.representation||'publisher-html',savedAt:new Date().toISOString(),chunks});};
   const loadRawArticle=async(doi)=>{const meta=await readJson(cachePath('raw-meta',doi)); if(!meta||meta.schema!==CACHE_SCHEMA||!meta.publisher||meta.publisher==='acm'||!meta.chunks)return null; let html=''; for(let i=0;i<meta.chunks;i++){try{html+=(await host.read(rawChunkPath(doi,i))).text;}catch{return null;}} if(html.length<1000)return null; const page=await web.newPage(); try{await page.route('**/*',r=>r.abort()).catch(()=>{}); const safe=html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<meta\b[^>]*http-equiv=["']?refresh["']?[^>]*>/gi,''); await page.setContent(safe,{waitUntil:'domcontentloaded',timeout:10000}); if(meta.resolvedUrl)await page.evaluate(base=>{let b=document.querySelector('base');if(!b){b=document.createElement('base');document.head?.prepend(b);}if(b)b.href=base;},meta.resolvedUrl).catch(()=>{}); const article=await parseHtml(page,meta.publisher,doi); article.status=(article.sections?.length||0)>0?'ok':'partial'; article.representation=meta.representation||'publisher-html'; finish(article); if(article.status!=='ok')return null; cache.set(doi,article); await saveNormalized(article); return article;}finally{await page.close().catch(()=>{});}};
   const pending=(job)=>{const a=job.article||{}; return {...finish(a),status:'pending',doi:job.doi,publisher:'acm',representation:'publisher-pdf-text',ticket:job.doi,phase:job.phase,readerUrl:a.readerUrl||('https://dl.acm.org/doi/epdf/'+job.doi)};};
-  const startAcm=async(doi)=>{if(cache.has(doi))return cache.get(doi); if(jobs.has(doi))return pending(jobs.get(doi)); const page=await web.newPage(); const job={doi,phase:'html',page,reader:null,article:null,navError:''}; jobs.set(doi,job); job.nav=page.evaluate((u)=>{location.href=u;},'https://dl.acm.org/doi/'+doi).catch(e=>{job.navError=String(e);}); return pending(job);};
-  const pollArticle=async(input)=>{const doi=cleanDoi(input); if(cache.has(doi))return cache.get(doi); const job=jobs.get(doi); if(!job)return {status:'not-started',doi};
+  const startAcm=async(doi, jobs)=>{ if(jobs.has(doi))return pending(jobs.get(doi)); const page=await web.newPage(); const job={doi,phase:'html',page,reader:null,article:null,navError:''}; jobs.set(doi,job); job.nav=page.evaluate((u)=>{location.href=u;},'https://dl.acm.org/doi/'+doi).catch(e=>{job.navError=String(e);}); return pending(job);};
+  const advanceAcm=async(doi, jobs)=>{ const job=jobs.get(doi); if(!job)return {status:'not-started',doi};
     // A browser restart (for example a switch to headed sign-in) closes the job's pages: start the job again.
-    if((job.phase==='html'&&job.page?.isClosed?.())||(job.phase==='reader'&&job.reader?.isClosed?.())){jobs.delete(doi); return startAcm(doi);}
+    if((job.phase==='html'&&job.page?.isClosed?.())||(job.phase==='reader'&&job.reader?.isClosed?.())){jobs.delete(doi); return startAcm(doi,jobs);}
     if(job.phase==='html'){
       const page=job.page; if(page.url()==='about:blank')return pending(job); const ready=await page.evaluate(()=>!!document.querySelector('h1')).catch(()=>false); if(!ready)return pending(job); const article=await parseHtml(page,'acm',doi); article.status='pending'; article.representation='publisher-pdf-text'; article.readerUrl='https://dl.acm.org/doi/epdf/'+doi; job.article=article; const reader=await web.newPage(); job.reader=reader; job.phase='reader'; job.readerNav=reader.evaluate((u)=>{location.href=u;},article.readerUrl).catch(e=>{job.navError=String(e);}); await page.close().catch(()=>{}); return pending(job);
     }
@@ -256,29 +258,157 @@ export default async ({ host, cacheDir }) => {
     }
     return pending(job);
   };
+  const pollArticle = async input => {
+    const doi = cleanDoi(input);
+    return cache.get(doi) ?? advanceAcm(doi, jobs);
+  };
   const batches=new Map(); let batchSeq=0;
   const BATCH_SUPPORTED=['wiley','springer','nature','ieee','acs','rsc','aip','iop','aaas','plos','frontiers','sciencedirect','cambridge','aps','oup','mdpi'];
-  const batchSummary=(b)=>({id:b.id,status:b.status,total:b.order.length,completed:b.results.size,active:b.active.size,queued:b.queue.length,concurrency:b.concurrency,createdAt:b.createdAt});
-  const batchResult=(b,doi,result)=>{if(b.results.has(doi))return; b.results.set(doi,annotateAccess(result)); b.delivery.push(doi);};
-  const preflightBatch=async(b)=>{const rest=[]; for(const doi of b.queue){let hit=null; if(!b.opts.refresh&&!b.opts.reparseRaw)hit=cache.get(doi)||await loadNormalized(doi); else if(!b.opts.refresh&&b.opts.reparseRaw)hit=await loadRawArticle(doi); if(hit)batchResult(b,doi,hit); else rest.push(doi);} b.queue=rest;};
-  const startBatchJob=async(b,doi)=>{const job={doi,startedAt:Date.now(),mode:'html',page:null,navError:'',oupRetried:false,firstUsableAt:0,lastArticle:null}; if(doi.startsWith('10.1145/')){const existed=jobs.has(doi); const r=await startAcm(doi); if(r.status!=='pending'){batchResult(b,doi,r);return;} job.mode='acm'; job.acmOwned=!existed; b.active.set(doi,job); return;} const page=await web.newPage(); job.page=page; const direct=apsDirectUrl(doi); const canonical=b.opts.ignoreCanonical?'':await loadCanonical(doi); const startUrl=direct||canonical||('https://doi.org/'+doi); job.startUrl=startUrl; try{await page.evaluate((u)=>{location.href=u;return true;},startUrl);}catch(e){job.navError=String(e);} b.active.set(doi,job);};
-  const pumpBatch=async(b)=>{while(b.status==='running'&&b.active.size<b.concurrency&&b.queue.length){const doi=b.queue.shift(); await startBatchJob(b,doi);} if(b.status==='running'&&b.results.size===b.order.length&&b.active.size===0&&b.queue.length===0){b.status='done';b.completedAt=new Date().toISOString();}};
-  const closeBatchJob=async(job)=>{if(job.mode==='html'&&job.page)await job.page.close().catch(()=>{});};
-  const finishBatchJob=async(b,job,result)=>{if(result?.status!=='ok'&&job.page&&!job.page.isClosed?.()){const gate=await inspectGate(job.page); if(gate)result={...gate,doi:job.doi};} await closeBatchJob(job); b.active.delete(job.doi); batchResult(b,job.doi,result);};
-  const inspectBatchJob=async(b,job)=>{const now=Date.now(),elapsed=now-job.startedAt,timeoutMs=b.opts.timeoutMs??60000,settleMs=b.opts.settleMs??5000; if(job.mode==='acm'){let r; try{r=await pollArticle(job.doi);}catch(e){r={status:'source-not-ready',doi:job.doi,publisher:'acm',error:String(e)};} if(r.status==='pending'&&elapsed<timeoutMs)return; if(r.status==='pending')r={...r,status:'source-not-ready',error:'batch timeout waiting for ACM eReader'}; await finishBatchJob(b,job,r); return;} const page=job.page,url=page?.url?.()||''; if(!page||url==='about:blank'){if(elapsed<timeoutMs)return; await finishBatchJob(b,job,{status:'source-not-ready',doi:job.doi,resolvedUrl:url,navError:job.navError});return;} const kind=publisherOf(url); if(!BATCH_SUPPORTED.includes(kind)){if(elapsed<timeoutMs)return; await finishBatchJob(b,job,{status:'source-not-ready',doi:job.doi,resolvedUrl:url,publisher:kind,navError:job.navError}); return;} let article=null; try{article=await parseHtml(page,kind,job.doi); finish(article);}catch(e){job.navError+=(job.navError?' | ':'')+String(e); if(elapsed<timeoutMs)return;} if(article){article.representation='publisher-html'; job.lastArticle=article; if((article.sections?.length||0)>0&&!job.firstUsableAt)job.firstUsableAt=now; if(coreFilled(article)||((article.sections?.length||0)>0&&elapsed>=settleMs)){article.status='ok'; cache.set(job.doi,article); await saveCanonical(job.doi,article.resolvedUrl||url,kind); if(b.opts.keepRaw)await saveRawSnapshot(page,article); await saveNormalized(article); await finishBatchJob(b,job,article); return;} if(kind==='oup'&&!job.oupRetried&&elapsed>=2500&&(article.sections?.length||0)===0){const clean=url.replace(/[?#].*$/,''); if(clean&&clean!==url){job.oupRetried=true; try{await page.evaluate((u)=>{location.href=u;return true;},clean);}catch(e){job.navError+=(job.navError?' | ':'')+String(e);} return;}}} if(elapsed<timeoutMs)return; if(article){article.status=(article.sections?.length||0)>0?'ok':'partial'; await saveCanonical(job.doi,article.resolvedUrl||url,kind); if(b.opts.keepRaw)await saveRawSnapshot(page,article); if(article.status==='ok'){cache.set(job.doi,article);await saveNormalized(article);} await finishBatchJob(b,job,article);return;} await finishBatchJob(b,job,{status:'source-not-ready',doi:job.doi,resolvedUrl:url,publisher:kind,navError:job.navError});};
-  let batchClockPage=null;
-  const batchSleep=async(ms)=>{if(!batchClockPage||batchClockPage.isClosed())batchClockPage=await web.newPage(); await batchClockPage.waitForTimeout(ms);};
-  const cleanupBatchJobs=async(b)=>{for(const job of [...b.active.values()]){if(job.mode==='acm'&&job.acmOwned){const aj=jobs.get(job.doi); if(aj){await aj.page?.close?.().catch(()=>{});await aj.reader?.close?.().catch(()=>{});jobs.delete(job.doi);}} await closeBatchJob(job);} b.active.clear();};
-  const startBatchRunner=(b)=>{if(b.runner||b.status!=='running')return; b.runner=(async()=>{try{while(b.status==='running'){await pumpBatch(b); if(b.status!=='running')break; const active=[...b.active.values()]; if(active.length){await Promise.all(active.map(j=>inspectBatchJob(b,j).catch(async e=>{if(b.status==='running'&&b.active.has(j.doi))await finishBatchJob(b,j,{status:'source-not-ready',doi:j.doi,error:String(e)});})));} await pumpBatch(b); if(b.status!=='running')break; const tick=Math.max(100,Math.min(5000,Number(b.opts.tickMs)||500)); await batchSleep(tick);} }catch(e){b.runnerError=String(e); if(b.status==='running'){b.status='failed'; await cleanupBatchJobs(b).catch(()=>{});} }finally{b.runnerFinishedAt=new Date().toISOString();}})();};
-  const submitMany=async(inputs,opts={})=>{if(!Array.isArray(inputs)||!inputs.length)throw new Error('submitMany requires a non-empty DOI array'); const seen=new Set(),order=[]; for(const x of inputs){const d=cleanDoi(x);if(!seen.has(d)){seen.add(d);order.push(d);}} const concurrency=Math.max(1,Math.min(16,Number(opts.concurrency)||6)); const id='batch-'+Date.now().toString(36)+'-'+(++batchSeq).toString(36); const b={id,status:'running',order,queue:[...order],active:new Map(),results:new Map(),delivery:[],concurrency,opts:{...opts},createdAt:new Date().toISOString(),runner:null}; batches.set(id,b); await preflightBatch(b); await pumpBatch(b); startBatchRunner(b); return batchSummary(b);};
+  const batchSummary = b => ({
+    ...(b.id && { id: b.id }), status: b.status, total: b.order.length,
+    completed: b.results.size, active: b.active.size, queued: b.order.length - b.next,
+    concurrency: b.concurrency, createdAt: b.createdAt,
+  });
+  const report = b => b.execution?.progress({
+    phase: 'articles', done: b.results.size, total: b.order.length, pending: b.order.length - b.next,
+  });
+  const batchResult = (b, doi, article) => {
+    if (b.results.has(doi) || b.signal.aborted) return;
+    b.results.set(doi, annotateAccess(article));
+    b.delivery?.push(doi);
+    report(b);
+  };
+  const startBatchJob = async (b, doi) => {
+    const job = { doi, startedAt: Date.now(), mode: 'html', page: null, navError: '', oupRetried: false };
+    b.active.set(doi, job);
+    if (doi.startsWith('10.1145/')) {
+      job.mode = 'acm';
+      // A caller can switch from a single polling read to an awaited read.
+      if (!b.id && jobs.has(doi) && !b.opts.refresh) {
+        b.readers.set(doi, jobs.get(doi));
+        jobs.delete(doi);
+      } else await startAcm(doi, b.readers);
+      return;
+    }
+    const direct = apsDirectUrl(doi);
+    const canonical = direct || b.opts.ignoreCanonical ? '' : await loadCanonical(doi);
+    b.signal.throwIfAborted();
+    job.page = await web.newPage();
+    b.signal.throwIfAborted();
+    const url = direct || canonical || 'https://doi.org/' + doi;
+    try { await job.page.evaluate(u => { location.href = u; }, url); }
+    catch (e) { job.navError = String(e); }
+  };
+  const closeBatchJob = async (b, job) => {
+    const reader = b.readers.get(job.doi);
+    b.readers.delete(job.doi);
+    await Promise.all([job.page, reader?.page, reader?.reader].filter(Boolean)
+      .map(page => page.close().catch(() => {})));
+    b.active.delete(job.doi);
+  };
+  const finishBatchJob = async (b, job, result) => {
+    if (result?.status !== 'ok' && job.page && !job.page.isClosed?.()) {
+      const gate = await inspectGate(job.page);
+      if (gate) result = { ...gate, doi: job.doi };
+    }
+    await closeBatchJob(b, job);
+    batchResult(b, job.doi, result);
+  };
+  const inspectBatchJob=async(b,job)=>{const now=Date.now(),elapsed=now-job.startedAt,timeoutMs=b.opts.timeoutMs??60000,settleMs=b.opts.settleMs??5000; if(job.mode==='acm'){let r; try{r=await advanceAcm(job.doi,b.readers);}catch(e){r={status:'source-not-ready',doi:job.doi,publisher:'acm',error:String(e)};} if(r.status==='pending'&&elapsed<timeoutMs)return; if(r.status==='pending')r={...r,status:'source-not-ready',error:'batch timeout waiting for ACM eReader'}; await finishBatchJob(b,job,r); return;} const page=job.page,url=page?.url?.()||''; if(!page||url==='about:blank'){if(elapsed<timeoutMs)return; await finishBatchJob(b,job,{status:'source-not-ready',doi:job.doi,resolvedUrl:url,navError:job.navError});return;} const kind=publisherOf(url); if(!BATCH_SUPPORTED.includes(kind)){if(elapsed<timeoutMs)return; await finishBatchJob(b,job,{status:'source-not-ready',doi:job.doi,resolvedUrl:url,publisher:kind,navError:job.navError}); return;} let article=null; try{article=await parseHtml(page,kind,job.doi); finish(article);}catch(e){job.navError+=(job.navError?' | ':'')+String(e); if(elapsed<timeoutMs)return;} if(article){article.representation='publisher-html'; job.lastArticle=article; if((article.sections?.length||0)>0&&!job.firstUsableAt)job.firstUsableAt=now; if(coreFilled(article)||((article.sections?.length||0)>0&&elapsed>=settleMs)){article.status='ok'; cache.set(job.doi,article); await saveCanonical(job.doi,article.resolvedUrl||url,kind); if(b.opts.keepRaw)await saveRawSnapshot(page,article); await saveNormalized(article); await finishBatchJob(b,job,article); return;} if(kind==='oup'&&!job.oupRetried&&elapsed>=2500&&(article.sections?.length||0)===0){const clean=url.replace(/[?#].*$/,''); if(clean&&clean!==url){job.oupRetried=true; try{await page.evaluate((u)=>{location.href=u;return true;},clean);}catch(e){job.navError+=(job.navError?' | ':'')+String(e);} return;}}} if(elapsed<timeoutMs)return; if(article){article.status=(article.sections?.length||0)>0?'ok':'partial'; await saveCanonical(job.doi,article.resolvedUrl||url,kind); if(b.opts.keepRaw)await saveRawSnapshot(page,article); if(article.status==='ok'){cache.set(job.doi,article);await saveNormalized(article);} await finishBatchJob(b,job,article);return;} await finishBatchJob(b,job,{status:'source-not-ready',doi:job.doi,resolvedUrl:url,publisher:kind,navError:job.navError});};
+  // One scheduler for awaited reads and explicitly detached batches. Only
+  // detached batches retain a delivery queue and a public batch handle.
+  const runBatch = async b => {
+    const { signal, opts } = b;
+    const tick = Math.max(100, Math.min(5000, Number(opts.tickMs) || 500));
+    try {
+      report(b);
+      while (b.next < b.order.length || b.active.size) {
+        signal.throwIfAborted();
+        while (b.active.size < b.concurrency && b.next < b.order.length) {
+          signal.throwIfAborted();
+          const doi = b.order[b.next++];
+          const hit = opts.refresh ? null : opts.reparseRaw ? await loadRawArticle(doi)
+            : cache.get(doi) ?? await loadNormalized(doi);
+          signal.throwIfAborted();
+          if (hit) batchResult(b, doi, hit);
+          else await startBatchJob(b, doi);
+        }
+        signal.throwIfAborted();
+        await Promise.all([...b.active.values()].map(async job => {
+          try { await inspectBatchJob(b, job); }
+          catch (error) {
+            if (!signal.aborted) await finishBatchJob(b, job, {
+              status: 'source-not-ready', doi: job.doi, error: String(error),
+            });
+          }
+        }));
+        if (b.active.size && (b.next === b.order.length || b.active.size >= b.concurrency))
+          await delay(tick, undefined, { signal });
+      }
+      b.status = signal.aborted ? 'cancelled' : 'done';
+    } catch (error) {
+      b.status = signal.aborted ? 'cancelled' : 'failed';
+      if (!signal.aborted) {
+        if (!b.id) throw error;
+        b.runnerError = String(error);
+      }
+    } finally {
+      b.next = b.order.length;
+      await Promise.all([...b.active.values()].map(job => closeBatchJob(b, job)));
+    }
+  };
+  const startBatch = (inputs, opts, detached) => {
+    if (!Array.isArray(inputs) || !inputs.length) throw new Error('Expected a non-empty DOI array');
+    const order = [...new Set(inputs.map(cleanDoi))];
+    const execution = detached ? null : background?.execution?.current();
+    const controller = execution ? null : new AbortController();
+    const b = {
+      status: 'running', order, next: 0, active: new Map(), readers: new Map(), results: new Map(),
+      concurrency: Math.max(1, Math.min(16, Math.floor(Number(opts.concurrency) || 6))),
+      opts: { ...opts }, createdAt: new Date().toISOString(), execution, controller,
+      signal: execution?.signal ?? controller.signal,
+    };
+    if (detached) {
+      b.id = 'batch-' + Date.now().toString(36) + '-' + (++batchSeq).toString(36);
+      b.delivery = [];
+      batches.set(b.id, b);
+    }
+    b.runner = runBatch(b);
+    return b;
+  };
+  const collected = b => {
+    const summary = { ...batchSummary(b), runnerError: b.runnerError || '' };
+    if (b.status === 'running') return summary;
+    return { ...summary, results: b.order.filter(doi => b.results.has(doi)).map(doi => ({ doi, result: b.results.get(doi) })) };
+  };
+  const fetchMany = async (inputs, opts = {}) => {
+    const b = startBatch(inputs, opts, false);
+    await b.runner;
+    b.signal.throwIfAborted();
+    return collected(b);
+  };
+  const submitMany = async (inputs, opts = {}) => batchSummary(startBatch(inputs, opts, true));
   const pollBatch=async(id)=>{const b=batches.get(String(id)); if(!b)return {status:'not-found',id:String(id)}; const delivered=b.delivery.splice(0).map(doi=>({doi,result:b.results.get(doi)})); return {...batchSummary(b),completedNow:delivered,runnerError:b.runnerError||''};};
-  const collectBatch=async(id)=>{const b=batches.get(String(id)); if(!b)return {status:'not-found',id:String(id)}; const summary={...batchSummary(b),runnerError:b.runnerError||''}; if(!['done','failed','cancelled'].includes(b.status))return summary; return {...summary,results:b.order.filter(doi=>b.results.has(doi)).map(doi=>({doi,result:b.results.get(doi)}))};};
-  const cancelBatch=async(id)=>{const b=batches.get(String(id)); if(!b)return {status:'not-found',id:String(id)}; if(b.status==='done'||b.status==='failed')return batchSummary(b); b.status='cancelled'; b.queue=[]; await cleanupBatchJobs(b); return batchSummary(b);};
+  const collectBatch = async id => {
+    const b = batches.get(String(id));
+    return b ? collected(b) : { status: 'not-found', id: String(id) };
+  };
+  const cancelBatch = async id => {
+    const b = batches.get(String(id));
+    if (!b) return { status: 'not-found', id: String(id) };
+    if (b.status === 'running') b.controller.abort();
+    await b.runner;
+    return batchSummary(b);
+  };
   const fetchArticle=async(input,opts={})=>{const doi=cleanDoi(input);
+    if (doi.startsWith('10.1145/') && opts.wait !== false) {
+      const batch = await fetchMany([input], opts);
+      return batch.results[0].result;
+    }
     if(!opts.refresh&&!opts.reparseRaw&&cache.has(doi))return cache.get(doi);
     if(!opts.refresh&&!opts.reparseRaw){const disk=await loadNormalized(doi);if(disk)return disk;}
     if(!opts.refresh&&opts.reparseRaw){const raw=await loadRawArticle(doi);if(raw)return raw;}
-    if(doi.startsWith('10.1145/'))return jobs.has(doi)?await pollArticle(doi):await startAcm(doi);
+    if (doi.startsWith('10.1145/')) return jobs.has(doi) ? advanceAcm(doi, jobs) : startAcm(doi, jobs);
     const page=await web.newPage();
     try{let navError=''; const direct=apsDirectUrl(doi); const canonical=opts.ignoreCanonical?'':await loadCanonical(doi); const startUrl=direct||canonical||('https://doi.org/'+doi); try{await page.goto(startUrl,{waitUntil:'domcontentloaded',timeout:18000});}catch(e){navError=String(e);} await page.waitForTimeout(opts.pageWaitMs??900); if(/linkinghub\.elsevier\.com/i.test(page.url())){await waitSemanticReady(page,{urlIncludes:'sciencedirect.com/science/article',selector:'body',minText:1,timeoutMs:5000,pollMs:120});}
       let kind=publisherOf(page.url());
@@ -290,6 +420,6 @@ export default async ({ host, cacheDir }) => {
   // Restart the shared profile headed and show url (a publisher or institution
   // sign-in, or a bot check) to a person. Afterwards call setHeadless(true).
   const openSignIn=async(url)=>{if(!url)throw new Error('openSignIn(url) needs the page to show, for example the resolvedUrl of a result.'); await web.setHeadless(false); const page=await web.newPage(); await page.goto(String(url),{waitUntil:'domcontentloaded'}).catch(()=>{}); return {status:'sign-in-open',url:page.url(),next:'After the person finishes, call setHeadless(true).'};};
-  Object.assign(web,{openSignIn,fetch:fetchArticle,poll:pollArticle,submitMany,pollBatch,collectBatch,cancelBatch,supportedPublishers:['wiley','springer','nature','ieee','acm','acs','rsc','aip','iop','aaas','plos','frontiers','sciencedirect','cambridge','aps','oup','mdpi']});
+  Object.assign(web,{openSignIn,fetch:fetchArticle,poll:pollArticle,fetchMany,submitMany,pollBatch,collectBatch,cancelBatch,supportedPublishers:['wiley','springer','nature','ieee','acm','acs','rsc','aip','iop','aaas','plos','frontiers','sciencedirect','cambridge','aps','oup','mdpi']});
   return web;
 }

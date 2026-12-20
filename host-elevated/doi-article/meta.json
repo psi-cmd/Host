@@ -1,7 +1,7 @@
 {
   "name": "doi-article",
   "summary": "Resolve a DOI through the authenticated shared browser and return a normalized structured article, using publisher HTML when available and a PDF-text fallback when needed.",
-  "usageLine": "load then fetch(doi) for one normalized article. batch / ACM poll: doc().",
+  "usageLine": "load then await fetch(doi) or fetchMany(dois) for ordered results.",
   "requires": [
     {
       "kind": "npm",

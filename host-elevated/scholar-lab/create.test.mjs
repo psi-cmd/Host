@@ -88,3 +88,21 @@ test("openSignIn restarts headed and the next search opens a fresh page", async 
   await scholar.start("q");
   assert.equal(pages.length, 3, "after the restart the adapter opens its own page again");
 });
+
+test("search waits for a result, explicit waits and polls can return pending", async () => {
+  const { host, pages } = fakeHost({ input: true });
+  const controller = new AbortController();
+  const phases = [];
+  const scholar = await create({ host, background: { execution: { current: () =>
+    ({ signal: controller.signal, progress: p => phases.push(p.phase) }) } } });
+  await scholar.signInStatus();
+  const page = pages[0];
+  let reads = 0;
+  page.evaluate = async (_, args) => args && (++reads === 3 ? { status: "ok" } : { status: "pending" });
+  assert.equal((await scholar.search("q")).status, "ok");
+  assert.deepEqual(phases, ["submitting", "waiting"]);
+  assert.equal((await scholar.followUp("more", { waitMs: 0 })).status, "pending");
+  assert.equal((await scholar.poll("more")).status, "pending");
+  page.waitForTimeout = async ms => { if (ms === 400) controller.abort(); };
+  await assert.rejects(scholar.search("cancel"), { name: "AbortError" });
+});

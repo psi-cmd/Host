@@ -32,7 +32,7 @@ export function classifyScholarPage(state = {}) {
   return scholarError('SCHOLAR_LAB_PAGE_UNAVAILABLE', 'The Scholar Labs search box did not appear (' + (details.title || details.url || 'blank page') + '). The page layout may have changed or the site may be unavailable here.', details);
 }
 
-export default async ({ host }) => {
+export default async ({ host, background }) => {
   const BASE = SCHOLAR_LABS_BASE;
   const web = await host.browser.launch({ engine: 'camoufox' });
   // The page is opened on first use and reopened after a browser restart
@@ -54,16 +54,22 @@ export default async ({ host }) => {
     };
   }).catch(() => ({ url: page.url(), input: false }));
 
-  const parse = async (question, limit = 10) => (await getPage()).evaluate(({ question, limit }) => {
+  const readTurn = (page, question, limit) => page.evaluate(({ question, limit }) => {
     const clean = s => (s || '').replace(/\s+/g, ' ').trim();
     const turns = [...document.querySelectorAll('.gs_as_cp_tr')];
     let turn;
-    if (question) turn = turns.find(t => clean(t.querySelector('.gs_as_cp_tq')?.textContent) === clean(question));
+    if (question) turn = turns.findLast(t => clean(t.querySelector('.gs_as_cp_tq')?.textContent) === clean(question));
     else {
       turn = [...turns].reverse().find(t => clean(t.querySelector('.gs_as_cp_tq')?.textContent));
       question = clean(turn?.querySelector('.gs_as_cp_tq')?.textContent);
     }
-    if (!turn) return { question: question || '', sessionUrl: location.href, status: 'pending', count: 0, results: [] };
+    const visibleMsg = root => [...root.querySelectorAll('.gs_as_cp_msg')].find(e => e.getClientRects().length > 0 && clean(e.textContent));
+    const msg = (turn && visibleMsg(turn)) || [...document.querySelectorAll('.gs_as_cp_err .gs_as_cp_msg')].find(e => e.getClientRects().length > 0 && clean(e.textContent));
+    if (!turn) {
+      if (msg) return { question, sessionUrl: location.href, status: 'error', error: clean(msg.textContent), count: 0, results: [] };
+      if (!document.querySelector('#gs_as_i_t') && document.readyState === 'complete') return null;
+      return { question: question || '', sessionUrl: location.href, status: 'pending', count: 0, results: [] };
+    }
 
     const results = [...turn.querySelectorAll('.gs_as_r')].slice(0, limit).map((card, i) => {
       const root = card.querySelector('.gs_r[data-cid]') || card.querySelector('.gs_r') || card;
@@ -92,11 +98,18 @@ export default async ({ host }) => {
     }).filter(r => r.title);
     if (results.length) return { question, sessionUrl: location.href, status: 'ok', count: results.length, results };
 
-    const visibleMsg = root => [...root.querySelectorAll('.gs_as_cp_msg')].find(e => e.getClientRects().length > 0 && clean(e.textContent));
-    const msg = visibleMsg(turn) || [...document.querySelectorAll('.gs_as_cp_err .gs_as_cp_msg')].find(e => e.getClientRects().length > 0 && clean(e.textContent));
     if (msg) return { question, sessionUrl: location.href, status: 'error', error: clean(msg.textContent), count: 0, results: [] };
     return { question, sessionUrl: location.href, status: 'pending', count: 0, results: [] };
   }, { question, limit });
+
+  const parse = async (question, limit = 10, page) => {
+    page ??= await getPage();
+    const result = await readTurn(page, question, limit);
+    if (result) return result;
+    const problem = classifyScholarPage(await inspect(page));
+    if (problem) throw problem;
+    return { question, sessionUrl: page.url(), status: 'pending', count: 0, results: [] };
+  };
 
   const open = async (page) => {
     try {
@@ -107,6 +120,7 @@ export default async ({ host }) => {
     }
   };
   const start = async (question, { newSession = true } = {}) => {
+    const signal = background?.execution?.current()?.signal;
     const page = await getPage();
     if (newSession || page.url() === 'about:blank') await open(page);
     const input = page.locator('#gs_as_i_t');
@@ -116,13 +130,15 @@ export default async ({ host }) => {
       if (error?.code) throw error;
       throw classifyScholarPage(await inspect(page)) || error;
     }
+    signal?.throwIfAborted();
     await input.fill(question);
+    signal?.throwIfAborted();
     await page.evaluate(() => document.querySelector('#gs_as_i_s')?.click());
     await page.waitForTimeout(250);
     return { question, sessionUrl: page.url(), status: 'submitted' };
   };
   const isTransientError = r => r?.status === 'error' && /^(出错了[。.!]?|Something went wrong[.!]?)$/i.test((r.error || '').trim());
-  const retryVisibleError = async () => (await getPage()).evaluate(() => {
+  const retryVisibleError = page => page.evaluate(() => {
     const clean = s => (s || '').replace(/\s+/g, ' ').trim();
     const visible = e => e.getClientRects().length > 0;
     const err = [...document.querySelectorAll('.gs_as_cp_err')].find(visible);
@@ -132,25 +148,32 @@ export default async ({ host }) => {
     retry.click();
     return true;
   });
-  const waitShort = async (question, { limit = 10, waitMs = 7000, retryTransientOnce = false } = {}) => {
+  const runTurn = async (question, newSession, { limit = 10, waitMs } = {}) => {
+    const execution = background?.execution?.current();
+    execution?.signal.throwIfAborted();
+    execution?.progress({ phase: 'submitting' });
+    await start(question, { newSession });
+    // Stay on the submitted page. A restarted browser has lost this turn.
+    const page = ownPage;
     const waitAttempt = async () => {
-      const deadline = Date.now() + waitMs;
-      let r = await parse(question, limit);
-      while (r.status === 'pending' && Date.now() < deadline) {
-        await (await getPage()).waitForTimeout(400);
-        r = await parse(question, limit);
+      const deadline = waitMs == null ? Infinity : Date.now() + Number(waitMs);
+      execution?.progress({ phase: 'waiting' });
+      for (;;) {
+        execution?.signal.throwIfAborted();
+        const result = await parse(question, limit, page);
+        const left = deadline - Date.now();
+        if (result.status !== 'pending' || !(left > 0)) return result;
+        await page.waitForTimeout(Math.min(400, left));
       }
-      return r;
     };
-    let r = await waitAttempt();
-    if (retryTransientOnce && isTransientError(r) && await retryVisibleError()) {
-      await (await getPage()).waitForTimeout(250);
-      r = await waitAttempt();
-    }
-    return r;
+    const result = await waitAttempt();
+    execution?.signal.throwIfAborted();
+    if (!isTransientError(result) || !await retryVisibleError(page)) return result;
+    await page.waitForTimeout(250);
+    return waitAttempt();
   };
-  const search = async (question, opts = {}) => { await start(question, { newSession: true }); return waitShort(question, { ...opts, retryTransientOnce: true }); };
-  const followUp = async (question, opts = {}) => { await start(question, { newSession: false }); return waitShort(question, { ...opts, retryTransientOnce: true }); };
+  const search = (question, opts) => runTurn(question, true, opts);
+  const followUp = (question, opts) => runTurn(question, false, opts);
   const poll = (question, { limit = 10 } = {}) => parse(question, limit);
   const current = (limit = 10) => parse(null, limit);
   // Sign-in state without submitting a question: signedIn true, false, or
