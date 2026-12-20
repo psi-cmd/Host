@@ -14,7 +14,7 @@ import {
   resolveReadmeFirst,
 } from "./mcp.mjs";
 import { readHostDoc } from "./docs.mjs";
-import { attachConnectedProfile, detachConnectedProfile } from "./profiles/hostlink.mjs";
+import { attachConnectedProfile, detachConnectedProfile } from "./profiles/host-link.mjs";
 import { closeAllHostSessions, runHostEdit } from "./runtime.mjs";
 import { missingRequirement } from "./testing/requirements.mjs";
 

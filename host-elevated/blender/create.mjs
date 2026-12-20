@@ -31,7 +31,7 @@ async function findExe(exe) {
     cause = error;
   }
   throw new HostError("BLENDER_EXE_MISSING",
-    `No accessible Blender executable at ${exe || root}. Install Blender, set HOST_BLENDER_EXE in secrets.env, or load blender with {exe: absolutePath} (see docs/setup/capabilities.md#blender).`,
+    `No accessible Blender executable at ${exe || root}. Install Blender, set HOST_BLENDER_EXE in secrets.env, or load blender with {exe: absolutePath} (see docs/agent-setup/capabilities.md#blender).`,
     { cause, details: { path: exe || root } });
 }
 

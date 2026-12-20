@@ -89,10 +89,10 @@ class HostGuiWorkerClient {
 
   start() {
     if (process.platform !== "win32") {
-      throw new HostError("HOST_GUI_UNAVAILABLE", "host.gui and host.desktop require Windows (see docs/setup/gui.md).");
+      throw new HostError("HOST_GUI_UNAVAILABLE", "host.gui and host.desktop require Windows (see docs/agent-setup/gui.md).");
     }
     const missing = missingGuiPackage();
-    if (missing) throw new HostError("HOST_GUI_UNAVAILABLE", `Missing ${missing}. Run bun install in ${WORKER_DIR} (see docs/setup/gui.md).`);
+    if (missing) throw new HostError("HOST_GUI_UNAVAILABLE", `Missing ${missing}. Run bun install in ${WORKER_DIR} (see docs/agent-setup/gui.md).`);
     const bun = resolveHostGuiBun();
     const child = spawn(bun, [WORKER_PATH], {
       cwd: WORKER_DIR,
@@ -115,7 +115,7 @@ class HostGuiWorkerClient {
       if (child.pid == null) {
         this.closed = true;
         if (workerClient === this) workerClient = null;
-        this.failAll(new HostError("HOST_GUI_UNAVAILABLE", `Could not start Bun (${bun}). Install Bun or set HOST_BUN_BIN (see docs/setup/gui.md). ${error.message}`, { cause: error }));
+        this.failAll(new HostError("HOST_GUI_UNAVAILABLE", `Could not start Bun (${bun}). Install Bun or set HOST_BUN_BIN (see docs/agent-setup/gui.md). ${error.message}`, { cause: error }));
       } else {
         this.failAll(error);
       }

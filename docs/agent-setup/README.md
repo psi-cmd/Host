@@ -1,6 +1,6 @@
-# Repair a missing Host dependency
+# Set up or repair a Host dependency
 
-For an agent troubleshooting a specific feature. Start with the error code or
+For an agent setting up or troubleshooting a specific feature. Start with the error code or
 the missing requirement. Open only the matching guide. For initial installation
 see the [README](../../README.md#installation). If the service itself is down,
 start with [Operations](../operations.md#verification).

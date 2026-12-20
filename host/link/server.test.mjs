@@ -1,4 +1,4 @@
-import { testLocalToken } from "../testing/hostlink-test-env.mjs";
+import { testLocalToken } from "../testing/host-link-test-env.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import http from "node:http";
@@ -9,8 +9,8 @@ import { spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 import { startHostLinkServer } from "./server.mjs";
 import { createHostApi, listConnectedProfiles, runHostEdit } from "../runtime.mjs";
-import { describeActiveHostLinkTransfers } from "../profiles/hostlink.mjs";
-import { connectFakeHostLinkRemote, fakeFileStore } from "../testing/fake-hostlink-remote.mjs";
+import { describeActiveHostLinkTransfers } from "../profiles/host-link.mjs";
+import { connectFakeHostLinkRemote, fakeFileStore } from "../testing/fake-host-link-remote.mjs";
 
 // Bootstrap URLs must come from the test's own listener, not the operator's
 // deployment origin that secrets.env may set.

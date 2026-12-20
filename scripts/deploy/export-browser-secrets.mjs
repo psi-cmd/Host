@@ -127,7 +127,7 @@ async function openBrowserCdp(baseUrl) {
   try {
     versionResponse = await fetch(base + "/json/version", { signal: AbortSignal.timeout(5000) });
   } catch (error) {
-    throw new Error(`No Chrome is listening for DevTools at ${base}. Start Chrome with --remote-debugging-port and its own --user-data-dir, sign in there, then rerun (see docs/setup/cdp.md).`, { cause: error });
+    throw new Error(`No Chrome is listening for DevTools at ${base}. Start Chrome with --remote-debugging-port and its own --user-data-dir, sign in there, then rerun (see docs/agent-setup/cdp.md).`, { cause: error });
   }
   if (!versionResponse.ok) throw new Error("Chrome CDP /json/version returned HTTP " + versionResponse.status);
   const version = await versionResponse.json();

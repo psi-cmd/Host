@@ -4,11 +4,11 @@ Start here when changing Host. For an HTTP tool call, the client reaches
 `server.mjs`, the [gateway](gateway.md) checks the mount and forwards the call
 to its MCP server. For the default `host` mount that server is `host/mcp.mjs`.
 The [Host console](host-console.md) runs the edit in a flow and can reach
-local profiles, [HostLink targets](hostlink.md) and elevated capabilities.
+local profiles, [HostLink targets](host-link.md) and elevated capabilities.
 A direct stdio client starts at `host/mcp.mjs` and skips the gateway.
 
 For implementation details, see the [error model](design/error-model.md),
-[HostLink wire protocol](design/hostlink-2.md) and
+[HostLink wire protocol](design/host-link-2.md) and
 [single-port design decision](design/single-port.md).
 
 ## Layers
@@ -82,7 +82,7 @@ The [profile registry](../host/profiles/registry.mjs) resolves a profile name
 in the following order.
 
 1. Flow-local adapters in `adapter.mjs`, including adapters created by `ssh.mjs`.
-2. Connected HostLink profiles in `hostlink.mjs`.
+2. Connected HostLink profiles in `host-link.mjs`.
 3. Remote Host profiles in `remote.mjs`.
 4. Built-in Windows and WSL shells and native Bash on Linux and macOS in `local.mjs`.
 
@@ -95,7 +95,7 @@ and keep transport-specific decisions out of the runtime.
 ### Automation and capability loading
 
 `host/automation/` contains the browser, CDP, GUI and desktop implementations.
-The [GUI worker](setup/gui.md) runs in a separate Bun process and keeps its
+The [GUI worker](agent-setup/gui.md) runs in a separate Bun process and keeps its
 own dependencies under `host/automation/gui-worker/`. The CDP profile adapter
 in `host/profiles/cdp.mjs` uses the CDP transport from this directory.
 

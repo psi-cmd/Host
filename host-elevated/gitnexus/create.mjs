@@ -304,7 +304,7 @@ export default async ({ host, backendFactory } = {}) => {
       const message = r.error?.message || err || out || ("gitnexus exited " + r.status);
       const missingCli = argv[0] === "gitnexus" && r.status === 127;
       const e = new Error(missingCli
-        ? `GitNexus CLI unavailable on ${on}. Run npm install -g gitnexus in that environment (see docs/setup/capabilities.md#gitnexus). ${message}`
+        ? `GitNexus CLI unavailable on ${on}. Run npm install -g gitnexus in that environment (see docs/agent-setup/capabilities.md#gitnexus). ${message}`
         : message);
       if (missingCli) e.code = "GITNEXUS_CLI_UNAVAILABLE";
       e.status = r.status; e.stdout = out; e.stderr = err; e.on = on; e.cwd = cwd;

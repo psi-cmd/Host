@@ -20,7 +20,7 @@ A restart keeps every handle on that profile valid, including handles held by lo
 
 ## Attach to an existing CDP target
 
-Use `host.cdp.list({port?, httpUrl?})` to discover targets on a running DevTools endpoint. The connection options also apply to `attach` and `newPage`. See [CDP prerequisites](../../docs/setup/cdp.md) for endpoint setup.
+Use `host.cdp.list({port?, httpUrl?})` to discover targets on a running DevTools endpoint. The connection options also apply to `attach` and `newPage`. See [CDP prerequisites](../../docs/agent-setup/cdp.md) for endpoint setup.
 
 - `host.cdp.attach({pageId: target.id})` selects a target by its ID from `list()`. `id` is an alias for `pageId`. An ID takes precedence over the other selectors.
 - `host.cdp.attach({url: "example.com", type: "page"})` matches a URL substring and requires one match. `type` filters by an exact target type.

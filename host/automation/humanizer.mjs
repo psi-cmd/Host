@@ -9,7 +9,7 @@ function inputPlanner() {
   return planner ??= import("@jwriter20/myuri").catch((cause) => {
     planner = undefined;
     if (cause.code !== "ERR_MODULE_NOT_FOUND") throw cause;
-    throw new HostError("HOST_BROWSER_UNAVAILABLE", "Humanized input needs @jwriter20/myuri. Run npm install in the Host repository or set host.humanize = false (see docs/setup/browser.md).", { cause });
+    throw new HostError("HOST_BROWSER_UNAVAILABLE", "Humanized input needs @jwriter20/myuri. Run npm install in the Host repository or set host.humanize = false (see docs/agent-setup/browser.md).", { cause });
   });
 }
 

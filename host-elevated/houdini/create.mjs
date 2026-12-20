@@ -225,7 +225,7 @@ def host_capture_view(w,h):
     for(const v of names.filter(n=>/^Houdini\s+\d/i.test(n)).sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}))){
       const p=path.join(root,v,"bin","houdini.exe");try{await fs.access(p);return p}catch{}
     }
-    throw new HostError("HOUDINI_EXE_MISSING","Houdini not found under "+root+". Set HOST_HOUDINI_EXE in secrets.env or pass { exe: absolutePath } to host.elevated.load(\"houdini\", ...); see docs/setup/capabilities.md.",{details:{searched:root}});
+    throw new HostError("HOUDINI_EXE_MISSING","Houdini not found under "+root+". Set HOST_HOUDINI_EXE in secrets.env or pass { exe: absolutePath } to host.elevated.load(\"houdini\", ...); see docs/agent-setup/capabilities.md.",{details:{searched:root}});
  }
  async function launch(){
     const fs=await import("node:fs/promises"),path=await import("node:path"),{spawn}=await import("node:child_process");

@@ -109,7 +109,7 @@ import {
   attachConnectedProfile as attachHostLinkProfile,
   detachConnectedProfile,
   listConnectedProfiles,
-} from "./profiles/hostlink.mjs";
+} from "./profiles/host-link.mjs";
 
 export const DEFAULT_EDIT_TIMEOUT_MS = 25_000;
 export const MAX_EDIT_TIMEOUT_MS = 30_000;

@@ -17,7 +17,7 @@ test("missing Blender installation and explicit executable give actionable error
   for (const exe of [undefined, process.env.ProgramFiles + "/blender.exe"]) {
     const blender = create({ host }, { exe });
     await assert.rejects(blender.open(), {
-      code: "BLENDER_EXE_MISSING", message: /exe: absolutePath.*docs\/setup\/capabilities\.md/,
+      code: "BLENDER_EXE_MISSING", message: /exe: absolutePath.*docs\/agent-setup\/capabilities\.md/,
     });
   }
 });

@@ -1,4 +1,4 @@
-// HostLink/2 wire protocol (docs/design/hostlink-2.md): JSON-RPC 2.0 control
+// HostLink/2 wire protocol (docs/design/host-link-2.md): JSON-RPC 2.0 control
 // messages, one per WebSocket text message, and binary messages carrying
 // shell and file bytes. This module encodes, routes and tracks requests; the
 // endpoints in server.mjs own lifetimes, timeouts and cleanup.

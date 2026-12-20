@@ -14,7 +14,7 @@ function engine() {
       native = require(OCR_NATIVE_FILE);
     } catch (error) {
       if (error?.code === "MODULE_NOT_FOUND" || error?.code === "ERR_DLOPEN_FAILED") {
-        throw new HostError("HOST_OCR_UNAVAILABLE", "Host OCR could not load its native module. The pixel-coordinate API requires Windows. Run npm run ocr:build there (see docs/setup/native.md#ocr).", { cause: error });
+        throw new HostError("HOST_OCR_UNAVAILABLE", "Host OCR could not load its native module. The pixel-coordinate API requires Windows. Run npm run ocr:build there (see docs/agent-setup/native.md#ocr).", { cause: error });
       }
       throw error;
     }

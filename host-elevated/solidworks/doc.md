@@ -19,7 +19,7 @@ return r.value;
 
 ## Dependencies and recovery
 
-See `docs/setup/capabilities.md#solidworks` for prerequisites and runtime setup. Use `host.elevated.load("solidworks", {winax: absolutePackageDirectory, exe: absoluteExe})` to override either path. The corresponding environment variables are `HOST_SW_WINAX` and `HOST_SW_EXE`.
+See `docs/agent-setup/capabilities.md#solidworks` for prerequisites and runtime setup. Use `host.elevated.load("solidworks", {winax: absolutePackageDirectory, exe: absoluteExe})` to override either path. The corresponding environment variables are `HOST_SW_WINAX` and `HOST_SW_EXE`.
 
 Dependency/connection exceptions have a capability-local code (HOST_SW_*) and details: observed failure, relevant paths, version/ABI, and runtime source/release where appropriate. For example HOST_SW_RUNTIME_UNREGISTERED indicates absent CodeBase, HOST_SW_INTEROP_VERSION identifies mismatched local assembly identities, HOST_SW_WINAX_MISSING gives the package path and ABI, HOST_SW_PYTHON_INIT reports native initialization diagnostics. Resolve the actual problem and invoke open again. If startup is incomplete, retry after the application is ready; multiple running instances are not supported. Inspect %LOCALAPPDATA%/HostSolidWorks/logs/swpy.log when loading or initializing fails.
 

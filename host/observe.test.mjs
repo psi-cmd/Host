@@ -184,7 +184,7 @@ test("missing ffmpeg affects conversions but leaves WAV passthrough available", 
   delete process.env.HOST_FFMPEG_EXE;
   assert.deepEqual(await prepareObservedAudio(decoded), [decoded]);
   await assert.rejects(prepareObservedAudio(decoded, { sampleRate: 16000 }), {
-    code: "HOST_FFMPEG_UNAVAILABLE", message: /ffmpeg.*docs\/setup\/native\.md/,
+    code: "HOST_FFMPEG_UNAVAILABLE", message: /ffmpeg.*docs\/agent-setup\/native\.md/,
   });
 });
 

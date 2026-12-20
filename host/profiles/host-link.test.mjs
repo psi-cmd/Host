@@ -7,7 +7,7 @@ import {
   hostLinkProfileDriver,
   hostLinkProfileNames,
   listConnectedProfiles,
-} from "./hostlink.mjs";
+} from "./host-link.mjs";
 
 const echo = (tag) => ({ async execute(command) { return { stdout: `${tag}:${command}` }; } });
 

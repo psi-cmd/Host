@@ -110,7 +110,7 @@ export async function cropObservedImage(decoded, crop, unit = "normalized") {
   }
   const { default: sharp } = await import("sharp").catch((cause) => {
     throw new HostError("HOST_SHARP_UNAVAILABLE",
-      `Image cropping requires sharp with its native binding. Run npm install in the Host repository (see docs/setup/native.md). ${cause.message}`,
+      `Image cropping requires sharp with its native binding. Run npm install in the Host repository (see docs/agent-setup/native.md). ${cause.message}`,
       { cause });
   });
   const image = sharp(decoded.bytes);

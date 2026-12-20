@@ -8,10 +8,10 @@ For from:"whisper", language selects the spoken language (auto, en, zh, ja, etc.
 
 Use `wait:false` only to start or inspect transcription without waiting. A `processing` snapshot includes the stage and available counters. Failed jobs return `status:"error"` with the stage and error. Pass `retry:true` to restart a failed or interrupted job.
 
-Whisper is optional. An uncached request without a configured adapter returns `unavailable` with reason `whisper_adapter_missing` and `adapterPath`. See `docs/setup/capabilities.md#bilibili-observer` for adapter setup. Original subtitles and cached results remain usable.
+Whisper is optional. An uncached request without a configured adapter returns `unavailable` with reason `whisper_adapter_missing` and `adapterPath`. See `docs/agent-setup/capabilities.md#bilibili-observer` for adapter setup. Original subtitles and cached results remain usable.
 
 `frames` and `audio` can fail with `HOST_MEDIA_TIMEOUT` when media processing exceeds its deadline, or `HOST_MEDIA_WORKER_FAILED` when its process exits before returning a result.
 
 Discovery methods normalize VideoCandidate {bvid,title,owner,duration,pubdate,stats,source}. Normal operation never navigates or reads a Bilibili page and never attaches Chrome CDP. Read-only access only; no likes, coins, favorites, follows, comments, or other account writes. closeTab is a compatibility no-op.
 
-For login-only content use `npm run secrets:chrome` with a signed-in debug Chrome (see `docs/setup/cdp.md`), or configure `BILIBILI_COOKIE`, `BILI_COOKIE`, `BILIBILI_SESSDATA` or `SESSDATA` in `secrets.env`. After refreshing credentials reload the capability.
+For login-only content use `npm run secrets:chrome` with a signed-in debug Chrome (see `docs/agent-setup/cdp.md`), or configure `BILIBILI_COOKIE`, `BILI_COOKIE`, `BILIBILI_SESSDATA` or `SESSDATA` in `secrets.env`. After refreshing credentials reload the capability.

@@ -46,7 +46,7 @@
       ],
       "optional": true,
       "hint": "Without a signed-in YouTube cookie, age-restricted or login-gated videos are unavailable. Run npm run secrets:youtube or set YOUTUBE_COOKIE in secrets.env.",
-      "doc": "docs/setup/cdp.md"
+      "doc": "docs/agent-setup/cdp.md"
     }
   ]
 }

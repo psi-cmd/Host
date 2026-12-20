@@ -156,7 +156,7 @@ upgrades. Response bodies, redirects and cookie paths stay unchanged.
 
 The default Host integration forwards `/host-link` to a sidecar started by Host
 on port 8792 (`HOST_LINK_HTTP_PORT`). Defining your own forward for that path
-replaces the default. See [HostLink bootstrap endpoints](hostlink.md#bootstrap-endpoints).
+replaces the default. See [HostLink bootstrap endpoints](host-link.md#bootstrap-endpoints).
 
 <details>
 <summary>Optional example — forward Pi Web from WSL, including its absolute asset paths</summary>

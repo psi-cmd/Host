@@ -74,8 +74,8 @@ All of them change in one step:
 | Host server | `host/link/rpc.mjs`, `host/link/server.mjs`, `host/profiles/file-ops.mjs`, `host/link/endpoint.mjs` | `ws` message API | `websocket-stream.mjs` is deleted |
 | PowerShell shell | `host/link/scripts/connect.ps1.tmpl` | .NET `ClientWebSocket` | `Options.AddSubProtocol`, binary messages |
 | POSIX shell | `connect.sh.tmpl` + `websocket-bridge.py` | hand-written, Python stdlib only | subprotocol header, opcode 2 |
-| Windows native (cmd, WinPE/WinRE) | `host/link/native/hostlink-windows.c` | WinHTTP | rebuilt here with MinGW as `windows-x86_64.v4.exe` |
-| macOS native | `host/link/native/hostlink-darwin.m` | `NSURLSessionWebSocketTask` | built on a Mac as `darwin-arm64.v4` and `darwin-x86_64.v4` |
+| Windows native (cmd, WinPE/WinRE) | `host/link/native/host-link-windows.c` | WinHTTP | rebuilt here with MinGW as `windows-x86_64.v4.exe` |
+| macOS native | `host/link/native/host-link-darwin.m` | `NSURLSessionWebSocketTask` | built on a Mac as `darwin-arm64.v4` and `darwin-x86_64.v4` |
 | JavaScript execution | `host/link/exec-bootstrap.mjs` | built-in `WebSocket` | `new WebSocket(url, ["hostlink.v2"])` |
 | Python execution | `host/link/exec-python-bootstrap.mjs` | hand-written, Python stdlib only | as the POSIX bridge |
 | Wolfram execution | `host/link/exec-wolfram-bootstrap.mjs`, `host/link/http-exec.mjs` | none: HTTPS long-poll | see Wolfram |
@@ -363,7 +363,7 @@ The HTTP transport carries no binary data; execution results are JSON.
   POSIX). The JavaScript and Python execution bootstraps run in
   `host/link/server.test.mjs`. `host/link/rpc.test.mjs` covers backpressure,
   lanes, interruption and cancellation on the Host side, and
-  `host/testing/fake-hostlink-remote.mjs` is the scriptable remote the server
+  `host/testing/fake-host-link-remote.mjs` is the scriptable remote the server
   tests use.
 - The macOS native helper and the POSIX bridge's shells were checked by hand
   on a Mac (macOS 15, arm64): runs, concurrent runs, consoles, exact-byte and

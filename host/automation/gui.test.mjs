@@ -26,7 +26,7 @@ test("GUI startup identifies the missing prerequisite and setup guide", async (t
   });
   await assert.rejects(createHostGuiApi().status(), (error) => {
     assert.equal(error.code, "HOST_GUI_UNAVAILABLE");
-    assert.match(error.message, /docs\/setup\/gui\.md/);
+    assert.match(error.message, /docs\/agent-setup\/gui\.md/);
     assert.match(error.message, process.platform === "win32" ? /@bun-win32\/user32.*bun install/ : /Windows/);
     return true;
   });

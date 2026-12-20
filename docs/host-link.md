@@ -45,7 +45,7 @@ templates from `host/link/scripts/` on demand. Changes take effect on the next r
 
 ## Transport
 
-The wire protocol is HostLink/2, specified in [design/hostlink-2.md](design/hostlink-2.md): a WebSocket with the `hostlink.v2` subprotocol, one JSON-RPC 2.0 message per text message, and bytes (shell I/O, file contents) in binary messages that start with a kind byte and a 32-bit channel. The first message is a `hostlink.hello` request naming the profile and its kind. A connection without the subprotocol is refused with HTTP 426; HostLink/1 clients are not accepted. The Host side is `host/link/rpc.mjs` (one request table per connection) and `host/link/server.mjs`.
+The wire protocol is HostLink/2, specified in [design/host-link-2.md](design/host-link-2.md): a WebSocket with the `hostlink.v2` subprotocol, one JSON-RPC 2.0 message per text message, and bytes (shell I/O, file contents) in binary messages that start with a kind byte and a 32-bit channel. The first message is a `hostlink.hello` request naming the profile and its kind. A connection without the subprotocol is refused with HTTP 426; HostLink/1 clients are not accepted. The Host side is `host/link/rpc.mjs` (one request table per connection) and `host/link/server.mjs`.
 
 HostLink is multiplexed, not scheduler-owning. Independent logical operations stay in flight concurrently on one connection; the link correlates messages by request id or channel and imposes no global execution queue. Ordering is preserved only where the logical operation needs it, such as the bytes of one shell stream. A target runtime may still serialize work through its own event loop, UI-thread rule, kernel scheduler or explicit dispatcher.
 

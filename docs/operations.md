@@ -153,10 +153,10 @@ commands on it. The following steps use the default pairing mode.
    `npm run host:approve -- <code>`.
 4. Ask your agent to run `return host.profiles.list()` in a Host edit.
    Look for `lab-pc`. If it is missing, check the connecting terminal and
-   [authentication mode](hostlink.md#authentication).
+   [authentication mode](host-link.md#authentication).
 
 Use `npm run host:approve -- --forget lab-pc` to remove the saved device key.
-See [HostLink](hostlink.md#bootstrap-endpoints) for interactive runtimes.
+See [HostLink](host-link.md#bootstrap-endpoints) for interactive runtimes.
 
 ## Connect to a remote Host
 
@@ -182,7 +182,7 @@ deletes its local credential. Revoke the token separately on the issuing gateway
 - `.cache/host-apply/history.jsonl` — [Host apply history](host-console.md#protocol-history), including source code and result previews. Restrict access to the log and its archives.
 - `.cache/host-mail/history.jsonl` — persistent Host receive-mail history.
 - `.cache/host-elevated/<name>/` — ignored project capability runtime data.
-- `.cache/browser-profiles/<engine>/<name>/` — `host.browser` profiles (cookies, logins); `main` is the default. See [browser profile locations](setup/browser.md#browser-profiles).
+- `.cache/browser-profiles/<engine>/<name>/` — `host.browser` profiles (cookies, logins); `main` is the default. See [browser profile locations](agent-setup/browser.md#browser-profiles).
 - `secrets.env` — deployment settings and credentials. The [local token](#local-token) has its own file.
 
 Authorization codes are short-lived and stay in memory. The gateway uses `MCP_PUBLIC_ORIGIN` for public URLs. Older deployments can supply `MCP_SERVER_URL`, `MCP_PUBLIC_URL` or `MCP_OAUTH_ISSUER_URL` as fallbacks. Only their origin is used.
@@ -206,4 +206,4 @@ The gateway passes the W3C trace context to Host in each request's `_meta`, so o
 | No HTTP response | Open `http://127.0.0.1:10820/healthz` on the service machine. Check the listener and startup log. |
 | HTTP works but tools are missing | Look for `gateway MCP health [host] UP` in the log. The listener starts before catalog warmup. Confirm the client selected `scope=host`. |
 | The client lists tools but a call fails | Try the [first flow](../README.md#try-your-first-flow). Check the [apply history](host-console.md#protocol-history) for the flow ID. |
-| Only one feature fails | Give the error and the [dependency repair guide](setup/README.md) to the agent working on that machine. |
+| Only one feature fails | Give the error and the [dependency setup guide](agent-setup/README.md) to the agent working on that machine. |

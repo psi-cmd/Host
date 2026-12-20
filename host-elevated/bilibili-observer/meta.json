@@ -28,7 +28,7 @@
       ],
       "optional": true,
       "hint": "Without a Bilibili login cookie, subtitles that need login are unavailable. Run npm run secrets:chrome or set BILIBILI_SESSDATA in secrets.env.",
-      "doc": "docs/setup/cdp.md"
+      "doc": "docs/agent-setup/cdp.md"
     }
   ]
 }

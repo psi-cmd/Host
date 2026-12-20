@@ -12,4 +12,4 @@ const ocr = await host.ocr(png);
 return { text: ocr.text, firstWord: ocr.words[0] };
 ```
 
-Windows OCR does not provide calibrated confidence scores. Check uncertain words against the image. For missing OCR components, see `docs/setup/native.md#ocr`.
+Windows OCR does not provide calibrated confidence scores. Check uncertain words against the image. For missing OCR components, see `docs/agent-setup/native.md#ocr`.

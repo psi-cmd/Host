@@ -2,7 +2,7 @@
 
 Writes are performed as the logged-in Telegram **user**, not as a bot. This capability does not join chats, forward messages, mark messages as read, or subscribe to updates. It uses Telegram's server-side search; Agent semantic relevance ranking remains outside the capability.
 
-For first-time setup see `docs/setup/capabilities.md#telegram`. If the session expires or the key is revoked, have the operator run `npm run telegram:login` in a terminal. A configured `TELEGRAM_SESSION` takes precedence over the new login.
+For first-time setup see `docs/agent-setup/capabilities.md#telegram`. If the session expires or the key is revoked, have the operator run `npm run telegram:login` in a terminal. A configured `TELEGRAM_SESSION` takes precedence over the new login.
 
 Load via `host.ns.tg = await host.elevated.load("telegram")`. Startup is lazy; `status()` does not contact Telegram. **Before reloading an already-connected capability, call `await host.ns.tg.disconnect()` first**. Do not open multiple clients using the same session concurrently: Telegram can invalidate the shared auth key (`AuthKeyDuplicatedError`), requiring interactive login again. Coordinate session ownership across active Host flows.
 

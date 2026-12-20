@@ -104,7 +104,7 @@ Host with the shells you already have.
 - **Direct stdio** is available for isolated use. Configure the client to run
   `node host/mcp.mjs` from this directory. Each launch starts its own Host.
 - **Optional features** can be added as needed. If a dependency is missing,
-  point the agent at the [setup guides](docs/setup/README.md) for that feature.
+  point the agent at the [setup guides](docs/agent-setup/README.md) for that feature.
 
 ## Features
 
@@ -267,7 +267,7 @@ Host Link makes an existing execution environment accessible to Host over an out
 
 Potential uses include browser JavaScript, scientific application sessions such as PyMOL, Blender and Houdini, remote system recovery under complex network conditions, embedded Linux, and Android Termux. Some targets require application-specific dispatchers or platform adapters.
 
-Mathematica is one working example. The [Wolfram Language connector](docs/hostlink.md#wolfram-language) uses HTTPS long polling to receive code and return results from a running kernel. For other languages with networking libraries, ask an agent to explore how to adapt this approach to your runtime.
+Mathematica is one working example. The [Wolfram Language connector](docs/host-link.md#wolfram-language) uses HTTPS long polling to receive code and return results from a running kernel. For other languages with networking libraries, ask an agent to explore how to adapt this approach to your runtime.
 
 To connect a machine back to this service, follow [Pair a HostLink target](docs/operations.md#pair-a-hostlink-target).
 If the other machine already runs Host, you can instead [connect to a remote Host](docs/operations.md#connect-to-a-remote-host)
@@ -359,7 +359,7 @@ Selected real workflows from Host's execution history. Each case study includes 
 | [Investigating and extending the SolidWorks API](docs/examples/solidworks-api-investigation.md) | Live COM probes, geometry validation, wrapper development and deployed regression tests |
 | [Listening, analyzing and refining a MIDI arrangement](docs/examples/audio-midi-refinement.md) | Audio observations, source acquisition, perceptual feedback and MIDI object edits |
 | [Coordinating agents through Host Mail](docs/examples/multi-agent-mail.md) | Cross-client flow identities, subscriptions and bidirectional messaging |
-| [Repairing a remote Host Link connection](docs/examples/hostlink-remote-recovery.md) | Remote execution, cross-platform diagnosis, connector replacement and regression tests |
+| [Repairing a remote Host Link connection](docs/examples/host-link-remote-recovery.md) | Remote execution, cross-platform diagnosis, connector replacement and regression tests |
 | [Recovering an unbootable Windows workstation](docs/examples/windows-boot-recovery.md) | Rescue and recovery environments as profiles, snapshot rollback with a dry run, offline registry edits and crash-dump analysis |
 | [Improving Host's GUI capability from execution history](docs/examples/capability-evolution-gui.md) | Historical usage analysis, defect reproduction, API and documentation improvements |
 
@@ -376,7 +376,7 @@ Coming soon: a case study with StrataRE.
 | Connecting MCP servers | [Gateway](docs/gateway.md) explains mounts, scopes and forwarding. |
 | Understanding a session | [Host console](docs/host-console.md) explains flow state, restarts and execution history. |
 | An agent using Host | `README_FIRST()` supplies the [runtime manual](skills/host/README.md). Use `host.doc(topic)` or `host.elevated.doc(name)` for API details. |
-| An agent fixing a missing dependency | [Setup](docs/setup/README.md) maps the error or missing feature to the relevant repair steps. |
+| An agent fixing a missing dependency | [Setup](docs/agent-setup/README.md) maps the error or missing feature to the relevant repair steps. |
 | Contributing code | [Architecture](docs/architecture.md) maps the layers and links to implementation and protocol references. |
 
 ## Development

@@ -126,7 +126,7 @@ export function createClaudeCapability({ host, channelRegistry = null } = {}) {
     if (!requested) throw new TypeError("Claude self requires { channelId } on first binding.");
     const registration = resolveChannel(requested);
     if (!registration) {
-      const error = new Error(`Claude channel ${JSON.stringify(requested)} is not registered. Start the local host-mail-channel and pair with the current channel ID (see docs/setup/capabilities.md#claude).`);
+      const error = new Error(`Claude channel ${JSON.stringify(requested)} is not registered. Start the local host-mail-channel and pair with the current channel ID (see docs/agent-setup/capabilities.md#claude).`);
       error.code = "CLAUDE_CHANNEL_UNAVAILABLE";
       throw error;
     }

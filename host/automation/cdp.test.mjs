@@ -188,5 +188,5 @@ test("host.cdp reports HOST_CDP_UNAVAILABLE when no browser listens on the port"
   const { port } = server.address();
   await new Promise((resolve) => server.close(resolve));
   const { listHostCdpTargets } = await import("./cdp.mjs");
-  await assert.rejects(() => listHostCdpTargets({ port }), (error) => error.code === "HOST_CDP_UNAVAILABLE" && /docs\/setup\/cdp\.md/.test(error.message));
+  await assert.rejects(() => listHostCdpTargets({ port }), (error) => error.code === "HOST_CDP_UNAVAILABLE" && /docs\/agent-setup\/cdp\.md/.test(error.message));
 });

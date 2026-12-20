@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { listHostEnvironments } from "../environments.mjs";
 import { normalizeDynamicProfile } from "./adapter.mjs";
-import { attachConnectedProfile, detachConnectedProfile } from "./hostlink.mjs";
+import { attachConnectedProfile, detachConnectedProfile } from "./host-link.mjs";
 import {
   assertFlowProfileNameFree,
   capabilityMissing,

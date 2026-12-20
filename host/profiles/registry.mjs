@@ -1,7 +1,7 @@
 import { HostError } from "../errors.mjs";
 import { listHostEnvironments, listUnavailableHostEnvironments, localProfileName } from "../environments.mjs";
 import { adapterProfileDriver } from "./adapter.mjs";
-import { hostLinkProfileDriver, hostLinkProfileNames, listConnectedProfiles } from "./hostlink.mjs";
+import { hostLinkProfileDriver, hostLinkProfileNames, listConnectedProfiles } from "./host-link.mjs";
 import { localProfileDriver, localProfileInfo } from "./local.mjs";
 import { listRemoteHostProfiles, remoteHostProfileDriver } from "./remote.mjs";
 

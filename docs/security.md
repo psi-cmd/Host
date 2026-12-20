@@ -15,7 +15,7 @@ Host runs code. Anyone who can call the `host` mount, or any mount that reaches 
 - **Forwarded services.** Each [HTTP forward](gateway.md#http-and-websocket-forwarding)
   exposes a separate service. Review its authentication before publishing
   the route. MCP token checks apply to the MCP endpoint.
-- **HostLink remotes.** A remote machine that joins through the gateway must show a pairing code that you approve on the Host machine, or send `HOST_LINK_PASSWORD`. A paired remote gets a device key for its profile name only, so another connection cannot take over that name. Connections that present the local token need nothing. See [HostLink authentication](hostlink.md#authentication).
+- **HostLink remotes.** A remote machine that joins through the gateway must show a pairing code that you approve on the Host machine, or send `HOST_LINK_PASSWORD`. A paired remote gets a device key for its profile name only, so another connection cannot take over that name. Connections that present the local token need nothing. See [HostLink authentication](host-link.md#authentication).
 
 ## What the deployer owns
 

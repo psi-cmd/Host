@@ -1,4 +1,4 @@
-import "../testing/hostlink-test-env.mjs";
+import "../testing/host-link-test-env.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { startHostLinkServer } from "./server.mjs";
 import { listConnectedProfiles } from "../runtime.mjs";
-import { connectFakeHostLinkRemote } from "../testing/fake-hostlink-remote.mjs";
+import { connectFakeHostLinkRemote } from "../testing/fake-host-link-remote.mjs";
 
 async function waitFor(predicate, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;

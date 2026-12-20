@@ -17,7 +17,7 @@ test("a missing Houdini installation gives an actionable error", async (t) => {
   process.env.ProgramFiles = fileURLToPath(new URL("./missing-programs", import.meta.url));
   delete process.env.HOST_HOUDINI_EXE;
   const houdini = create({ host: { profiles: { list: () => [] } }, cacheDir: os.tmpdir() });
-  await assert.rejects(houdini.open(), { code: "HOUDINI_EXE_MISSING", message: /HOST_HOUDINI_EXE.*exe: absolutePath.*docs\/setup\/capabilities\.md/ });
+  await assert.rejects(houdini.open(), { code: "HOUDINI_EXE_MISSING", message: /HOST_HOUDINI_EXE.*exe: absolutePath.*docs\/agent-setup\/capabilities\.md/ });
 });
 
 test("open reuses a connected houdini-py profile and registers the image serializers once", async () => {
