@@ -312,7 +312,7 @@ The default history path is `.cache/host-apply/history.jsonl` under the operator
 
 Reference integrations demonstrate the same runtime across different domains.
 
-| Included in the current repository | Description |
+| Capabilities | Description |
 | --- | --- |
 | [YouTube](host-elevated/youtube-observer/) | Captions, video frames and short audio clips. |
 | [Bilibili](host-elevated/bilibili-observer/) | Video search, subtitles, frames and audio; speech-to-text fallback. |
@@ -327,9 +327,6 @@ Reference integrations demonstrate the same runtime across different domains.
 | [SolidWorks](host-elevated/solidworks/) | Programmatic CAD modeling and inspection through a connected Python environment. |
 | [Audio Analysis](host-elevated/audio-analysis/) | Audio editing and analysis, auditioning WAV variants and MIDI editing. |
 | [Figma](host-elevated/figma/) | Inspect and edit design documents in the local Figma application. |
-
-| Additional integrations planned for public release | Description |
-| --- | --- |
 | StrataRE | Details to come. |
 
 The catalog is not fixed. An agent can add a capability when a user needs one, as described below, so an installation may hold more than this list; `host.elevated.list()` shows what it actually has.
