@@ -17,7 +17,7 @@ import {
   toolAllowedByExport,
 } from "../gateway/mcp/config.mjs";
 import { normalizeScopeList, registerMountScopes } from "../gateway/config.mjs";
-import { missingToolScopeForMcpBody } from "../gateway/tools-server.mjs";
+import { missingToolScopeForMcpBody, requireToolScope } from "../gateway/tools-server.mjs";
 import {
   callGatewayTool,
   callGatewayToolInScopes,
@@ -38,6 +38,16 @@ import { Client, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { missingRequirement } from "../host/testing/requirements.mjs";
+
+// Exercise the same route selection and grant check as tools/call. Direct
+// callGatewayTool is for tests that need raw transport errors or no listing.
+function callInScope(scope, name, args = {}) {
+  const ctx = { http: { authInfo: { scopes: [scope] } } };
+  return callGatewayToolInScopes(name, args, {
+    exposedScopes: [scope],
+    requireScope: selected => requireToolScope(ctx, selected, { enabled: true }),
+  });
+}
 
 test("default gateway MCP paths remain anchored at the repository root", () => {
   const expectedConfig = fileURLToPath(new URL("../gateway_mcp.json", import.meta.url));
@@ -404,7 +414,7 @@ test("gateway lists, filters, overrides, and calls upstream tools", async () => 
     assert.equal(tools[0].title, "Echo");
     assert.equal(tools[0].description, "Echo via gateway");
 
-    const result = await callGatewayTool("local.fake", "echo_text", { text: "hello" });
+    const result = await callInScope("local.fake", "echo_text", { text: "hello" });
     assert.match(JSON.stringify(result), /hello/);
 
     const listed = await listGatewayTools({ exposedScopes: ["local.fake"], enabledAuth: false });
@@ -529,10 +539,10 @@ test("cold candidates load concurrently and the resolved route still requires it
   const calls = t.mock.method(Client.prototype, "request");
   const result = await callGatewayToolInScopes("hidden_tool", {}, {
     exposedScopes,
-    requireScope(scope) { if (scope !== "a") throw new Error("missing grant for " + scope); },
+    requireScope: scope => requireToolScope({ http: { authInfo: { scopes: ["a"] } } }, scope, { enabled: true }),
   });
   assert.equal(result.isError, true);
-  assert.match(result.content[0].text, /missing grant for b/);
+  assert.match(result.content[0].text, /missing required scope "b"/);
   assert.ok(!calls.mock.calls.some(call => call.arguments[0].method === "tools/call"));
   assert.equal(missingToolScopeForMcpBody(body, ["a"], exposedScopes), "b");
 });
@@ -598,7 +608,8 @@ test("toolOverrides name and argMap remap list and call", async () => {
     assert.equal(tools[0].inputSchema.properties.edit.type, "string");
     assert.equal(Boolean(tools[0].inputSchema.properties.code), false);
 
-    const result = await callGatewayTool("local.rename", "figma_apply", {
+    await assert.rejects(callInScope("local.rename", "run_code"), /Tool run_code not found/);
+    const result = await callInScope("local.rename", "figma_apply", {
       edit: "const rect = figma.createRectangle(); return { id: rect.id };",
       timeout: 8000,
     });
@@ -627,7 +638,9 @@ test("gateway rejects non-exported tool calls", async () => {
     };
     setGatewayMcpSources([source]);
     registerMountScopes([source.scope]);
-    await assert.rejects(() => callGatewayTool("local.fake2", "hidden_tool", {}), /not exported/);
+    await assert.rejects(callInScope(source.scope, "hidden_tool"), /Tool hidden_tool not found/);
+    // The direct path must enforce the allowlist even when bypassing the catalog.
+    await assert.rejects(callGatewayTool(source.scope, "hidden_tool"), /not exported/);
   } finally {
     await closeAllGatewaySessions();
     setGatewayMcpSources([]);
@@ -733,7 +746,7 @@ test("gateway lists and calls a stdio upstream", async () => {
     const tools = await listGatewayToolsForScope("local.stdio", { forceRefresh: true });
     assert.equal(tools.length, 1);
     assert.equal(tools[0].name, "echo_stdio");
-    const result = await callGatewayTool("local.stdio", "echo_stdio", { text: "hi" });
+    const result = await callInScope("local.stdio", "echo_stdio", { text: "hi" });
     assert.match(JSON.stringify(result), /stdio:hi/);
   } finally {
     await closeAllGatewaySessions();
@@ -772,13 +785,13 @@ test("a media-style scope shares its owner's process but exposes only its own to
     assert.equal(listings.mock.callCount(), 1);
     assert.deepEqual(health.map(row => row.tools), [["remember_stdio"], ["recall_stdio"]]);
     assert.deepEqual(mediaTools.map((tool) => tool.name), ["recall_stdio"]);
-    await callGatewayTool("local.owner", "remember_stdio", { text: "same-process" });
-    const result = await callGatewayTool("local.media", "recall_stdio", {});
+    await callInScope("local.owner", "remember_stdio", { text: "same-process" });
+    const result = await callInScope("local.media", "recall_stdio", {});
     assert.match(result.content[0].text, /^same-process:\d+$/);
     assert.equal(fs.readFileSync(starts, "utf8").trim().split(/\r?\n/).length, 1);
     await assert.rejects(
-      () => callGatewayTool("local.media", "remember_stdio", { text: "forbidden" }),
-      /not exported/,
+      () => callInScope("local.media", "remember_stdio", { text: "forbidden" }),
+      /Tool remember_stdio not found/,
     );
     const restarted = await restartGatewayMcpSessions({ scopes: "local.media" });
     assert.equal(restarted.ok, true);
@@ -811,9 +824,9 @@ test("a sharing scope forwards its upstreamMeta as tools/call _meta", async () =
   registerMountScopes(sources.map((source) => source.scope));
   setGatewayMcpSources(sources);
   try {
-    const owner = await callGatewayTool("local.owner", "meta_stdio", {});
+    const owner = await callInScope("local.owner", "meta_stdio", {});
     assert.equal(JSON.parse(owner.content[0].text)?.["host/realm"], undefined);
-    const lab = await callGatewayTool("local.lab", "meta_stdio", {});
+    const lab = await callInScope("local.lab", "meta_stdio", {});
     assert.deepEqual(JSON.parse(lab.content[0].text)["host/realm"], realm["host/realm"]);
   } finally {
     await closeAllGatewaySessions();
@@ -1112,7 +1125,7 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
     assert.match(apply.inputSchema.properties.edit.description, /seek\(patterns/);
     assert.equal(readme.inputSchema.properties.id.type, "string");
 
-    const skill = await callGatewayTool("host", "README_FIRST", {});
+    const skill = await callInScope("host", "README_FIRST", {});
     const skillText = JSON.stringify(skill);
     const readmeFlow = skillText.match(/Host flow id: (h[0-9a-f]{8})/)?.[1];
     assert.match(readmeFlow, /^h[0-9a-f]{8}$/);
@@ -1130,7 +1143,7 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
     assert.doesNotMatch(skillText, /persistent realm/);
     assert.doesNotMatch(skillText, /persist \(opt-in\)/);
 
-    const compactReadme = await callGatewayTool("host", "README_FIRST", { id: readmeFlow });
+    const compactReadme = await callInScope("host", "README_FIRST", { id: readmeFlow });
     const compactReadmeText = JSON.stringify(compactReadme);
     assert.match(compactReadmeText, /pinned invariants only/);
     assert.match(compactReadmeText, /Pinned invariants/);
@@ -1139,7 +1152,7 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
     assert.equal(compactReadme.content[0].text.split("\n\n").slice(1).join("\n\n"), pinnedSection);
     assert.doesNotMatch(compactReadmeText, /console\.log\(r\.stdout\)/);
 
-    const topicResult = await callGatewayTool("host", "host_apply", {
+    const topicResult = await callInScope("host", "host_apply", {
       id: readmeFlow,
       edit: 'return { tasks: host.doc("tasks"), messaging: host.doc("messaging") };',
     });
@@ -1148,7 +1161,7 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
     assert.match(topicPayload.value.tasks, /producerFlowId/);
     assert.match(topicPayload.value.messaging, /mail:\[\{from,text\}\]/);
 
-    const onboardedApply = await callGatewayTool("host", "host_apply", {
+    const onboardedApply = await callInScope("host", "host_apply", {
       id: readmeFlow,
       edit: "return { flow: host.id, onboarded: true };",
     });
@@ -1156,7 +1169,7 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
     assert.equal(onboardedPayload.id, readmeFlow);
     assert.equal(onboardedPayload.value.onboarded, true);
 
-    const result = await callGatewayTool("host", "host_apply", {
+    const result = await callInScope("host", "host_apply", {
       edit: "return { ping: true, kind: host.kind, flow: host.id };",
     });
     const payload = JSON.parse(result.content[0].text);
@@ -1164,7 +1177,7 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
     assert.equal(payload.value.ping, true);
     assert.equal(payload.value.flow, payload.id);
 
-    const again = await callGatewayTool("host", "host_apply", {
+    const again = await callInScope("host", "host_apply", {
       id: payload.id,
       edit: "return { flow: host.id };",
     });
@@ -1172,12 +1185,12 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
     assert.equal(resumed.id, payload.id);
     assert.equal(resumed.value.flow, payload.id);
 
-    const peer = await callGatewayTool("host", "host_apply", {
+    const peer = await callInScope("host", "host_apply", {
       edit: `return host.message(${JSON.stringify(payload.id)}, "gateway peer correction");`,
     });
     const peerPayload = JSON.parse(peer.content[0].text);
     assert.deepEqual(peerPayload.value, { from: peerPayload.id, to: payload.id, queued: true });
-    const withMessage = await callGatewayTool("host", "host_apply", {
+    const withMessage = await callInScope("host", "host_apply", {
       id: payload.id,
       edit: "return { flow: host.id, afterPeer: true };",
     });
@@ -1185,7 +1198,7 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
     assert.equal(withMessagePayload.value.afterPeer, true);
     assert.deepEqual(withMessagePayload.mail, [{ from: peerPayload.id, text: "gateway peer correction" }]);
 
-    const sought = await callGatewayTool("host", "host_apply", {
+    const sought = await callInScope("host", "host_apply", {
       id: payload.id,
       edit: `return ${JSON.stringify(`${"before\n".repeat(80)}gateway needle\n${"after\n".repeat(80)}`)}.seek("gateway needle", { maxChars: 300 });`,
     });
@@ -1204,7 +1217,7 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
         "! <EOF>",
         "return { status: shot.status, stdout: shot.stdout };",
       ].join("\n");
-      const rawResult = await callGatewayTool("host", "host_apply", { edit: rawSource });
+      const rawResult = await callInScope("host", "host_apply", { edit: rawSource });
       const rawPayload = JSON.parse(rawResult.content[0].text);
       assert.equal(rawPayload.value.status, 0);
       assert.match(rawPayload.value.stdout, /\$\{literal\}/);
@@ -1217,7 +1230,7 @@ test("js-shell stdio mount exposes native host_apply with an edit argument", asy
         "base64",
       ),
     ];
-    const pictured = await callGatewayTool("host", "host_apply", {
+    const pictured = await callInScope("host", "host_apply", {
       edit: `return await host.observe.image(Uint8Array.from(${JSON.stringify(pngBytes)}));`,
     });
     assert.equal(pictured.content[0].type, "text");
@@ -1253,12 +1266,12 @@ test("restartGatewayMcpSessions respawns a stdio upstream without dropping the c
   registerMountScopes([source.scope]);
   setGatewayMcpSources([source]);
   try {
-    const first = await callGatewayTool("local.stdio", "echo_stdio", { text: "one" });
+    const first = await callInScope("local.stdio", "echo_stdio", { text: "one" });
     assert.match(JSON.stringify(first), /stdio:one/);
     const restarted = await restartGatewayMcpSessions({ scopes: "local.stdio" });
     assert.equal(restarted.ok, true);
     assert.equal(restarted.reloaded[0].scope, "local.stdio");
-    const second = await callGatewayTool("local.stdio", "echo_stdio", { text: "two" });
+    const second = await callInScope("local.stdio", "echo_stdio", { text: "two" });
     assert.match(JSON.stringify(second), /stdio:two/);
   } finally {
     await closeAllGatewaySessions();
@@ -1288,14 +1301,14 @@ test("reloadGatewayMcpConfig rereads a file and keeps mounts on invalid JSON", a
     const loaded = await reloadGatewayMcpConfig({ filePath });
     assert.equal(loaded.ok, true);
     assert.equal(loaded.sources[0].scope, "local.stdio");
-    const echoed = await callGatewayTool("local.stdio", "echo_stdio", { text: "file" });
+    const echoed = await callInScope("local.stdio", "echo_stdio", { text: "file" });
     assert.match(JSON.stringify(echoed), /stdio:file/);
 
     assert.equal((await reloadGatewayMcpConfig({ filePath })).ok, true, "an unchanged file reloads cleanly");
 
     fs.writeFileSync(filePath, "{ not json");
     await assert.rejects(() => reloadGatewayMcpConfig({ filePath }), /Kept existing gateway MCP mounts/);
-    const still = await callGatewayTool("local.stdio", "echo_stdio", { text: "still" });
+    const still = await callInScope("local.stdio", "echo_stdio", { text: "still" });
     assert.match(JSON.stringify(still), /stdio:still/);
   } finally {
     await closeAllGatewaySessions();
