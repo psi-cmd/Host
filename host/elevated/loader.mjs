@@ -11,6 +11,8 @@ import { applyContext } from "../apply/gate.mjs";
 import { capabilityUnavailableError, checkRequirements, normalizeRequirement } from "./requires.mjs";
 
 export { HOST_PROJECT_ROOT };
+const idleProgress = Object.freeze(Object.assign(() => {}, { update() {} }));
+
 export const DEFAULT_HOST_ELEVATED_DIR = path.join(HOST_PROJECT_ROOT, "host-elevated");
 export const DEFAULT_HOST_ELEVATED_CACHE_DIR = hostCachePath("host-elevated");
 export const ELEVATED_CATALOG_TOKEN = "{{elevated_catalog}}";
@@ -327,6 +329,12 @@ export async function loadElevatedCapability(name, host, opts) {
   const factory = await importElevatedFactory(file, { instance: Date.now() + "-" + Math.random() });
   const cacheDir = elevatedCapabilityCacheDir(key);
   fs.mkdirSync(cacheDir, { recursive: true });
+  const executionGate = () => {
+    const store = applyContext.getStore();
+    const gate = store?.applyGate;
+    if (store?.flowId !== host.id || !gate?.active || !gate.execution) return null;
+    return gate;
+  };
   const background = Object.freeze({
     host: Object.freeze({
       current() {
@@ -346,11 +354,15 @@ export async function loadElevatedCapability(name, host, opts) {
     apply: createApplyBackground(host.id),
     execution: Object.freeze({
       current() {
-        const store = applyContext.getStore();
-        const gate = store?.applyGate;
-        if (store?.flowId !== host.id || !gate?.active || !gate.execution) return null;
+        const gate = executionGate();
+        if (!gate) return null;
         const { id, signal } = gate.execution;
-        return { id, signal, progress: data => gate.trace.progress(data) };
+        return { id, signal, progress: gate.trace.captureProgress() ?? idleProgress };
+      },
+      progress(fields = {}) {
+        const report = executionGate()?.trace.captureProgress() ?? idleProgress;
+        report({ done: 0, ...fields });
+        return report;
       },
     }),
   });

@@ -62,6 +62,7 @@ import { BangSyntaxError, transformBangCells } from "./bang.mjs";
 import {
   bangTraceArgs,
   bangTraceLabel,
+  captureCallProgress,
   createTracedHostApi,
 } from "./apply/trace.mjs";
 import { seekText } from "./seek.mjs";
@@ -631,10 +632,10 @@ function detachConsoleFromNamespaces(session) {
 }
 
 async function readySession(session) {
-  const trace = session.waitingForUac && applyContext.getStore()?.applyGate?.trace;
-  if (trace) trace.progress({ phase: "UAC approval" });
+  const report = session.waitingForUac ? captureCallProgress() : undefined;
+  report?.({ phase: "UAC approval" });
   await session.ready;
-  if (trace) trace.progress({});
+  report?.({});
   return session;
 }
 

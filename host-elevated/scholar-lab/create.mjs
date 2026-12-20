@@ -149,17 +149,17 @@ export default async ({ host, background }) => {
     return true;
   });
   const runTurn = async (question, newSession, { limit = 10, waitMs } = {}) => {
-    const execution = background?.execution?.current();
-    execution?.signal.throwIfAborted();
-    execution?.progress({ phase: 'submitting' });
+    const { signal, progress } = background?.execution?.current() ?? {};
+    signal?.throwIfAborted();
+    progress?.({ phase: 'submitting' });
     await start(question, { newSession });
     // Stay on the submitted page. A restarted browser has lost this turn.
     const page = ownPage;
     const waitAttempt = async () => {
       const deadline = waitMs == null ? Infinity : Date.now() + Number(waitMs);
-      execution?.progress({ phase: 'waiting' });
+      progress?.({ phase: 'waiting' });
       for (;;) {
-        execution?.signal.throwIfAborted();
+        signal?.throwIfAborted();
         const result = await parse(question, limit, page);
         const left = deadline - Date.now();
         if (result.status !== 'pending' || !(left > 0)) return result;
@@ -167,7 +167,7 @@ export default async ({ host, background }) => {
       }
     };
     const result = await waitAttempt();
-    execution?.signal.throwIfAborted();
+    signal?.throwIfAborted();
     if (!isTransientError(result) || !await retryVisibleError(page)) return result;
     await page.waitForTimeout(250);
     return waitAttempt();

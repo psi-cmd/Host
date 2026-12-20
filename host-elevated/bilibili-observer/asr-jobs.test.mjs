@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -82,10 +81,9 @@ test("errors remain visible across polls and only explicit retry restarts", asyn
   assert.equal(attempts, 2);
 });
 
-test("one production pipeline reports progress in each waiting call's context", async t => {
+test("one production pipeline reports progress to both waiting calls", async t => {
   const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "bili-asr-"));
   t.after(() => fs.rmSync(cacheDir, { recursive: true, force: true }));
-  const context = new AsyncLocalStorage();
   const observed = [];
   let downloads = 0;
   const start = createAsrJobs({
@@ -97,13 +95,13 @@ test("one production pipeline reports progress in each waiting call's context", 
     },
     async loadAdapter() { return { async transcribe() { return {}; } }; },
   });
-  const read = id => context.run(id, () => start(base, {}, {
+  const read = id => start(base, {}, {
     signal: new AbortController().signal,
-    progress(event) { if (event.done === 8) observed.push(context.getStore()); },
-  }));
+    progress(event) { if (event.done === 8) observed.push([id, event.unit]); },
+  });
   const [a, b] = await Promise.all([read("first"), read("second")]);
   assert.equal(a.status, "ok");
   assert.deepEqual(a, b);
   assert.equal(downloads, 1);
-  assert.deepEqual(observed, ["first", "second"]);
+  assert.deepEqual(observed, [["first", "bytes"], ["second", "bytes"]]);
 });

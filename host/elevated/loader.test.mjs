@@ -670,3 +670,43 @@ return host.ns.one;
     else process.env.HOST_SECRETS_FILE = previous;
   }
 });
+
+test("retained elevated progress callbacks update their originating spans from another call", async () => {
+  const source = `async ({ background }) => {
+    let count, status, release;
+    return {
+      async download() {
+        count = background.execution.progress({ total: 10, unit: "bytes" });
+        await new Promise(resolve => { release = resolve; });
+      },
+      async watch() {
+        status = background.execution.current().progress;
+        await new Promise(resolve => { const first = release; release = () => { first(); resolve(); }; });
+      },
+      emit() {
+        count.update(2);
+        count.update();
+        status({ phase: "loading" });
+        release();
+      }
+    };
+  }`;
+  const { id } = await runHostEdit(`
+    await host.elevated.register({
+      name: "progress-lab", summary: "trace test", usageLine: "load then download()", doc: "test",
+      source: ${JSON.stringify(source)}
+    });
+    host.ns.lab = await host.elevated.load("progress-lab");
+  `);
+  const result = await runHostEdit(`
+    const lab = host.ns.lab;
+    const work = Promise.all([lab.download(), lab.watch()]);
+    lab.emit();
+    await work;
+    lab.emit();
+  `, { id });
+  const history = await runHostEdit(`return host.execution.trace("${result.execution.id}").trace`, { id });
+  assert.match(history.value, /progress-lab\.download ok \S+ 3\/10 bytes/);
+  assert.match(history.value, /progress-lab\.watch ok \S+ loading/);
+  assert.doesNotMatch(history.value, /progress-lab\.emit ok \S+ (loading|3)/);
+});

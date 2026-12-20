@@ -598,7 +598,7 @@ test("a retained handle follows the caller and continues until done unless secon
   assert.equal(short.complete, false);
   const result = await mail.resume(short.op);
   assert.equal(result.complete, true);
-  assert.deepEqual(events.at(-1), { phase: "archive", op: short.op, done: 3, total: 3, pending: 0 });
+  assert.deepEqual(events.at(-1), { unit: "messages", phase: "archive", op: short.op, done: 3, total: 3, pending: 0 });
   const restored = await mail.undo(short.op);
   assert.equal(restored.count, 3);
 });

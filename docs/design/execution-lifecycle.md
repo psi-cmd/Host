@@ -211,6 +211,13 @@ and report cursor gaps. Keep open spans visible when trimming older events.
 Omit arguments and return bodies by default. No repeated source or mailbox
 content in progress events.
 
+Capture a progress reporter at the call site. Both absolute snapshots and
+counter increments update the same span. A callback from a shared worker
+can report to multiple callers by invoking each caller's reporter. The
+kernel releases the reporter's references to the event and trace on
+settlement. Providers own subscription cleanup. See the
+[capability authoring guide](../../skills/host/elevated.md).
+
 This answers “which operations started or finished?” A gap means no observed
 Host call. It cannot prove which pure JavaScript line is executing, whether a
 branch will run, or whether a provider committed an unanswered write. A blocked

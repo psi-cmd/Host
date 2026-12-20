@@ -75,9 +75,10 @@ test("trace cursors capture late completions, coalesce progress and preserve liv
   const trace = createApplyTrace({ maxEvents: 2 });
   const deferred = Promise.withResolvers();
   const slow = trace.call("slow", ["secret"], async () => {
-    trace.progress({ done: 1 });
+    const report = trace.captureProgress();
+    report({ done: 1 });
     await Promise.resolve();
-    trace.progress({ done: 2, total: 5, body: "secret" });
+    report({ done: 2, total: 5, body: "secret" });
     return deferred.promise;
   });
   await Promise.resolve();
@@ -156,4 +157,37 @@ test("nested spans preserve parent IDs and bang source lines", async () => {
   const [outer, inner] = trace.events;
   assert.equal(outer.line, 13);
   assert.equal(inner.parentId, outer.id);
+});
+
+test("progress follows the captured call across parallel spans and expires on settlement", async () => {
+  const trace = createApplyTrace();
+  const gate = Promise.withResolvers();
+  let report;
+  const first = trace.call("first", [], () => {
+    report = trace.captureProgress();
+    report({ done: 4, total: 12, unit: "items", phase: "copy", op: "op-1" });
+    return gate.promise;
+  });
+  const before = trace.snapshot();
+  trace.call("second", [], () => {
+    const other = trace.captureProgress();
+    other.update(3);
+    report.update();
+    report.update(2);
+    report.update(NaN);
+  });
+  assert.equal(before.events[0].progress.done, 4);
+  const next = trace.snapshot({ after: before.cursor });
+  assert.equal(next.events.length, 2);
+  assert.equal(next.events.find(e => e.operation === "second").progress.done, 3);
+  assert.match(formatTrace(trace.active()), /first running .* copy 7\/12 items op-1/);
+  report({ done: 2, unit: "bytes" });
+  assert.match(formatTrace(trace.active()), / 2 bytes$/);
+  gate.resolve();
+  await first;
+  const settled = trace.snapshot();
+  report.update();
+  report({ phase: "late" });
+  assert.deepEqual(trace.snapshot(), settled);
+  assert.equal(trace.captureProgress(), undefined);
 });

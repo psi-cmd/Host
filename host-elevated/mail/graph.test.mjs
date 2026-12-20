@@ -496,5 +496,5 @@ test("Graph publishes selection and write progress and finishes beyond the stand
   const result = await mail.markRead({ query: { seen: false } });
   assert.equal(result.complete, true);
   assert.equal(events[0].phase, "select");
-  assert.deepEqual(events.at(-1), { phase: "markRead", op: result.op, done: 2, total: 2, pending: 0 });
+  assert.deepEqual(events.at(-1), { unit: "messages", phase: "markRead", op: result.op, done: 2, total: 2, pending: 0 });
 });

@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +30,7 @@ function join(entry, execution) {
       reject(signal.reason);
     }
     const waiter = {
-      progress: execution && AsyncLocalStorage.bind(execution.progress),
+      progress: execution?.progress,
       finish(error) {
         detach();
         if (error) reject(error);
@@ -47,8 +46,8 @@ function join(entry, execution) {
 
 function progressOf(state) {
   const phase = state.stage;
-  if (phase === "downloading") return { phase, done: state.downloadedBytes, total: state.totalBytes, op: "bytes" };
-  if (phase === "transcribing") return { phase, done: state.processedSeconds, total: state.duration, op: "seconds" };
+  if (phase === "downloading") return { phase, done: state.downloadedBytes, total: state.totalBytes, unit: "bytes" };
+  if (phase === "transcribing") return { phase, done: state.processedSeconds, total: state.duration, unit: "seconds" };
   return { phase };
 }
 

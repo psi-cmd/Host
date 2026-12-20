@@ -96,7 +96,15 @@ async function fakeReader({ execution, ready = true } = {}) {
     read: async () => { throw new Error("missing"); },
     write: async () => {},
   };
-  const doi = await create({ host, cacheDir: "fake", background: { execution: { current: () => execution } } });
+  const background = { execution: {
+    current: () => execution,
+    progress(fields) {
+      let done = 0;
+      execution.progress({ ...fields, done });
+      return { update() { execution.progress({ ...fields, done: ++done }); } };
+    },
+  } };
+  const doi = await create({ host, cacheDir: "fake", background });
   return { doi, pages, opened: opened.promise, peak: () => peak };
 }
 
@@ -113,6 +121,7 @@ test("fetchMany awaits ordered unique results, reports progress and closes pages
   assert.equal(peak(), 1);
   assert.equal(pages.size, 0);
   assert.deepEqual(progress.map(p => p.done), [0, 1, 2]);
+  assert.equal(progress[0].unit, "articles");
 });
 
 test("ACM fetch waits for the reader and explicit polling still works", async () => {

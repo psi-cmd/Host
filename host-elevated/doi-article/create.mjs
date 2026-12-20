@@ -269,14 +269,11 @@ export default async ({ host, cacheDir, background }) => {
     completed: b.results.size, active: b.active.size, queued: b.order.length - b.next,
     concurrency: b.concurrency, createdAt: b.createdAt,
   });
-  const report = b => b.execution?.progress({
-    phase: 'articles', done: b.results.size, total: b.order.length, pending: b.order.length - b.next,
-  });
   const batchResult = (b, doi, article) => {
     if (b.results.has(doi) || b.signal.aborted) return;
     b.results.set(doi, annotateAccess(article));
     b.delivery?.push(doi);
-    report(b);
+    b.progress?.update();
   };
   const startBatchJob = async (b, doi) => {
     const job = { doi, startedAt: Date.now(), mode: 'html', page: null, navError: '', oupRetried: false };
@@ -321,7 +318,6 @@ export default async ({ host, cacheDir, background }) => {
     const { signal, opts } = b;
     const tick = Math.max(100, Math.min(5000, Number(opts.tickMs) || 500));
     try {
-      report(b);
       while (b.next < b.order.length || b.active.size) {
         signal.throwIfAborted();
         while (b.active.size < b.concurrency && b.next < b.order.length) {
@@ -365,7 +361,8 @@ export default async ({ host, cacheDir, background }) => {
     const b = {
       status: 'running', order, next: 0, active: new Map(), readers: new Map(), results: new Map(),
       concurrency: Math.max(1, Math.min(16, Math.floor(Number(opts.concurrency) || 6))),
-      opts: { ...opts }, createdAt: new Date().toISOString(), execution, controller,
+      opts: { ...opts }, createdAt: new Date().toISOString(), controller,
+      progress: execution && background.execution.progress({ total: order.length, unit: 'articles' }),
       signal: execution?.signal ?? controller.signal,
     };
     if (detached) {

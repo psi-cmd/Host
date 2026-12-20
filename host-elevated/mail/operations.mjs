@@ -110,8 +110,8 @@ export function createOperations({ cacheDir, account, now = Date.now, budgetMs =
       if (!execution) return;
       const done = record.done.length + record.missing.length + record.failed.length;
       execution.progress(record.collecting
-        ? { phase: "select", op: record.id, done: record.collecting.scanned || record.pending.length }
-        : { phase: record.action, op: record.id, done, total: done + record.pending.length, pending: record.pending.length });
+        ? { phase: "select", op: record.id, unit: "messages", done: record.collecting.scanned || record.pending.length }
+        : { phase: record.action, op: record.id, unit: "messages", done, total: done + record.pending.length, pending: record.pending.length });
     };
     let slowest = 0;
     const fits = () => {

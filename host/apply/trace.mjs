@@ -3,11 +3,38 @@ import util from "node:util";
 import { applyContext } from "./gate.mjs";
 
 const currentSpan = new AsyncLocalStorage();
-// Socket callbacks may run outside the apply that opened the request.
+
 export function captureCallProgress() {
-  const trace = applyContext.getStore()?.applyGate?.trace;
-  const span = currentSpan.getStore();
-  if (trace && span) return fields => trace.progress(fields, span);
+  return applyContext.getStore()?.applyGate?.trace?.captureProgress();
+}
+
+// Bind only the span, not the surrounding async context. A provider may keep
+// the callback after settlement, so release both the event and its trace.
+function createReporter(event, changed) {
+  const report = fields => {
+    if (!event) return;
+    const update = {};
+    for (const key of ["done", "total", "pending", "phase", "unit", "op"]) {
+      const value = fields?.[key];
+      if (typeof value === "string") update[key] = value.slice(0, 80);
+      else if (Number.isFinite(value)) update[key] = value;
+    }
+    event.progress = update;
+    changed(event);
+  };
+  report.update = (delta = 1) => {
+    if (!event || !Number.isFinite(delta) || delta === 0) return;
+    const progress = event.progress ??= {};
+    const done = (Number(progress.done) || 0) + delta;
+    if (!Number.isFinite(done)) return;
+    progress.done = done;
+    if (Number.isFinite(progress.pending)) progress.pending = Math.max(0, progress.pending - delta);
+    changed(event);
+  };
+  return {
+    report: Object.freeze(report),
+    close() { event = changed = null; },
+  };
 }
 
 const DEFAULT_STRING_LIMIT = 256;
@@ -108,9 +135,13 @@ export function formatTrace(events) {
     const state = status === "started" ? "running" : status;
     const parts = [location + operation.replace(/^bang\[(\d+)\]@L\d+ /, "bang[$1] "), state, duration];
     if (progress) {
-      const { phase, done, total, pending, op } = progress;
+      const { phase, done, total, pending, unit, op } = progress;
       if (phase && !operation.endsWith("." + phase)) parts.push(phase);
-      if (done != null) parts.push(total == null ? done + " done" : done + "/" + total);
+      if (done != null) {
+        parts.push(total == null ? String(done) : done + "/" + total);
+        if (unit) parts.push(unit);
+        else if (total == null) parts.push("done");
+      }
       if (pending != null && (total == null || done == null)) parts.push(pending + " pending");
       if (op) parts.push(op);
     }
@@ -149,6 +180,7 @@ export function createApplyTrace({
   const origin = now();
   const owner = Symbol();
   const open = new Map();
+  const reporters = new Map();
   const finished = new Map();
   // Re-insertion orders spans by last change. Repeated progress coalesces.
   const changes = new Map();
@@ -194,17 +226,16 @@ export function createApplyTrace({
     return Array.from(open.values(), event => view(event, timestamp));
   }
 
-  function progress(fields, span = currentSpan.getStore()) {
+  function captureProgress() {
+    const span = currentSpan.getStore();
     const event = span?.owner === owner && open.get(span.id);
-    if (!event || closed) return;
-    const update = {};
-    for (const key of ["done", "total", "pending", "phase", "op"]) {
-      const value = fields?.[key];
-      if (typeof value === "string") update[key] = value.slice(0, 80);
-      else if (Number.isFinite(value)) update[key] = value;
+    if (!event) return;
+    let reporter = reporters.get(event);
+    if (!reporter) {
+      reporter = createReporter(event, changed);
+      reporters.set(event, reporter);
     }
-    event.progress = update;
-    changed(event);
+    return reporter.report;
   }
 
   const start = (label, args = []) => {
@@ -228,6 +259,8 @@ export function createApplyTrace({
 
   const settle = (event, status, error = null) => {
     if (closed || !open.delete(event.id)) return;
+    reporters.get(event)?.close();
+    reporters.delete(event);
     if (!open.size && drained) {
       drained.resolve();
       drained = undefined;
@@ -301,7 +334,7 @@ export function createApplyTrace({
     closed = true;
   }
   return Object.freeze({
-    start, complete, fail, call, syntax, renderFailure, snapshot, active, progress, close,
+    start, complete, fail, call, syntax, renderFailure, snapshot, active, captureProgress, close,
     drain: () => open.size ? (drained ??= Promise.withResolvers()).promise : Promise.resolve(),
     inspectionOnly: () => onlyInspection && nextId > 1,
     get events() { return ordered(); },
