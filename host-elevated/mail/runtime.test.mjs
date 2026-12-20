@@ -576,3 +576,13 @@ test("a move the server reports as failed counts the messages that did leave the
   noneServer.client.messageMove = async () => false;
   await assert.rejects(none.trash([2]), { code: "MAIL_OPERATION_FAILED" });
 });
+
+test("IMAP rejects misplaced limits, ambiguous selectors and unknown write fields before connecting", async () => {
+  const { mail, made } = setup(gmailBoxes());
+  await assert.rejects(mail.archive({ query: {}, max: 1 }), /selection.max/);
+  await assert.rejects(mail.trash({ query: {} }, { limit: 5 }), /trash.limit/);
+  await assert.rejects(mail.archive({ thread: "23", query: {} }), /exactly one/);
+  for (const query of [undefined, null, "", false, 0]) await assert.rejects(mail.markRead({ query }), /selection.query/);
+  assert.throws(() => mail.label([1], { add: ["New"], remvoe: ["Old"] }), /label.remvoe/);
+  assert.equal(made.length, 0);
+});

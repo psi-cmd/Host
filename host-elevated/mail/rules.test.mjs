@@ -252,3 +252,35 @@ test("Outlook applyRules continues a saved plan instead of scanning the inbox ag
   await again.applyRules();
   assert.equal(scans, 2);
 });
+
+test("invalid rule and bulk options never change the saved list or touch mail", async () => {
+  const calls = [];
+  const mail = withRules(stubCap(calls), { connection: gmailConnection, cacheDir: tempDir() });
+  mail.setRules(RULES);
+  const before = mail.rules();
+  assert.throws(() => mail.setRules([{ ...RULES[0], skipInBox: false }]), /skipInBox/);
+  assert.deepEqual(mail.rules(), before);
+  await assert.rejects(mail.applyRules({ limit: 5 }), /applyRules.limit/);
+  await assert.rejects(mail.applyRules({ dryRun: true }), /applyRules.dryRun/);
+  await assert.rejects(mail.applyRules({ mailboxes: ["INBOX", ""] }), /mailbox/);
+  await assert.rejects(mail.expire({ mailboxes: ["INBOX"] }), /expire.mailboxes/);
+  await assert.rejects(mail.syncRules({ dryRun: true }), /takes no arguments/);
+  assert.deepEqual(calls, []);
+});
+
+test("Gmail explicit sources constrain every step and only INBOX permits archive", async () => {
+  const calls = [];
+  const mail = withRules(stubCap(calls), { connection: gmailConnection, cacheDir: tempDir() });
+  mail.setRules([RULES[0]]);
+  await mail.applyRules({ mailboxes: ["News", "Other"] });
+  assert.deepEqual(calls.map(c => [c[0], c.at(-1).mailbox]), [
+    ["label", "News"], ["markRead", "News"], ["label", "Other"], ["markRead", "Other"],
+  ]);
+  calls.length = 0;
+  await mail.applyRules({ mailboxes: ["INBOX"] });
+  assert.deepEqual(calls.map(c => c[0]), ["label", "markRead", "archive"]);
+  calls.length = 0;
+  mail.setRules([{ ...RULES[0], skipInbox: false }]);
+  await mail.applyRules({ mailboxes: ["INBOX"] });
+  assert.deepEqual(calls.map(c => c[0]), ["label", "markRead"]);
+});

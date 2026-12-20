@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { openDocument } from "#host/store.mjs";
-import { mailError } from "./normalize.mjs";
+import { mailError, writeFields } from "./normalize.mjs";
 
 // A Host apply ends after 25 s; leave room for connecting, the snapshot and
 // the reply. A step is started only if the slowest step so far still fits.
@@ -144,6 +144,14 @@ export function createOperations({ cacheDir, account, now = Date.now, budgetMs =
 }
 
 export const MAX_SECONDS = 300;
+
+export function writeBudget(action, opts) {
+  return secondsOf(writeFields(opts, action, ["mailbox", "seconds", "uidValidity"]));
+}
+
+export function continuationBudget(action, opts) {
+  return secondsOf(writeFields(opts, action, ["seconds"]));
+}
 
 /**
  * The `seconds` option of a write, resume or undo: how long this call may

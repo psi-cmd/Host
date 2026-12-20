@@ -6,26 +6,54 @@ import path from "node:path";
 import test from "node:test";
 import { selectConnection } from "./accounts.mjs";
 import {
-  PROVIDERS, accessTokenSource, accountName, canSend, grantedScope, authorizationRequest, clientFor, emailFromIdToken, exchangeCode, openAccounts,
+  PROVIDERS, accessTokenSource, accountName, canSend, canManageRules, grantedScope, authorizationRequest, clientFor, exchangeCode, openAccounts,
 } from "./oauth.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "mail-oauth-"));
-const idToken = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+const encode = (object) => Buffer.from(JSON.stringify(object)).toString("base64url");
+const idToken = (claims) => [
+  encode({ alg: "RS256" }),
+  encode({ sub: "123", aud: "c", iss: PROVIDERS.gmail.issuer, iat: Math.floor(Date.now()/1000),
+    exp: Math.floor(Date.now()/1000) + 3600, ...claims }),
+  "mock",
+].join(".");
 
-function fakeFetch(responses) {
+function fakeFetch(responses = []) {
   const calls = [];
   const impl = async (url, init) => {
+    if (url.endsWith("/.well-known/openid-configuration")) {
+      const issuer = url.split("/.well-known")[0];
+      const google = issuer === PROVIDERS.gmail.issuer;
+      const base = issuer.replace("/v2.0", "/oauth2/v2.0");
+      return Response.json({
+        issuer: issuer.replace("/organizations/", "/{tenantid}/"),
+        authorization_endpoint: google ? issuer + "/o/oauth2/v2/auth" : base + "/authorize",
+        token_endpoint: google ? "https://oauth2.googleapis.com/token" : base + "/token",
+        authorization_response_iss_parameter_supported: google,
+      });
+    }
     calls.push({ url, body: Object.fromEntries(init.body) });
     const next = responses.shift();
-    return { ok: next.status === undefined || next.status < 400, status: next.status ?? 200, json: async () => next.body };
+    return Response.json({ token_type: "Bearer", ...next.body }, { status: next.status ?? 200 });
   };
   return { impl, calls };
 }
 
-test("authorization URL carries PKCE S256, state, scope and offline access", () => {
-  const request = authorizationRequest("gmail", {
-    clientId: "cid", redirectUri: "http://127.0.0.1:5555", loginHint: "a@gmail.com",
-    random: (n) => Buffer.alloc(n, 7),
+async function exchange(name, fetchImpl, modify = () => {}) {
+  const request = await authorizationRequest(name, { clientId: "c", clientSecret: name === "gmail" ? "s" : "" },
+    { redirectUri: "http://127.0.0.1:1", fetchImpl });
+  const callback = new URL("http://127.0.0.1:1/");
+  callback.searchParams.set("code", "k");
+  callback.searchParams.set("state", request.state);
+  if (name === "gmail") callback.searchParams.set("iss", PROVIDERS.gmail.issuer);
+  modify(callback.searchParams);
+  return exchangeCode(name, request, callback);
+}
+
+test("authorization URL carries PKCE S256, state, scope and offline access", async () => {
+  const request = await authorizationRequest("gmail", { clientId: "cid" }, {
+    redirectUri: "http://127.0.0.1:5555", loginHint: "a@gmail.com",
+    fetchImpl: fakeFetch().impl,
   });
   const url = new URL(request.url);
   assert.equal(url.origin + url.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
@@ -37,7 +65,7 @@ test("authorization URL carries PKCE S256, state, scope and offline access", () 
   assert.equal(q.code_challenge, crypto.createHash("sha256").update(request.verifier).digest("base64url"));
   assert.equal(q.state, request.state);
   assert.equal(q.login_hint, "a@gmail.com");
-  const outlook = new URL(authorizationRequest("outlook", { clientId: "m", redirectUri: "http://localhost:1" }).url);
+  const outlook = new URL((await authorizationRequest("outlook", { clientId: "m" }, { redirectUri: "http://localhost:1", fetchImpl: fakeFetch().impl })).url);
   assert.equal(outlook.searchParams.get("scope"), "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/MailboxSettings.ReadWrite offline_access openid email");
   assert.equal(outlook.pathname, "/consumers/oauth2/v2.0/authorize");
 });
@@ -51,11 +79,29 @@ test("client credentials come from secrets; Outlook needs no secret", () => {
 
 test("code exchange returns refresh token and the address from the ID token", async () => {
   const { impl, calls } = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", expires_in: 3599, id_token: idToken({ email: "a@gmail.com" }) } }]);
-  const tokens = await exchangeCode("gmail", { clientId: "c", clientSecret: "s" }, { code: "k", verifier: "v", redirectUri: "http://127.0.0.1:1", fetchImpl: impl });
-  assert.deepEqual(tokens, { accessToken: "at", refreshToken: "rt", expiresIn: 3599, email: "a@gmail.com" });
-  assert.deepEqual(calls[0].body, { client_id: "c", client_secret: "s", grant_type: "authorization_code", code: "k", code_verifier: "v", redirect_uri: "http://127.0.0.1:1" });
-  assert.equal(emailFromIdToken(idToken({ preferred_username: "b@outlook.com" })), "b@outlook.com");
-  assert.equal(emailFromIdToken("garbage"), null);
+  const tokens = await exchange("gmail", impl);
+  assert.deepEqual(tokens, { scope: PROVIDERS.gmail.scope, accessToken: "at", refreshToken: "rt", expiresIn: 3599, email: "a@gmail.com" });
+  const { code_verifier, ...body } = calls[0].body;
+  assert.deepEqual(body, { client_id: "c", client_secret: "s", grant_type: "authorization_code", code: "k", redirect_uri: "http://127.0.0.1:1/" });
+  assert.ok(code_verifier.length >= 43);
+});
+
+test("callback state and issuer are checked before exchanging the code", async () => {
+  const { impl, calls } = fakeFetch();
+  for (const key of ["state", "iss"]) {
+    await assert.rejects(exchange("gmail", impl, (params) => params.delete(key)), { code: "MAIL_OAUTH_TOKEN_FAILED" });
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("tenant-specific Microsoft ID tokens supply preferred_username and reject the wrong audience", async () => {
+  const tid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+  const claims = { tid, iss: "https://login.microsoftonline.com/" + tid + "/v2.0", preferred_username: "user@example.org" };
+  const { impl } = fakeFetch(["c", "wrong"].map(aud => ({
+    body: { access_token: "at", refresh_token: "rt", id_token: idToken({ ...claims, aud }) },
+  })));
+  assert.equal((await exchange("m365", impl)).email, claims.preferred_username);
+  await assert.rejects(exchange("m365", impl), { code: "MAIL_OAUTH_TOKEN_FAILED" });
 });
 
 test("refresh caches the access token, persists a rotated refresh token, and maps invalid_grant", async () => {
@@ -116,22 +162,27 @@ test("selectConnection picks the single account, requires a name when several ex
 test("code exchange refuses a token whose granted scopes omit mail access", async () => {
   const { impl } = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", scope: "openid https://www.googleapis.com/auth/userinfo.email" } }]);
   await assert.rejects(
-    exchangeCode("gmail", { clientId: "c", clientSecret: "s" }, { code: "k", verifier: "v", redirectUri: "r", fetchImpl: impl }),
+    exchange("gmail", impl),
     (error) => error.code === "MAIL_OAUTH_SCOPE_MISSING" && /mail\.google\.com/.test(error.message));
   const ok = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", scope: "https://mail.google.com/ openid" } }]);
-  assert.equal((await exchangeCode("gmail", { clientId: "c", clientSecret: "s" }, { code: "k", verifier: "v", redirectUri: "r", fetchImpl: ok.impl })).refreshToken, "rt");
+  const tokens = await exchange("gmail", ok.impl);
+  assert.equal(tokens.scope, "https://mail.google.com/ openid");
+  assert.equal(canManageRules({ provider: "gmail", ...tokens }), false);
 });
 
 test("Graph scopes are recognized without their resource prefix", async () => {
   const { impl } = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", scope: "Mail.ReadWrite openid email" } }]);
-  const tokens = await exchangeCode("outlook", { clientId: "m", clientSecret: "" }, { code: "k", verifier: "v", redirectUri: "r", fetchImpl: impl });
+  const tokens = await exchange("outlook", impl);
   assert.equal(tokens.refreshToken, "rt");
+  assert.equal(tokens.scope, "Mail.ReadWrite openid email");
+  assert.equal(canSend({ provider: "outlook", ...tokens }), false);
+  assert.equal(canManageRules({ provider: "outlook", ...tokens }), false);
   const bad = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", scope: "openid email" } }]);
-  await assert.rejects(exchangeCode("outlook", { clientId: "m", clientSecret: "" }, { code: "k", verifier: "v", redirectUri: "r", fetchImpl: bad.impl }), { code: "MAIL_OAUTH_SCOPE_MISSING" });
+  await assert.rejects(exchange("outlook", bad.impl), { code: "MAIL_OAUTH_SCOPE_MISSING" });
 });
 
-test("m365 signs work/school accounts in through the organizations endpoint for Graph", () => {
-  const url = new URL(authorizationRequest("m365", { clientId: "m", redirectUri: "http://localhost:1" }).url);
+test("m365 signs work/school accounts in through the organizations endpoint for Graph", async () => {
+  const url = new URL((await authorizationRequest("m365", { clientId: "m" }, { redirectUri: "http://localhost:1", fetchImpl: fakeFetch().impl })).url);
   assert.equal(url.pathname, "/organizations/oauth2/v2.0/authorize");
   assert.match(url.searchParams.get("scope"), /graph\.microsoft\.com\/Mail\.ReadWrite/);
   assert.deepEqual(clientFor("m365", { MAIL_MICROSOFT_CLIENT_ID: "m" }, {}), { clientId: "m", clientSecret: "" });
@@ -148,9 +199,31 @@ test("accounts signed in before sending keep refreshing with their old scope and
 test("a token request that loses its connection is retried, then fails as MAIL_OAUTH_NETWORK", async () => {
   const { impl } = fakeFetch([{ body: { access_token: "at", refresh_token: "rt", expires_in: 3599, id_token: idToken({ email: "a@gmail.com" }) } }]);
   let drops = 1;
-  const flaky = async (url, init) => { if (drops-- > 0) throw new TypeError("fetch failed"); return impl(url, init); };
-  const args = { code: "k", verifier: "v", redirectUri: "r" };
-  assert.equal((await exchangeCode("gmail", { clientId: "c", clientSecret: "s" }, { ...args, fetchImpl: flaky })).accessToken, "at");
-  const down = async () => { throw new TypeError("fetch failed"); };
-  await assert.rejects(exchangeCode("gmail", { clientId: "c", clientSecret: "s" }, { ...args, fetchImpl: down }), { code: "MAIL_OAUTH_NETWORK" });
+  const flaky = async (url, init) => { if (init.body && drops-- > 0) throw new TypeError("fetch failed"); return impl(url, init); };
+  assert.equal((await exchange("gmail", flaky)).accessToken, "at");
+  const down = async (url, init) => { if (init.body) throw new TypeError("fetch failed"); return impl(url, init); };
+  await assert.rejects(exchange("gmail", down), { code: "MAIL_OAUTH_NETWORK" });
+});
+
+test("refresh corrects a saved full grant and keeps the reduced scope on subsequent refreshes", async (t) => {
+  const cacheDir = tmp();
+  t.after(() => fs.rmSync(cacheDir, { recursive: true, force: true }));
+  const accounts = openAccounts(cacheDir);
+  accounts.save("work", { provider: "outlook", api: "graph", scope: PROVIDERS.outlook.scope, refreshToken: "r" });
+  const { impl, calls } = fakeFetch([
+    { body: { access_token: "one", scope: "Mail.ReadWrite" } },
+    { body: { access_token: "two", refresh_token: "rotated" } },
+  ]);
+  const { connection } = selectConnection({ cacheDir, env: { MAIL_MICROSOFT_CLIENT_ID: "m" }, fetchImpl: impl });
+  assert.equal(connection.canSend, true);
+  await connection.credentials();
+  assert.equal(connection.canSend, false);
+  assert.equal(connection.canManageRules, false);
+  assert.equal(accounts.get("work").scope, "Mail.ReadWrite");
+  connection.invalidate();
+  assert.equal(connection.canSend, false);
+  await connection.credentials();
+  assert.equal(calls[1].body.scope, "Mail.ReadWrite");
+  assert.equal(accounts.get("work").refreshToken, "rotated");
+  assert.equal(accounts.get("work").scope, "Mail.ReadWrite");
 });

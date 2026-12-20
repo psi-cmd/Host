@@ -15,6 +15,11 @@
     },
     {
       "kind": "npm",
+      "name": "openid-client",
+      "hint": "Run npm install in the Host repository."
+    },
+    {
+      "kind": "npm",
       "name": "nodemailer",
       "hint": "Run npm install in the Host repository."
     }

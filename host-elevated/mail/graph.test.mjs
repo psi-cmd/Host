@@ -434,7 +434,11 @@ test("seconds runs past the default budget with the Host apply deadline paused",
   const short = await mail.markRead({ query: {} });
   assert.equal(short.complete, false);
   assert.equal(paused, 0);
+  await assert.rejects(mail.undo(short.op, { dryRun: true }), /undo.dryRun/);
+  await assert.rejects(mail.undo(short.op, { seconds: 0 }), RangeError);
+  await assert.rejects(mail.resume(short.op, { limit: 1 }), /resume.limit/);
   const long = await mail.resume(short.op, { seconds: 120 });
+  assert.ok(long.count > short.count);
   assert.equal(long.complete, true);
   assert.equal(paused, 1);
   await assert.rejects(mail.markRead({ query: {} }, { seconds: 999 }), RangeError);
@@ -474,4 +478,13 @@ test("graphQuery: or branches of senders and subjects are matched locally", asyn
   assert.ok(!plan.predicate(message("a@b.c", "Your verification code", true)));
   assert.ok(!plan.predicate(message("a@b.c", "hello")));
   assert.throws(() => graphQuery(searchQuery({ or: [{ from: "a" }, { body: "b" }] })), { code: "MAIL_QUERY_UNSUPPORTED" });
+});
+
+test("Graph rejects unknown fields before folder lookup or message writes", async () => {
+  const { mail, fake } = setup();
+  await assert.rejects(mail.archive({ query: {}, max: 5 }), /selection.max/);
+  await assert.rejects(mail.trash({ query: {} }, { folder: "News" }), /trash.folder/);
+  await assert.rejects(mail.move({ query: {}, thread: "id" }, "News"), /exactly one/);
+  assert.throws(() => mail.label(["m1"], { add: ["New"], removeAll: true }), /label.removeAll/);
+  assert.equal(fake.state.calls.length, 0);
 });

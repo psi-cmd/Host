@@ -7,8 +7,8 @@ import { HostError } from "#host/errors.mjs";
 import { outgoingMessage, responseInput, sentSummary, textHtml } from "./compose.mjs";
 import { createGraphClient } from "./graph-client.mjs";
 import { graphQuery, predicateFields } from "./graph-query.mjs";
-import { MAX_SELECTION, flagList, groupSenders, limitOf, mailError, mailboxPath, searchQuery } from "./normalize.mjs";
-import { createOperations, invertEffective, reportOf, secondsOf, withBudget } from "./operations.mjs";
+import { MAX_SELECTION, selectionLimit, writeFields, flagList, groupSenders, limitOf, mailError, mailboxPath, searchQuery } from "./normalize.mjs";
+import { continuationBudget, createOperations, invertEffective, reportOf, secondsOf, withBudget, writeBudget } from "./operations.mjs";
 
 const SELECT = "id,subject,from,toRecipients,categories,internetMessageId,parentFolderId,hasAttachments";
 // What a search page or snapshot of `query` must read.
@@ -316,8 +316,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
     });
   }
 
-  async function execute(record, opts) {
-    const ms = secondsOf(opts);
+  async function execute(record, ms) {
     await withBudget(background, ms, () => ops.run(record, { collect: collectPage, step: stepFor(record), chunkSize: CHUNK, budgetMs: ms ?? undefined }));
     return mark(report(record));
   }
@@ -325,18 +324,18 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
   function selectionOf(selection) {
     if (Array.isArray(selection)) return { ids: idList(selection) };
     if (selection && typeof selection === "object") {
-      const limit = limitOf(selection.limit, null, MAX_SELECTION);
+      const limit = selectionLimit(selection);
       if ("thread" in selection) {
         if (typeof selection.thread !== "string" || !selection.thread.trim()) throw new TypeError("selection.thread must be a threadId from search().");
         return { query: { threadId: selection.thread }, limit };
       }
-      if ("query" in selection) return { query: selection.query ?? {}, limit };
+      return { query: selection.query, limit };
     }
     throw new TypeError("selection must be an array of ids, {query, limit?} or {thread, limit?}.");
   }
 
   async function organize(action, selection, opts, fields) {
-    secondsOf(opts);
+    const ms = writeBudget(action, opts);
     const { mailbox = "INBOX" } = opts || {};
     const chosen = selectionOf(selection);
     if (chosen.query) graphQuery(searchQuery(chosen.query));
@@ -356,14 +355,15 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
       ...(chosen.query ? { query: chosen.query, limit: chosen.limit, collecting: { ...queryUrl(source.id, chosen.query, selectFor(chosen.query, fields.kind === "flags" ? "id,categories" : "id"), ID_PAGE), scanned: 0, rows: [] } } : {}),
       pending: chosen.ids || [],
     });
-    return execute(record, opts);
+    return execute(record, ms);
   }
 
   function patchFlags(action, selection, { add = [], remove = [] }, opts, { labels = false } = {}) {
     return organize(action, selection, opts, { kind: "flags", add, remove, labels });
   }
 
-  function setFlags(selection, { add, remove } = {}, opts) {
+  function setFlags(selection, change, opts) {
+    const { add, remove } = writeFields(change, "setFlags", ["add", "remove"]);
     const adding = flagList(add, "add");
     const removing = flagList(remove, "remove");
     if (!adding.length && !removing.length) throw new TypeError("setFlags needs add or remove.");
@@ -377,6 +377,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
   }
 
   async function undo(op, opts) {
+    const ms = continuationBudget("undo", opts);
     const record = ops.load(op);
     if (record.collecting || record.pending.length) {
       record.collecting = null;
@@ -390,20 +391,20 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
         action: "undo", undoOf: record.id, kind: "move",
         mailbox: record.target, sourceId: record.targetId, target: record.mailbox, targetId: record.sourceId,
         pending: Object.values(record.map),
-      }), opts);
+      }), ms);
     }
     const groups = invertEffective(record.effective);
     return execute(ops.create({
       action: "undo", undoOf: record.id, kind: "flags", mailbox: record.mailbox, sourceId: record.sourceId,
       ...(record.labels ? { labels: true } : {}), groups, pending: [...new Set(Object.values(groups).flat())],
-    }), opts);
+    }), ms);
   }
 
   // ----- sending ----------------------------------------------------------
 
   function requireSend() {
     if (connection.canSend === false)
-      throw mailError("MAIL_SEND_NOT_GRANTED", `Account ${connection.account} was signed in before sending was supported; run npm run mail:login -- ${connection.provider} ${connection.account} again to allow it.`);
+      throw mailError("MAIL_SEND_NOT_GRANTED", `Account ${connection.account} has no sending grant; run npm run mail:login -- ${connection.provider} ${connection.account} again to allow it.`);
   }
 
   async function draftsPath() {
@@ -538,13 +539,14 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
     unstar: (selection, opts) => patchFlags("unstar", selection, { remove: ["\\Flagged"] }, opts),
 
     // Outlook categories play the role of Gmail labels.
-    label(selection, { add, remove } = {}, opts) {
+    label(selection, change, opts) {
+      const { add, remove } = writeFields(change, "label", ["add", "remove"]);
       const adding = flagList(add, "add", { labels: true });
       const removing = flagList(remove, "remove", { labels: true });
       if (!adding.length && !removing.length) throw new TypeError("label needs add or remove.");
       return patchFlags("label", selection, { add: adding, remove: removing }, opts, { labels: true });
     },
-    resume: async (op, opts) => execute(ops.load(op), opts),
+    resume: async (op, opts) => execute(ops.load(op), continuationBudget("resume", opts)),
     undo,
 
     // Deletes a folder only while it holds no messages and no subfolders.

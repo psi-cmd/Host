@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { HostError } from "#host/errors.mjs";
 import { createGraphClient } from "./graph-client.mjs";
+import { mailboxPath, writeFields } from "./normalize.mjs";
 import { MAX_SECONDS, secondsOf, withBudget } from "./operations.mjs";
 
 export const RULE_PREFIX = "Host: ";
@@ -34,7 +35,7 @@ export function normalizeRules(list) {
   if (!Array.isArray(list)) throw new TypeError("rules must be an array.");
   const names = new Set();
   return list.map((rule, i) => {
-    if (!rule || typeof rule !== "object") throw new TypeError(`rules[${i}] must be an object.`);
+    writeFields(rule, "rules[" + i + "]", ["name", "from", "subject", "folder", "markRead", "skipInbox", "expireDays"]);
     const name = typeof rule.name === "string" ? rule.name.trim() : "";
     if (!name || name.length > 200) throw new TypeError(`rules[${i}].name must be a non-empty string.`);
     if (names.has(name.toLowerCase())) throw new TypeError(`Rule name ${JSON.stringify(name)} is used twice.`);
@@ -215,10 +216,10 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
   // Builds and runs write steps (functions of the seconds left) until one is
   // incomplete or the budget is spent; the caller repeats the call to continue.
   async function runSteps(build, opts) {
-    const ms = secondsOf(opts) ?? DEFAULT_MS;
-    const ends = Date.now() + ms;
+    const ms = secondsOf(opts);
+    const ends = Date.now() + (ms ?? DEFAULT_MS);
     const results = [];
-    return withBudget(background, secondsOf(opts), async () => {
+    return withBudget(background, ms, async () => {
       for (const step of await build()) {
         const left = ends - Date.now() - RESERVE_MS;
         if (left < 1_000) return { complete: false, reason: "budget_exhausted", results };
@@ -240,19 +241,17 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
   // Gmail: the server search is the filter's own query, run per rule.
   // Labelling selects only matches still missing the label, so a repeat is cheap.
   async function gmailSteps(rules, { mailboxes }) {
-    const all = await gmailAllMail();
+    const sources = mailboxes ?? [await gmailAllMail()];
     const steps = [];
     for (const rule of rules) {
       const gmraw = gmailQuery(rule);
       const unlabelled = { gmraw: `(${gmraw}) -label:"${rule.folder}"` };
-      if (!mailboxes) steps.push(async (seconds) => brief(rule.name, await cap.label({ query: unlabelled }, { add: [rule.folder] }, { mailbox: all, seconds })));
-      if (rule.markRead) steps.push(async (seconds) => brief(rule.name, await cap.markRead({ query: { gmraw, seen: false } }, { mailbox: mailboxes ? "INBOX" : all, seconds })));
-      if (rule.skipInbox) {
-        steps.push(async (seconds) => {
-          if (mailboxes) await cap.label({ query: unlabelled }, { add: [rule.folder] }, { mailbox: "INBOX", seconds });
-          return brief(rule.name, await cap.archive({ query: { gmraw } }, { mailbox: "INBOX", seconds }));
-        });
+      for (const mailbox of sources) {
+        steps.push(async (seconds) => brief(rule.name, await cap.label({ query: unlabelled }, { add: [rule.folder] }, { mailbox, seconds })));
+        if (rule.markRead) steps.push(async (seconds) => brief(rule.name, await cap.markRead({ query: { gmraw, seen: false } }, { mailbox, seconds })));
       }
+      if (rule.skipInbox && (!mailboxes || sources.some((box) => box.toUpperCase() === "INBOX")))
+        steps.push(async (seconds) => brief(rule.name, await cap.archive({ query: { gmraw } }, { mailbox: "INBOX", seconds })));
     }
     return steps;
   }
@@ -323,10 +322,11 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
       return { account: connection.account, count: state.rules.length, synced: false };
     },
 
-    async syncRules() {
+    async syncRules(...args) {
+      if (args.length) throw new TypeError("syncRules() takes no arguments.");
       const state = need();
       if (connection.canManageRules === false)
-        throw new HostError("MAIL_RULES_NOT_GRANTED", `Account ${connection.account} was signed in before rules were supported; run npm run mail:login -- ${connection.provider} ${connection.account} again.`);
+        throw new HostError("MAIL_RULES_NOT_GRANTED", `Account ${connection.account} has no grant for managing server rules; run npm run mail:login -- ${connection.provider} ${connection.account} again.`);
       const result = graphApi ? await syncGraph({ connection, fetchImpl, cap }, state.rules) : await syncGmail({ connection, fetchImpl }, state.rules, state);
       state.syncedAt = new Date(now()).toISOString();
       store.save(state);
@@ -339,9 +339,11 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
      * { mailboxes } only those are looked at. Outlook: matches in `mailboxes`
      * (default the inbox) are marked read and moved. Repeat while complete is false.
      */
-    async applyRules({ mailboxes, seconds } = {}) {
+    async applyRules(opts) {
+      const { mailboxes: input, seconds } = writeFields(opts, "applyRules", ["mailboxes", "seconds"]);
       const state = need();
-      if (mailboxes !== undefined && (!Array.isArray(mailboxes) || !mailboxes.length)) throw new TypeError("mailboxes must be a non-empty array.");
+      if (input !== undefined && (!Array.isArray(input) || !input.length)) throw new TypeError("mailboxes must be a non-empty array.");
+      const mailboxes = input && [...new Set(Array.from(input, (box) => mailboxPath(box)))];
       const build = () => (graphApi ? graphSteps(state.rules, { mailboxes }, state) : gmailSteps(state.rules, { mailboxes }));
       const result = await runSteps(build, { seconds });
       if (graphApi && result.complete) { delete state.plan; store.save(state); }
@@ -349,7 +351,8 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
     },
 
     /** Moves messages older than each rule's expireDays from its folder to Trash. */
-    async expire({ seconds, dryRun } = {}) {
+    async expire(opts) {
+      const { seconds, dryRun } = writeFields(opts, "expire", ["seconds", "dryRun"]);
       if (dryRun !== undefined && dryRun !== false) {
         throw new HostError("MAIL_DRY_RUN_UNSUPPORTED", "expire() does not support dryRun. Use search() to inspect candidates before running expire().");
       }

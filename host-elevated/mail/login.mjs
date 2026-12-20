@@ -31,12 +31,14 @@ function page(res, status, text) {
   res.end(`<!doctype html><meta charset="utf-8"><title>Mail sign-in</title><p style="font:16px system-ui;margin:3em">${text}</p>`);
 }
 
-// Resolves with the authorization code delivered to the loopback redirect.
-function waitForCode(server, state) {
+// Resolves with the full callback, including any issuer parameter.
+function waitForCallback(server, state, redirectUri) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Timed out waiting for the browser sign-in.")), TIMEOUT_MS);
     server.on("request", (req, res) => {
-      const query = new URL(req.url, "http://localhost").searchParams;
+      const callback = new URL(redirectUri);
+      callback.search = new URL(req.url, redirectUri).search;
+      const query = callback.searchParams;
       if (!query.has("code") && !query.has("error")) return page(res, 404, "Not found.");
       if (query.get("state") !== state) return page(res, 400, "State mismatch; ignored.");
       clearTimeout(timer);
@@ -45,7 +47,7 @@ function waitForCode(server, state) {
         reject(new Error(`Sign-in failed: ${query.get("error")} ${query.get("error_description") || ""}`.trim()));
       } else {
         page(res, 200, "Signed in. You can close this tab and return to the terminal.");
-        resolve(query.get("code"));
+        resolve(callback);
       }
     });
   });
@@ -84,17 +86,17 @@ async function main([providerName, rawName, hint]) {
   await new Promise((resolve) => server.listen(0, provider.redirectHost, resolve));
   try {
     const redirectUri = `http://${provider.redirectHost}:${server.address().port}`;
-    const request = authorizationRequest(providerName, { clientId: client.clientId, redirectUri, loginHint: hint });
+    const request = await authorizationRequest(providerName, client, { redirectUri, loginHint: hint });
     console.log(`Opening the ${providerName} sign-in page. If no browser opens, visit:\n\n${request.url}\n`);
     openBrowser(request.url);
-    const code = await waitForCode(server, request.state);
-    const tokens = await exchangeCode(providerName, client, { code, verifier: request.verifier, redirectUri });
+    const callback = await waitForCallback(server, request.state, redirectUri);
+    const tokens = await exchangeCode(providerName, request, callback);
     const user = tokens.email || hint;
     if (!user) throw new Error("The provider did not return the account address; rerun with it as the third argument.");
     if (provider.api === "graph") await checkGraph(user, tokens.accessToken);
     else await checkImap(provider, user, tokens.accessToken);
     openAccounts(cacheDir()).save(name, {
-      provider: providerName, api: provider.api, user, scope: provider.scope, refreshToken: tokens.refreshToken, updatedAt: new Date().toISOString(),
+      provider: providerName, api: provider.api, user, scope: tokens.scope, refreshToken: tokens.refreshToken, updatedAt: new Date().toISOString(),
     });
     console.log(`Account "${name}" (${user}) signed in and ${provider.api === "graph" ? "Microsoft Graph" : "IMAP"} checked. Load it with host.elevated.load("mail", { account: "${name}" }).`);
     return 0;

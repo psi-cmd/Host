@@ -6,7 +6,7 @@ Organizes one mailbox account, Gmail and other servers over IMAP and SMTP, Outlo
 
 Each capability instance works on one account: `host.ns.work ??= await host.elevated.load("mail", { account: "work" })`. With exactly one account set up, `{account}` may be omitted; with several, omitting it fails with `MAIL_ACCOUNT_REQUIRED` listing the names. Connecting is lazy; `status()` does not contact the server.
 
-For account registration, sign-in and password IMAP settings, see `docs/setup/capabilities.md#mail`. Password IMAP uses the account name `imap`. If an OAuth account reports `MAIL_OAUTH_RELOGIN_REQUIRED` or `MAIL_AUTH_FAILED`, have the operator repeat the interactive login. An older Outlook grant may still allow drafts but fail to send with `MAIL_SEND_NOT_GRANTED`. Sign in again to grant sending access.
+For account registration, sign-in and password IMAP settings, see `docs/setup/capabilities.md#mail`. Password IMAP uses the account name `imap`. If an OAuth account reports `MAIL_OAUTH_RELOGIN_REQUIRED` or `MAIL_AUTH_FAILED`, have the operator repeat the interactive login. A partial or older Outlook grant may still allow drafts but fail to send with `MAIL_SEND_NOT_GRANTED`. Sign in again to grant sending access.
 
 **Through a signed-in Outlook web page.** When an organization does not let a third-party app sign in (a school's Microsoft 365 answering "Need admin approval"), connect the open Outlook on the web tab (outlook.cloud.microsoft or outlook.office.com) as an interactive JavaScript profile (HostLink `exec.js` pasted into its console, or a CDP page profile) and load `host.ns.school ??= await host.elevated.load("mail", { on: "<profile>" })`. Every request runs inside the page with the token Outlook on the web already holds for its own mail API (Outlook REST, which mirrors Graph); the token never leaves the page. Methods, options and results are those of an Outlook account (below); the instance's account is `page-<profile>`, and its operations and rules are saved under that name. If the page reloads, the profile disappears (`MAIL_PAGE_UNAVAILABLE`): reconnect it and load again. `MAIL_PAGE_TOKEN_MISSING` means the page's sign-in lapsed; use or reload the page. The daily rules sweep skips page accounts, since no page is connected then. This acts as you in your own session, so keep bulk jobs moderate; the organization's acceptable-use rules still apply.
 
@@ -31,13 +31,13 @@ The methods and options are the same; these differ:
 
 ## Organizing
 
-Every write takes a **selection**:
+Bulk writes reject unknown selection, option and flag or label change fields before starting. Put the message count limit in the selection. Each write takes one **selection**:
 
 - an array of UIDs from `search()` in the same mailbox, or a UID set string such as `"1:500,502"` (as results return them);
 - `{query, limit?}`: every message in the mailbox matching `query`; with `limit`, only the newest `limit` of them;
 - `{thread, limit?}`: the messages of one conversation (a summary's `threadId`) in the mailbox. Gmail and Outlook only (`MAIL_THREADS_UNSUPPORTED` elsewhere). To act on a whole Gmail conversation across folders, use `{mailbox:"[Gmail]/All Mail"}`, which excludes Trash and Spam.
 
-Options are `{mailbox?:"INBOX", uidValidity?}`; when `uidValidity` (from `search()`) is given and the mailbox has since been reset, the call fails with `MAIL_UIDVALIDITY_CHANGED` instead of acting on other messages.
+Options are `{mailbox?:"INBOX", uidValidity?, seconds?}`; when `uidValidity` (from `search()`) is given and the mailbox has since been reset, the call fails with `MAIL_UIDVALIDITY_CHANGED` instead of acting on other messages.
 
 - `move(selection, target, opts)` / `copy(selection, target, opts)`.
 - `archive(selection, opts)` moves to the `\Archive` mailbox; on Gmail it moves to All Mail (`\All`), which removes the Inbox label, the same as Gmail's Archive button.
@@ -66,6 +66,8 @@ Measured on real accounts (Gmail 1,350 inbox / 5,618 total; Outlook 13,289 inbox
 
 ## Sorting rules
 
+Rule definitions and rule operations reject unknown fields.
+
 Each account keeps a list of sorting rules in the ignored `.cache/host-elevated/mail/rules/<account>.json` (it names real senders). A rule matches by sender or by subject and files the message in a folder (Gmail: label), by default marking it read and keeping it out of the inbox:
 
 ```js
@@ -76,8 +78,8 @@ Each account keeps a list of sorting rules in the ignored `.cache/host-elevated/
 `from` entries are substrings of the sender address (a full address, a domain such as `emails.waves-audio.com`, or a fragment of an Apple private-relay address); `subject` entries are phrases. Put more specific rules first: on Outlook the first matching rule wins.
 
 - `rules()` lists them; `setRules(list)` replaces the list (validated, nothing on the server changes yet).
-- `syncRules()` mirrors the list on the server so new mail is sorted on arrival: Gmail filters (labels are created; filters Host created earlier and no longer wanted are deleted, others are left alone) or Outlook inbox rules named `Host: <name>`, placed after the account's own rules. Accounts signed in before rules existed fail with `MAIL_RULES_NOT_GRANTED`; sign them in again.
-- `applyRules({mailboxes?, seconds?})` sorts mail already there. Gmail: matches in All Mail still missing the label get it (and are marked read), and matches are archived from the inbox; Outlook: one scan of each mailbox in `mailboxes` (default the inbox; folders are created as needed) classifies the messages into mark-read and move steps, which are saved, so a call that runs out of time is continued by the next one without scanning again (the saved plan is dropped when it completes, when the rules change, or after 6 hours). It returns `{complete, reason?, results[{rule,action,op,count,complete,pending}]}`. Call it again until `complete`.
+- `syncRules()` mirrors the list on the server so new mail is sorted on arrival: Gmail filters (labels are created; filters Host created earlier and no longer wanted are deleted, others are left alone) or Outlook inbox rules named `Host: <name>`, placed after the account's own rules. Accounts without the rule management permission fail with `MAIL_RULES_NOT_GRANTED`; sign them in again.
+- `applyRules({mailboxes?, seconds?})` sorts mail already there. Gmail labels matches in All Mail by default and applies the rule’s read and archive settings. Explicit `mailboxes` restrict labeling and marking read to those folders and allow archiving only when INBOX is listed. On Outlook, one scan of each mailbox in `mailboxes` (default the inbox; folders are created as needed) classifies the messages into mark-read and move steps, which are saved, so a call that runs out of time is continued by the next one without scanning again (the saved plan is dropped when it completes, when the rules change, or after 6 hours). It returns `{complete, reason?, results[{rule,action,op,count,complete,pending}]}`. Call it again until `complete`.
 - `expire({seconds?})` moves messages older than a rule's `expireDays` from its folder to Trash. `dryRun: true` fails with `MAIL_DRY_RUN_UNSUPPORTED` before any mail operation. To inspect candidates, use `search({before: cutoff}, {mailbox: rule.folder})`. Neither provider can expire by age. For an unattended routine, the optional `node host-elevated/mail/sweep.mjs [account ...]` runs `applyRules({mailboxes:["INBOX"]})` and `expire()` for every account with rules, logging to `.cache/host-elevated/mail/sweep.log`; scheduling it (cron, Task Scheduler) is left to the operator.
 
 For `applyRules()` and `expire()`, `reason: "budget_exhausted"` means the call stopped before starting its next step, so every returned step may be complete. `reason: "step_incomplete"` means the last reported step still has work left.

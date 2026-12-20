@@ -7,10 +7,10 @@ import {
   forwardMessage, outgoingMessage, replyMessage, responseInput, sentSummary,
 } from "./compose.mjs";
 import {
-  MAX_SELECTION, flagList, limitOf, mailError, mailboxPath,
+  MAX_SELECTION, selectionLimit, writeFields, flagList, limitOf, mailError, mailboxPath,
   groupSenders, parsedMessage, searchQuery, summary, uidList,
 } from "./normalize.mjs";
-import { createOperations, invertEffective, parseUidSet, reportOf, secondsOf, uidSet, withBudget } from "./operations.mjs";
+import { continuationBudget, createOperations, invertEffective, parseUidSet, reportOf, secondsOf, uidSet, withBudget, writeBudget } from "./operations.mjs";
 
 // Gmail accepts 25 MB messages; base64 grows attachments by a third.
 const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024;
@@ -235,8 +235,7 @@ export function createMailCapability({
     }));
   }
 
-  async function execute(record, opts) {
-    const ms = secondsOf(opts);
+  async function execute(record, ms) {
     await withBudget(background, ms, () => ops.run(record, { step: stepFor(record), chunkSize: record.kind === "flags" ? FLAG_CHUNK : MOVE_CHUNK, budgetMs: ms ?? undefined }));
     if (record.cleanupLabels && !record.collecting && !record.pending.length && !record.deletedLabels) {
       record.deletedLabels = [];
@@ -251,18 +250,18 @@ export function createMailCapability({
     if (Array.isArray(selection)) return { uids: uidList(selection) };
     if (typeof selection === "string") return { uids: parseUidSet(selection, MAX_SELECTION) };
     if (selection && typeof selection === "object") {
-      const limit = limitOf(selection.limit, null, MAX_SELECTION);
+      const limit = selectionLimit(selection);
       if ("thread" in selection) {
         if (typeof selection.thread !== "string" || !/^\d+$/.test(selection.thread)) throw new TypeError("selection.thread must be a threadId from search().");
         return { query: { threadId: selection.thread }, limit };
       }
-      if ("query" in selection) return { query: selection.query ?? {}, limit };
+      return { query: selection.query, limit };
     }
     throw new TypeError("selection must be UIDs, a UID set string, {query, limit?} or {thread, limit?}.");
   }
 
   async function organize(action, selection, opts, fields) {
-    secondsOf(opts);
+    const ms = writeBudget(action, opts);
     const { mailbox: rawMailbox = "INBOX", uidValidity: expected } = opts || {};
     const mailbox = mailboxPath(rawMailbox);
     const chosen = selectionOf(selection);
@@ -297,10 +296,11 @@ export function createMailCapability({
       ...(fields.add ? { add: fields.add, remove: fields.remove } : {}), ...(fields.labels ? { labels: true } : {}),
       ...(createdLabels.length ? { createdLabels } : {}),
       pending: [...uids].sort((a, b) => a - b),
-    }), opts));
+    }), ms));
   }
 
-  function changeFlags(action, selection, { add, remove } = {}, opts, { labels = false } = {}) {
+  function changeFlags(action, selection, change, opts, { labels = false } = {}) {
+    const { add, remove } = writeFields(change, action, ["add", "remove"]);
     const adding = flagList(add, "add", { labels });
     const removing = flagList(remove, "remove", { labels });
     if (!adding.length && !removing.length) throw new TypeError(`${action} needs add or remove.`);
@@ -310,6 +310,7 @@ export function createMailCapability({
   }
 
   async function undo(op, opts) {
+    const ms = continuationBudget("undo", opts);
     const record = ops.load(op);
     if (record.collecting || record.pending.length) {
       record.collecting = null;
@@ -325,7 +326,7 @@ export function createMailCapability({
       return execute(ops.create({
         action: "undo", undoOf: record.id, kind: "move", mailbox: record.target, target: record.mailbox,
         uidValidity: record.targetUidValidity ?? null, pending: [...targets].sort((a, b) => a - b),
-      }), opts);
+      }), ms);
     }
     const groups = invertEffective(record.effective);
     return execute(ops.create({
@@ -333,7 +334,7 @@ export function createMailCapability({
       ...(record.labels ? { labels: true } : {}), groups,
       ...(record.createdLabels ? { cleanupLabels: record.createdLabels } : {}),
       pending: [...new Set(Object.values(groups).flat())].sort((a, b) => a - b),
-    }), opts);
+    }), ms);
   }
 
   // Deletes a folder or Gmail label only while it holds no messages.
@@ -551,7 +552,7 @@ export function createMailCapability({
     star: (selection, opts) => changeFlags("star", selection, { add: ["\\Flagged"] }, opts),
     unstar: (selection, opts) => changeFlags("unstar", selection, { remove: ["\\Flagged"] }, opts),
     label: (selection, change, opts) => changeFlags("label", selection, change, opts, { labels: true }),
-    resume: async (op, opts) => execute(ops.load(op), opts),
+    resume: async (op, opts) => execute(ops.load(op), continuationBudget("resume", opts)),
     undo,
 
     async deleteMailbox(target) {

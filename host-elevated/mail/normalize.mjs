@@ -22,6 +22,26 @@ export function mailboxPath(value, name = "mailbox") {
   return value.trim();
 }
 
+// A dropped selector or limit can silently widen a bulk write.
+export function writeFields(value = {}, name, allowed) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.prototype.toString.call(value) !== "[object Object]")
+    throw new TypeError(name + " must be an object.");
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key))
+      throw new TypeError(name + "." + key + " is not supported. Expected " + allowed.join(", ") + ".");
+  }
+  return value;
+}
+
+export function selectionLimit(selection) {
+  writeFields(selection, "selection", ["query", "thread", "limit"]);
+  if (("query" in selection) === ("thread" in selection))
+    throw new TypeError("selection needs exactly one of query or thread.");
+  if ("query" in selection && !selection.query)
+    throw new TypeError("selection.query must be explicit. Use {} to match all messages.");
+  return limitOf(selection.limit, null, MAX_SELECTION);
+}
+
 export function limitOf(value, defaultLimit, cap) {
   if (value === undefined) return defaultLimit;
   if (!Number.isInteger(value) || value < 1 || value > cap)
