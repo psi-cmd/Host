@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { InvalidTokenError } from "@modelcontextprotocol/server-legacy/auth";
 
 const idPattern = /^[a-f0-9]{32}$/;
 // A token issued with ttl null never expires; it stores this time instead.

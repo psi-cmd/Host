@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { InvalidGrantError, InvalidRequestError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
-import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextprotocol/sdk/shared/auth-utils.js";
+import { InvalidGrantError, InvalidRequestError, InvalidTokenError } from "@modelcontextprotocol/server-legacy/auth";
+import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextprotocol/server";
 import {
   ACCESS_TOKEN_TTL_SECONDS,
   AUTH_COOKIE_NAME,

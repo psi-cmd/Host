@@ -22,19 +22,19 @@ import {
   closeAllGatewaySessions,
   formatGatewayMcpHealthLog,
   getInstructionsForExposedScopes,
+  listGatewayTools,
   listGatewayToolsForScope,
   probeAllGatewayMcpHealth,
   probeGatewayMcpSourceHealth,
-  registerGatewayTools,
   reloadGatewayMcpConfig,
   restartGatewayMcpSessions,
   setGatewayMcpSources,
   stdioTransportEnv,
 } from "../gateway/mcp/gateway.mjs";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { Client, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
+// The fake HTTP upstreams stay on the v1 SDK: the gateway has to keep serving upstreams that have not moved.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { missingRequirement } from "../host/testing/requirements.mjs";
 
 test("default gateway MCP paths remain anchored at the repository root", () => {
@@ -249,7 +249,7 @@ test("slow tool timeout preserves shared upstream state; configured longer wait 
     await listGatewayToolsForScope(owner.scope);
     const before = await state();
     await assert.rejects(callGatewayTool(shared.scope, "slow_remember_stdio", { text: "late", delay: 120 }), error => {
-      assert.equal(error.code, ErrorCode.RequestTimeout);
+      assert.equal(error.code, SdkErrorCode.RequestTimeout);
       assert.doesNotMatch(error.message, /STATE LOST/);
       assert.equal(error.data.timeout, 40, "shared mount uses owner timeout");
       return true;
@@ -405,35 +405,21 @@ test("gateway lists, filters, overrides, and calls upstream tools", async () => 
     const result = await callGatewayTool("local.fake", "echo_text", { text: "hello" });
     assert.match(JSON.stringify(result), /hello/);
 
-    const mcp = new McpServer({ name: "north", version: "0.0.1" });
-    await registerGatewayTools(mcp, {
-      exposedScopes: ["local.fake"],
-      enabledAuth: false,
-      registeredToolNames: new Set(),
-      requireToolScope: () => {},
-    });
-    assert.equal(mcp._registeredTools.echo_text._meta.securitySchemes, undefined);
+    const listed = await listGatewayTools({ exposedScopes: ["local.fake"], enabledAuth: false });
+    assert.equal(listed.tools[0]._meta.securitySchemes, undefined);
+    assert.deepEqual(listed.tools[0]._meta.gatewayMcp, { id: source.id, scope: "local.fake" });
+    assert.equal(listed.scopeByTool.get("echo_text"), "local.fake");
 
-    const authenticatedMcp = new McpServer({ name: "north-auth", version: "0.0.1" });
-    await registerGatewayTools(authenticatedMcp, {
-      exposedScopes: ["local.fake"],
-      enabledAuth: true,
-      registeredToolNames: new Set(),
-      requireToolScope: () => {},
-    });
-    assert.deepEqual(authenticatedMcp._registeredTools.echo_text._meta.securitySchemes, [
+    const authenticated = await listGatewayTools({ exposedScopes: ["local.fake"], enabledAuth: true });
+    assert.deepEqual(authenticated.tools[0]._meta.securitySchemes, [
       { type: "oauth2", scopes: ["local.fake"] },
     ]);
 
-    // Direct client against in-process northbound is heavy; instead ensure conflict detection.
+    // A second mount that exports the same name is a conflict.
+    setGatewayMcpSources([source, { ...source, id: "fake-copy", scope: "local.fake.copy" }]);
+    registerMountScopes(["local.fake", "local.fake.copy"]);
     await assert.rejects(
-      () =>
-        registerGatewayTools(mcp, {
-          exposedScopes: ["local.fake"],
-          enabledAuth: false,
-          registeredToolNames: new Set(["echo_text"]),
-          requireToolScope: () => {},
-        }),
+      () => listGatewayTools({ exposedScopes: ["local.fake", "local.fake.copy"], enabledAuth: false }),
       /conflict/i,
     );
   } finally {
@@ -700,7 +686,7 @@ test("gateway automatically respawns a stdio upstream after it exits", async () 
   setGatewayMcpSources([source]);
   try {
     await assert.rejects(() => callGatewayTool(source.scope, "crash_stdio", {}), (error) => {
-      assert.equal(error.code, -32000);
+      assert.equal(error.code, SdkErrorCode.ConnectionClosed);
       assert.match(error.message, /Connection closed/);
       assert.match(error.message, /lost its in-process state/);
       return true;
@@ -765,7 +751,7 @@ test("an ensured stdio catalog timeout only recycles a cold upstream", async (t)
     },
   };
   const originalListTools = Client.prototype.listTools;
-  const timeoutError = () => McpError.fromError(ErrorCode.RequestTimeout, "Request timed out", { timeout: 60_000 });
+  const timeoutError = () => new SdkError(SdkErrorCode.RequestTimeout, "Request timed out", { timeout: 60_000 });
   let listCalls = 0;
   let listOverride = () => Promise.reject(timeoutError());
   Client.prototype.listTools = function listToolsWithInjectedTimeouts(...args) {
@@ -784,7 +770,7 @@ test("an ensured stdio catalog timeout only recycles a cold upstream", async (t)
     assert.equal(listCalls, 1, "concurrent first listings join the same refresh");
     assert.equal(attempts.every((attempt) => attempt.status === "rejected"), true);
     for (const attempt of attempts) {
-      assert.equal(attempt.reason.code, ErrorCode.RequestTimeout);
+      assert.equal(attempt.reason.code, SdkErrorCode.RequestTimeout);
       assert.match(attempt.reason.message, /lost its in-process state/);
     }
 

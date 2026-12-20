@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { InvalidTokenError } from "@modelcontextprotocol/server-legacy/auth";
 import { CLIENT_TOKEN_NEVER_EXPIRES_AT, ClientTokens } from "./client-tokens.mjs";
 
 async function fixture(t) {

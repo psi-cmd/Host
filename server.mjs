@@ -4,9 +4,8 @@ import {
   createOAuthMetadata,
   getOAuthProtectedResourceMetadataUrl,
   mcpAuthRouter,
-} from "@modelcontextprotocol/sdk/server/auth/router.js";
-import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+} from "@modelcontextprotocol/server-legacy/auth";
+import { hostHeaderValidation } from "@modelcontextprotocol/express";
 import express from "express";
 import {
   APP_NAME,
@@ -22,7 +21,6 @@ import {
   host,
   MCP_PATH,
   NON_EXPIRING_TOKEN_EXPIRES_AT,
-  normalizeScopeList,
   OAUTH_STORE_FILE,
   port,
   registerMountScopes,
@@ -34,7 +32,6 @@ import {
   renderPasscodePage,
   safeAuthorizeReturnTo,
 } from "./gateway/oauth/provider.mjs";
-import { modernMcpCompat } from "./gateway/mcp/modern-compat.mjs";
 import {
   createLocalTokenVerifier,
   ensureLocalToken,
@@ -46,7 +43,8 @@ import { ClientTokens } from "./gateway/oauth/client-tokens.mjs";
 import { createHttpForwarder } from "./gateway/http-forward.mjs";
 import { resolvePublicOrigin } from "./shared/public-origin.mjs";
 import { HOST_DISPLAY_NAME, HOST_ICON_FILE, HOST_ICON_PATH } from "./shared/host-brand.mjs";
-import { createToolsServer, missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
+import { missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
+import { createMcpEndpoint } from "./gateway/mcp-endpoint.mjs";
 import {
   describeUpstream,
   loadOptionalGatewayMcpConfigFile,
@@ -212,17 +210,6 @@ function advertiseOAuthChallenge(req, res) {
   );
 }
 
-/**
- * Scopes that control which tools appear in tools/list.
- * Prefer ?scope=… when present; otherwise fall back to scopes on the bearer token.
- * ChatGPT often OAuth-binds resource=/mcp?scope=X then calls plain /mcp with that token.
- */
-function exposedScopesFromRequest(req) {
-  const fromQuery = scopesFromQuery(req);
-  if (fromQuery.length > 0) return fromQuery;
-  return normalizeScopeList(req.auth?.scopes ?? []);
-}
-
 function appendScopeQuery(url, scopes) {
   const nextUrl = new URL(url.href);
   nextUrl.search = "";
@@ -351,34 +338,6 @@ async function authMiddleware(req, res, next) {
     const errorCode = typeof error?.errorCode === "string" ? error.errorCode : "invalid_token";
     const message = error instanceof Error ? error.message : String(error);
     sendAuthError(req, res, errorCode === "invalid_token" ? 401 : 400, errorCode, message);
-  }
-}
-
-async function handleMcpRequest(req, res) {
-  const server = await createToolsServer({
-    enabledAuth: authEnabled,
-    exposedScopes: exposedScopesFromRequest(req),
-    publicOrigin,
-    body: req.body,
-  });
-  const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: true,
-  });
-
-  res.on("close", () => {
-    transport.close();
-    server.close();
-  });
-
-  try {
-    await server.connect(transport);
-    await transport.handleRequest(req, res, req.body);
-  } catch (error) {
-    console.error("Error handling MCP request:", error);
-    if (!res.headersSent) {
-      res.status(500).send("Internal server error");
-    }
   }
 }
 
@@ -514,7 +473,8 @@ if (authEnabled) {
   );
 }
 
-app.post(MCP_PATH, authMiddleware, requireMcpToolScope, modernMcpCompat, handleMcpRequest);
+const handleMcpRequest = createMcpEndpoint({ publicOrigin });
+app.post(MCP_PATH, authMiddleware, requireMcpToolScope, handleMcpRequest);
 app.get(MCP_PATH, authMiddleware, handleMcpRequest);
 app.delete(MCP_PATH, authMiddleware, handleMcpRequest);
 

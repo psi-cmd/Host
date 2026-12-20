@@ -1,4 +1,4 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Server } from "@modelcontextprotocol/server";
 import { hostIcons } from "../shared/host-brand.mjs";
 import {
   APP_NAME,
@@ -7,10 +7,11 @@ import {
   normalizeScopeList,
 } from "./config.mjs";
 import {
+  callGatewayToolInScopes,
   gatewayToolRequiresScope,
   getInstructionsForExposedScopes,
   getGatewayMcpSources,
-  registerGatewayTools,
+  listGatewayTools,
 } from "./mcp/gateway.mjs";
 import { resolveUpstreamToolName, toolAllowedByExport } from "./mcp/config.mjs";
 
@@ -18,10 +19,12 @@ export function normalizeExposedScopes(scopes) {
   return new Set(normalizeScopeList(scopes));
 }
 
-export function requireToolScope(extra, scope, { enabled = authEnabled } = {}) {
+/** ctx is the request context of a tools/call handler; its HTTP auth carries the token's scopes. */
+export function requireToolScope(ctx, scope, { enabled = authEnabled } = {}) {
   if (!enabled) return;
 
-  const grantedScopes = Array.isArray(extra?.authInfo?.scopes) ? extra.authInfo.scopes : [];
+  const authInfo = ctx?.http?.authInfo ?? ctx?.authInfo;
+  const grantedScopes = Array.isArray(authInfo?.scopes) ? authInfo.scopes : [];
   if (grantedScopes.includes(scope)) return;
 
   throw new Error(
@@ -74,34 +77,30 @@ export function missingToolScopeForMcpBody(body, grantedScopes = [], exposedScop
   return "";
 }
 
-export async function createToolsServer({
+/**
+ * The MCP server one gateway request is answered by. tools/list and tools/call
+ * reach the upstreams only when asked, so a cancellation or ping never waits on
+ * an upstream that is not answering.
+ */
+export function createToolsServer({
   enabledAuth = authEnabled,
   exposedScopes = [],
   publicOrigin,
-  body,
 } = {}) {
   const exposedList = normalizeScopeList(exposedScopes);
   const instructions = getInstructionsForExposedScopes(exposedList);
-  const server = new McpServer(
+  const server = new Server(
     { name: APP_NAME, version: APP_VERSION, icons: hostIcons(publicOrigin) },
-    instructions ? { instructions } : undefined,
+    { capabilities: { tools: {} }, ...(instructions ? { instructions } : {}) },
   );
-  // Let the transport validate and acknowledge cancellations without contacting
-  // any upstream. A cancellation can arrive while the upstream is unresponsive.
-  const messages = Array.isArray(body) ? body : [body];
-  if (messages.length > 0 && messages.every(message =>
-    message?.method === "notifications/cancelled" && !Object.hasOwn(message, "id"))) return server;
-
-  const scopedRequireToolScope = (extra, scope) => requireToolScope(extra, scope, { enabled: enabledAuth });
-
-  await registerGatewayTools(server, {
-    exposedScopes: exposedList,
-    enabledAuth,
-    registeredToolNames: new Set(),
-    requireToolScope: scopedRequireToolScope,
+  server.setRequestHandler("tools/list", async () => {
+    const { tools } = await listGatewayTools({ exposedScopes: exposedList, enabledAuth });
+    return { tools };
   });
-
-  server.setToolRequestHandlers?.();
-
+  server.setRequestHandler("tools/call", (request, ctx) =>
+    callGatewayToolInScopes(request.params.name, request.params.arguments, {
+      exposedScopes: exposedList,
+      requireScope: (scope) => requireToolScope(ctx, scope, { enabled: enabledAuth }),
+    }));
   return server;
 }

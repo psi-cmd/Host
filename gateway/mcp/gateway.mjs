@@ -1,10 +1,6 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ErrorCode, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
-import { normalizeObjectSchema } from "@modelcontextprotocol/sdk/server/zod-compat.js";
-import { z } from "zod";
+import { Client, SdkErrorCode, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import {
   APP_NAME,
   APP_VERSION,
@@ -26,8 +22,10 @@ import { resolveStdioCommand } from "../../shared/mcp-config-common.mjs";
 
 const EMPTY_OBJECT_JSON_SCHEMA = { type: "object", properties: {} };
 const TOOL_CATALOG_REFRESH_MS = 30_000;
-/** Accept any tool arguments; upstream JSON Schema is exposed via tools/list rewrite. */
-const PASSTHROUGH_ARGS = z.object({}).passthrough();
+
+function isRequestTimeout(error) {
+  return error?.code === SdkErrorCode.RequestTimeout;
+}
 
 /** @type {Map<string, { source: object, client: Client, transport: StreamableHTTPClientTransport, tools: any[] | null, toolsRefreshAfter: number, toolsRefreshPromise: Promise<any[]> | null, connectPromise?: Promise<void>, closed: boolean, connected: boolean, intentionalClose: boolean }>} */
 const sessionsByScope = new Map();
@@ -528,13 +526,13 @@ function refreshUpstreamTools(session) {
 }
 
 function handleUpstreamFailure(session, error, { retireOnTimeout = true } = {}) {
-  if (retireOnTimeout && error?.code === ErrorCode.RequestTimeout && session.source.ensure?.restart) {
+  if (retireOnTimeout && isRequestTimeout(error) && session.source.ensure?.restart) {
     void retireSession(session, { restart: true });
   }
 
   const hint = session.source.ensure?.disconnectHint?.trim();
   if (session.closed && hint && error instanceof Error && !error.message.includes(hint)) {
-    // Keep the original McpError instance (and therefore its numeric code/data).
+    // Keep the original error instance (and therefore its code and data).
     error.message = `${error.message}\n${hint}`;
   }
   return error;
@@ -552,7 +550,10 @@ function upstreamToolRequest(source, upstreamName, args) {
 
 async function callUpstreamTool(session, request) {
   try {
-    return await session.client.callTool(request, undefined, {
+    // A relay: request() returns the upstream result as sent, where callTool()
+    // would also check structuredContent against the tool's outputSchema. The
+    // client that asked does that check itself.
+    return await session.client.request({ method: "tools/call", params: request }, {
       timeout: session.source.requestTimeoutMs,
     });
   } catch (error) {
@@ -573,7 +574,7 @@ export async function listGatewayToolsForScope(scope, { forceRefresh = false } =
     try {
       await refreshUpstreamTools(session);
     } catch (error) {
-      if (session.tools === null || session.closed || error?.code !== ErrorCode.RequestTimeout) throw error;
+      if (session.tools === null || session.closed || !isRequestTimeout(error)) throw error;
     }
   } else if (!session.toolsRefreshPromise && Date.now() >= session.toolsRefreshAfter) {
     void refreshUpstreamTools(session).catch(() => {});
@@ -612,127 +613,67 @@ export function getInstructionsForExposedScopes(exposedScopes = []) {
 }
 
 /**
- * Register proxied tools for every exposed gateway_mcp mount scope onto an McpServer.
- * Throws if a tool name would collide with an already-registered tool.
- *
- * Upstream tools carry JSON Schema; McpServer.registerTool only accepts Zod, so we
- * register with a passthrough Zod object and rewrite tools/list to emit the original
- * upstream JSON Schema (and optional outputSchema) to clients.
+ * The tools the exposed mount scopes advertise, as a tools/list result lists
+ * them: each upstream tool's JSON Schema, annotations and _meta pass through
+ * unchanged, with the mount's OAuth scope and origin added to _meta.
+ * Throws if two exposed mounts export the same tool name.
+ * @returns {Promise<{ tools: object[], scopeByTool: Map<string, string> }>}
  */
-export async function registerGatewayTools(server, {
-  exposedScopes = [],
-  enabledAuth = authEnabled,
-  registeredToolNames = new Set(),
-  requireToolScope: requireScope = () => {},
-} = {}) {
-  const exposed = [...exposedScopes];
-  const mountScopes = exposed.filter((scope) => getSourceByScope(scope));
-  if (mountScopes.length === 0) return { instructions: "" };
-
-  /** @type {Map<string, { inputSchema?: object, outputSchema?: object }>} */
-  const rawSchemasByName = new Map();
-
-  for (const scope of mountScopes) {
+export async function listGatewayTools({ exposedScopes = [], enabledAuth = authEnabled } = {}) {
+  const tools = [];
+  const scopeByTool = new Map();
+  for (const scope of [...exposedScopes].filter((entry) => getSourceByScope(entry))) {
     const source = getSourceByScope(scope);
-    let tools;
+    let listed;
     try {
-      tools = await listGatewayToolsForScope(scope);
+      listed = await listGatewayToolsForScope(scope);
     } catch (error) {
       console.error(`gateway MCP listTools failed for ${source.id} (${scope}):`, error);
       throw error;
     }
-
-    for (const tool of tools) {
-      if (registeredToolNames.has(tool.name)) {
+    for (const tool of listed) {
+      if (scopeByTool.has(tool.name)) {
         throw new Error(
-          `Tool name conflict: "${tool.name}" is already registered; cannot also mount from gateway MCP source "${source.id}" (scope ${scope}).`,
+          `Tool name conflict: "${tool.name}" is exported by both ${scopeByTool.get(tool.name)} and gateway MCP source "${source.id}" (scope ${scope}).`,
         );
       }
-      registeredToolNames.add(tool.name);
-
-      if (tool.inputSchema && typeof tool.inputSchema === "object") {
-        rawSchemasByName.set(tool.name, {
-          inputSchema: tool.inputSchema,
-          ...(tool.outputSchema && typeof tool.outputSchema === "object"
-            ? { outputSchema: tool.outputSchema }
-            : {}),
-        });
-      }
-
-      const config = {
+      scopeByTool.set(tool.name, scope);
+      tools.push({
+        name: tool.name,
         ...(tool.title ? { title: tool.title } : {}),
         ...(tool.description ? { description: tool.description } : {}),
-        inputSchema: PASSTHROUGH_ARGS,
+        inputSchema: tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : EMPTY_OBJECT_JSON_SCHEMA,
+        ...(tool.outputSchema && typeof tool.outputSchema === "object" ? { outputSchema: tool.outputSchema } : {}),
         ...(tool.annotations ? { annotations: tool.annotations } : {}),
         _meta: {
           ...(tool._meta && typeof tool._meta === "object" ? tool._meta : {}),
           ...(enabledAuth ? toolMetaForScopes([scope]) : {}),
-          gatewayMcp: {
-            id: source.id,
-            scope,
-            ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
-            ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
-          },
+          gatewayMcp: { id: source.id, scope },
         },
-      };
-
-      server.registerTool(tool.name, config, async (args, extra) => {
-        requireScope(extra, scope);
-        try {
-          const result = await callGatewayTool(scope, tool.name, args ?? {});
-          return result;
-        } catch (error) {
-          console.error(`gateway MCP tools/call failed for ${source.id}.${tool.name}:`, error);
-          return {
-            isError: true,
-            content: [{ type: "text", text: describeError(error) }],
-          };
-        }
       });
     }
   }
-
-  if (rawSchemasByName.size > 0) {
-    installJsonSchemaListRewrite(server, rawSchemasByName);
-  }
-
-  return { instructions: instructionsForExposedScopes(exposed) };
+  return { tools, scopeByTool };
 }
 
-function installJsonSchemaListRewrite(mcpServer, rawSchemasByName) {
-  mcpServer.server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: Object.entries(mcpServer._registeredTools)
-      .filter(([, tool]) => tool.enabled)
-      .map(([name, tool]) => {
-        const raw = rawSchemasByName.get(name);
-        const toolDefinition = {
-          name,
-          title: tool.title,
-          description: tool.description,
-          inputSchema: raw?.inputSchema
-            ? raw.inputSchema
-            : (() => {
-                const obj = normalizeObjectSchema(tool.inputSchema);
-                return obj
-                  ? toJsonSchemaCompat(obj, { strictUnions: true, pipeStrategy: "input" })
-                  : EMPTY_OBJECT_JSON_SCHEMA;
-              })(),
-          annotations: tool.annotations,
-          execution: tool.execution,
-          _meta: tool._meta,
-        };
-        if (raw?.outputSchema) {
-          toolDefinition.outputSchema = raw.outputSchema;
-        } else if (tool.outputSchema) {
-          const obj = normalizeObjectSchema(tool.outputSchema);
-          if (obj) {
-            toolDefinition.outputSchema = toJsonSchemaCompat(obj, {
-              strictUnions: true,
-              pipeStrategy: "output",
-            });
-          }
-        }
-        return toolDefinition;
-      }),
-  }));
+/**
+ * Route a tools/call to the exposed mount that lists the tool. requireScope
+ * throws when the caller's token lacks that mount's scope; a failure is
+ * returned as an error result, as an MCP tool reports one.
+ */
+export async function callGatewayToolInScopes(name, args, { exposedScopes = [], requireScope = () => {} } = {}) {
+  const { scopeByTool } = await listGatewayTools({ exposedScopes, enabledAuth: false });
+  const scope = scopeByTool.get(name);
+  if (!scope) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${name} not found`);
+  const source = getSourceByScope(scope);
+  try {
+    requireScope(scope);
+    return await callGatewayTool(scope, name, args ?? {});
+  } catch (error) {
+    console.error(`gateway MCP tools/call failed for ${source?.id}.${name}:`, error);
+    return {
+      isError: true,
+      content: [{ type: "text", text: describeError(error) }],
+    };
+  }
 }
