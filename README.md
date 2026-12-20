@@ -268,6 +268,10 @@ Host Mail is distinct from the email-account capability named `mail`.
 
 ### MCP Registration
 
+To expose other MCP servers directly to clients, use the [MCP Gateway](docs/gateway.md).
+Clients can select one mount or combine several at the same endpoint, for example
+`/mcp?scope=host,notes` after adding a notes server. The gateway can also run without Host.
+
 Existing MCP servers can be configured in `host_mcp.json` and accessed as JavaScript clients:
 
 ```js

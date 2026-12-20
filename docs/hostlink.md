@@ -1,6 +1,47 @@
 # HostLink internals
 
-How HostLink and the profile helpers are implemented. Agents get the behavior they rely on from `skills/host/profiles.md` (`host.doc("profiles")`); this document is for people changing the code. Bootstrap endpoints and how the gateway forwards them are in [gateway.md](gateway.md).
+How HostLink and the profile helpers are implemented. Agents get the behavior they rely on from `skills/host/profiles.md` (`host.doc("profiles")`); this document is for people changing the code. See [Gateway forwarding](gateway.md#http-and-websocket-forwarding) for the public route.
+
+## Bootstrap endpoints
+
+Host serves these paths through its loopback HTTP sidecar. The gateway forwards
+requests and WebSocket upgrades. Host handles [authentication](#authentication).
+
+```text
+/host-link/connect.sh
+/host-link/connect.ps1
+/host-link/connect.cmd
+/host-link/exec.js?profile=<name> # copy/paste JavaScript interactive bootstrap
+/host-link/exec.py?profile=<name> # copy/paste Python interactive bootstrap
+/host-link/exec.wl?profile=<name> # copy/paste Wolfram Language interactive bootstrap
+/host-link/exec-http     # HTTPS long-poll execution transport
+/host-link/connect      # WebSocket endpoint
+/host-link/bin/<target> # optional native bootstrap helper
+```
+
+Run a downloaded script with a profile name, for example `sh connect.sh lab-pc`,
+`connect.cmd win-re` or `./connect.ps1 lab-pc`. The shell scripts select a runtime
+according to the platform.
+
+- On macOS and Linux, `connect.sh` prefers Python 3 and can fall back to a published
+  native helper on macOS. Under Git Bash, MSYS2 or Cygwin it uses the Windows helper
+  with `HOSTLINK_SHELL` set to that environment's bash.
+- `connect.ps1` uses .NET `ClientWebSocket`. `connect.cmd` uses the native Windows
+  helper and works without PowerShell, Node.js or Python.
+- For an [interactive profile](#interactive-profiles), paste the appropriate
+  `exec.*` bootstrap into the running interpreter. The profile appears in
+  `host.profiles.list()` while connected.
+
+The bootstrap scripts derive their HostLink URLs inside Host from the incoming request. `X-Forwarded-Proto` / `X-Forwarded-Host` preserved by the generic gateway proxy take precedence so alternate proxy names keep working. Without forwarded headers, Host falls back to the same canonical `MCP_PUBLIC_ORIGIN` used by MCP and OAuth before falling back to the direct request host.
+
+### Native helpers
+
+Build macOS helpers on a Mac with `host/link/native/build-darwin.sh all` and the
+Windows x64 helper with `host/link/native/build-windows.cmd`. Artifacts include
+the native protocol version (`darwin-arm64.v5`, `darwin-x86_64.v5` and
+`windows-x86_64.v5.exe`). Host scans and hashes helpers in `host/link/native-bin/`
+or `HOST_LINK_NATIVE_DIR` on each bootstrap or helper request. It also reads
+templates from `host/link/scripts/` on demand. Changes take effect on the next request.
 
 ## Transport
 
