@@ -323,6 +323,7 @@ Reference integrations demonstrate the same runtime across different domains.
 | [Scholar Lab](host-elevated/scholar-lab/) | Research through Google Scholar Labs. |
 | [Claude](host-elevated/claude/) | Pair Claude Code with Host flows and enable mail wakeups. |
 | [Blender](host-elevated/blender/) | Live Python execution, scene inspection, modeling and rendering. |
+| [Houdini](host-elevated/houdini/) | Live Python in a running Houdini session, viewport capture and native images from viewers, COPs and Karma. |
 | [SolidWorks](host-elevated/solidworks/) | Programmatic CAD modeling and inspection through a connected Python environment. |
 | [Audio Analysis](host-elevated/audio-analysis/) | Audio editing and analysis, auditioning WAV variants and MIDI editing. |
 | [Figma](host-elevated/figma/) | Inspect and edit design documents in the local Figma application. |

@@ -32,6 +32,10 @@ Use the same [Camoufox installation](browser.md). The Google account must have a
 
 Install Blender locally. On Windows, Host searches the Blender Foundation directory under Program Files. For other locations, pass `{ exe: absolutePath }` to `host.elevated.load("blender", ...)`. Call `await blender.open()` and check for `host-blender-py` in `host.profiles.list()`. This can launch Blender and requires a reachable local HostLink listener. Blender's bundled Python is sufficient. The persistent add-on is optional and changes Blender's startup preferences.
 
+## houdini
+
+Install Houdini locally. On Windows, Host picks the newest `Houdini <version>` folder under `Program Files/Side Effects Software`. For other locations, pass `{ exe: absolutePath }` to `host.elevated.load("houdini", ...)`. Call `await houdini.open()` until it returns `houdini-py`; a cold start takes several calls, as the [manual](../../host-elevated/houdini/doc.md) describes. It launches Houdini with a temporary startup script and installs nothing permanently. It requires a reachable local HostLink listener. Houdini's bundled Python is sufficient.
+
 ## solidworks
 
 Use Windows x64 with x64 Node, SOLIDWORKS, .NET Framework 4.8 or later and a base x64 CPython 3.11–3.14 installation.

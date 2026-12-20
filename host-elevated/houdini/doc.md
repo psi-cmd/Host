@@ -1,4 +1,4 @@
-Use open() to get the profile, then host.run({on:'houdini-py'}, pythonSource). Existing manual connections may require explicit hdefereval main-thread dispatch. viewport({width,height}) returns the active Scene Viewer flipbook PNG. Pass it to host.observe.image. New launch uses waitforui and a temporary bootstrap. startupSource() returns a uiready.py-compatible script; no permanent installation is performed. Cold launch is not yet validated.
+Use open() to get the profile, then host.run({on:'houdini-py'}, pythonSource). Existing manual connections may require explicit hdefereval main-thread dispatch. viewport({width,height}) returns the active Scene Viewer flipbook PNG. Pass it to host.observe.image. New launch uses waitforui and a temporary bootstrap. startupSource() returns a uiready.py-compatible script; no permanent installation is performed. A cold start of Houdini 22 takes about 45-50 s, longer than one apply. `open()` waits about 20 s per call; while the Houdini it launched is still starting it throws `HOUDINI_STARTING`, so call `open()` again (it does not launch a second copy). `HOUDINI_EXITED` means that process quit before `houdini-py` connected. `HOUDINI_EXE_MISSING` means no `Houdini <version>` folder was found under `Program Files/Side Effects Software`; pass `{ exe: absolutePath }` to `host.elevated.load("houdini", ...)`.
 Viewport PNGs are composited over black before Host observation to preserve the appearance of translucent volumes; raw transparent RGB values are not used for visual comparison.
 
 ## Stage-local fidelity and caching
@@ -19,10 +19,10 @@ Verify actual storage types and memory use rather than assuming a precision menu
 
 The launch bootstrap, and `open()` / `serializers()` on an already-connected session, register Python HostLink serializers via `__hostlink__.register_serializer`. Native Houdini objects can then be returned as the final expression of a `houdini-py` run and observed without manual file export or base64:
 
-~~~
-{ r = await __hostBangDispatcher0.run(0); }
-
-
+~~~text
+! houdini-py run r
+hou.ui.paneTabOfType(hou.paneTabType.SceneViewer)
+! <EOF>
 return await host.observe.image(r.value);
 ~~~
 

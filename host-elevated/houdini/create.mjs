@@ -1,3 +1,4 @@
+import { HostError } from "#host/errors.mjs";
 import { localGatewayOrigin, localTokenFile } from "#local-token";
 
 export default ({host,background,cacheDir},{exe}={})=>{
@@ -198,23 +199,47 @@ def host_capture_view(w,h):
         return _host_capture_view(w,h)
     return hdefereval.executeInMainThreadWithResult(_host_capture_view,w,h)
 `;
- let pending;
- async function launch(){
-    const fs=await import("node:fs/promises"),path=await import("node:path"),{spawn}=await import("node:child_process"),{setTimeout:delay}=await import("node:timers/promises");
-    let binary=exe;
-    if(!binary){
-      const root=path.join(process.env.ProgramFiles||"C:/Program Files","Side Effects Software");
-      for(const v of (await fs.readdir(root)).filter(n=>/^Houdini\s+\d/i.test(n)).sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}))){
-        const p=path.join(root,v,"bin","houdini.exe");try{await fs.access(p);binary=p;break}catch{}
-      }
+ // A cold start of Houdini 22 takes about 45-50 s, longer than one Host apply.
+ // open() waits up to WAIT_MS per call; while the launched process is still
+ // starting it reports HOUDINI_STARTING instead of launching a second copy.
+ const WAIT_MS=20000;
+ let pending,starting=null;
+ const delay=ms=>new Promise(r=>setTimeout(r,ms));
+ async function connected(){if(!serReady){try{await ensureSerializers()}catch{}}return profile}
+ async function waitForProfile(){
+    const until=Date.now()+WAIT_MS;
+    while(Date.now()<until){
+      if(ready()){starting=null;return connected()}
+      if(starting.exit){const {code,signal}=starting.exit;starting=null;throw new HostError("HOUDINI_EXITED","Houdini exited during startup ("+(signal||"code "+code)+") before houdini-py connected. Check that it starts by hand, then call open() again.",{details:{code,signal}})}
+      await delay(200);
     }
-    if(!binary)throw Error("Houdini not found");
+    const elapsedMs=Date.now()-starting.since;
+    throw new HostError("HOUDINI_STARTING","Houdini is still starting ("+Math.round(elapsedMs/1000)+" s since launch); call open() again. A cold start of Houdini 22 takes about 45-50 s.",{details:{elapsedMs}});
+ }
+ async function findExe(){
+    if(exe)return exe;
+    const fs=await import("node:fs/promises"),path=await import("node:path");
+    const root=path.join(process.env.ProgramFiles||"C:/Program Files","Side Effects Software");
+    let names=[];try{names=await fs.readdir(root)}catch{}
+    for(const v of names.filter(n=>/^Houdini\s+\d/i.test(n)).sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}))){
+      const p=path.join(root,v,"bin","houdini.exe");try{await fs.access(p);return p}catch{}
+    }
+    throw new HostError("HOUDINI_EXE_MISSING","Houdini not found under "+root+". Pass { exe: absolutePath } to host.elevated.load(\"houdini\", ...); see docs/setup/capabilities.md.",{details:{searched:root}});
+ }
+ async function launch(){
+    const fs=await import("node:fs/promises"),path=await import("node:path"),{spawn}=await import("node:child_process");
+    const binary=await findExe();
     await fs.mkdir(cacheDir,{recursive:true});
     const file=path.join(cacheDir,"host_houdini.py");await fs.writeFile(file,startupSource(),"utf8");
     const child=spawn(binary,["waitforui",file],{detached:true,stdio:"ignore"});
     await new Promise((res,rej)=>{child.once("spawn",res);child.once("error",rej)});child.unref();
-    const until=Date.now()+22000;while(Date.now()<until){if(ready())return profile;await delay(200)}
-    throw Error("Houdini launched but profile not yet connected");
+    const state={since:Date.now(),exit:null};child.once("exit",(code,signal)=>{state.exit={code,signal}});
+    starting=state;
  }
- return {ready,startupSource,async open(){if(ready()){if(!serReady)await ensureSerializers();return profile}if(!pending)pending=launch().then(async p=>{try{await ensureSerializers()}catch{}return p}).finally(()=>pending=null);return pending},serializers:ensureSerializers,async viewport({width=960,height=540}={}){if(!ready())throw Error("Open Houdini first");if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width*height>4000000)throw Error("Invalid dimensions");const r=await H().run({on:profile,timeoutMs:20000},capture+"\nhost_capture_view("+width+","+height+")");if(r.status!==0||r.value?.type!=="image")throw Error(r.stderr||"No image returned");return r.value}};
+ async function open(){
+    if(ready())return connected();
+    if(!starting)await launch();
+    return waitForProfile();
+ }
+ return {ready,startupSource,open(){if(!pending)pending=open().finally(()=>pending=null);return pending},serializers:ensureSerializers,async viewport({width=960,height=540}={}){if(!ready())throw Error("Open Houdini first");if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width*height>4000000)throw Error("Invalid dimensions");const r=await H().run({on:profile,timeoutMs:20000},capture+"\nhost_capture_view("+width+","+height+")");if(r.status!==0||r.value?.type!=="image")throw Error(r.stderr||"No image returned");return r.value}};
 }
