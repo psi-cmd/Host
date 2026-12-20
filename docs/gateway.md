@@ -162,10 +162,51 @@ Paths are preserved by default. With `stripPrefix: true`, a request for
 `/app/api?q=1` under `/app` reaches `/api?q=1`. This also applies to WebSocket
 upgrades. Response bodies, redirects and cookie paths stay unchanged.
 
-- The [Pi Web example](examples/pi-web.md) shows the extra routes an app with absolute asset URLs can require.
-- The default Host integration forwards `/host-link` to a sidecar started by Host
-  on port 8792 (`HOST_LINK_HTTP_PORT`). Defining your own forward for that path
-  replaces the default. See [HostLink bootstrap endpoints](hostlink.md#bootstrap-endpoints).
+The default Host integration forwards `/host-link` to a sidecar started by Host
+on port 8792 (`HOST_LINK_HTTP_PORT`). Defining your own forward for that path
+replaces the default. See [HostLink bootstrap endpoints](hostlink.md#bootstrap-endpoints).
+
+<details>
+<summary>Optional example — forward Pi Web from WSL, including its absolute asset paths</summary>
+
+This optional setup runs Pi Web inside WSL and uses Windows localhost forwarding
+to reach it at `http://127.0.0.1:30141`. Start Pi Web separately and configure
+`PI_WEB_PASSWORD` before exposing it. Replace `example.org` with your public host.
+
+```bash
+PI_WEB_ALLOWED_HOSTS=example.org pi-web --no-open
+```
+
+For multiple proxy hostnames use a comma-separated list. Check that the paths
+below are free on your origin, especially `/api` and `/login`. Pi Web 0.16.0
+requests assets and APIs from the origin root even when opened at `/pi-web`.
+
+Merge these forwarding rules
+into `gateway_mcp.json`. Keep your existing sources and other forwards.
+
+```json
+{
+  "sources": [],
+  "httpForwards": [
+    { "path": "/pi-web", "upstream": "http://127.0.0.1:30141", "stripPrefix": true },
+    { "path": "/_next", "upstream": "http://127.0.0.1:30141" },
+    { "path": "/api", "upstream": "http://127.0.0.1:30141" },
+    { "path": "/login", "upstream": "http://127.0.0.1:30141" },
+    { "path": "/icons", "upstream": "http://127.0.0.1:30141" },
+    { "path": "/favicon.ico", "upstream": "http://127.0.0.1:30141" },
+    { "path": "/provider-icons.svg", "upstream": "http://127.0.0.1:30141" },
+    { "path": "/manifest.webmanifest", "upstream": "http://127.0.0.1:30141" },
+    { "path": "/sw.js", "upstream": "http://127.0.0.1:30141" },
+    { "path": "/offline.html", "upstream": "http://127.0.0.1:30141" }
+  ]
+}
+```
+
+Open `/login?next=/pi-web` to sign in. The gateway still serves its health page
+at `/`. Links or PWA launches that target `/` will land there. Full isolation
+under `/pi-web` requires base-path support in the app.
+
+</details>
 
 ## Host integration
 
