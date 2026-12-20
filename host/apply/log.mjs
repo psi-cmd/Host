@@ -138,11 +138,8 @@ export function buildHostApplyEntry({
   if (effectiveManualSha256) entry.effectiveManualSha256 = String(effectiveManualSha256);
   if (receiptManualSha256) entry.receiptManualSha256 = String(receiptManualSha256);
   if (ok && result) {
-    entry.value = previewText(stringifyValue(result.value), valueChars);
+    if (Object.hasOwn(result, "value")) entry.value = previewText(stringifyValue(result.value), valueChars);
     if (Array.isArray(result.mail) && result.mail.length > 0) entry.mail = freezeMailForLog(result.mail, valueChars);
-    if (Array.isArray(result.logs) && result.logs.length > 0) {
-      entry.logs = previewText(result.logs.map((item) => String(item)).join("\n"), valueChars);
-    }
     if (Array.isArray(result.observe) && result.observe.length > 0) {
       entry.observe = result.observe.map((item) => ({
         mimeType: item?.mimeType || "",
@@ -150,6 +147,8 @@ export function buildHostApplyEntry({
       }));
     }
   }
+  const logs = result?.logs ?? error?.reply?.logs;
+  if (logs?.length) entry.logs = previewText(logs.join("\n"), valueChars);
   if (!ok && Array.isArray(mail) && mail.length > 0) entry.mail = freezeMailForLog(mail, valueChars);
   return entry;
 }

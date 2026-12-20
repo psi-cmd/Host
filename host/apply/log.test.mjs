@@ -337,6 +337,7 @@ test("handleHostApplyTool still reports an invalid caller id instead of failing 
   const failed = await handleHostApplyTool({ id: "../nope", edit: "return true;" });
   assert.equal(failed.isError, true);
   const payload = JSON.parse(failed.content[0].text);
+  assert.equal(payload.id, null);
   assert.match(payload.error, /host id must be/);
 });
 
@@ -387,4 +388,101 @@ test("MCP links receipt to exactly one terminal history row and delivers the res
   assert.equal(rows[1].execution.state, "succeeded");
   assert.equal(rows[1].id, id);
   assert.equal(rows[0].source, undefined);
+});
+
+const payloadOf = reply => JSON.parse(reply.content[0].text);
+
+test("only a successful edit has a value, including null and falsy returns", async () => {
+  for (const value of [undefined, null, false, 0, "", [], {}, { error: "data" }]) {
+    const reply = await handleHostApplyTool({ edit: "return " + JSON.stringify(value) });
+    assert.equal(reply.isError, undefined);
+    const payload = payloadOf(reply);
+    assert.equal(payload.execution.state, "succeeded");
+    assert.deepEqual(payload.value, value ?? null);
+  }
+});
+
+test("a concurrent cancel and its waiting target both return normally", async () => {
+  const id = "test-cancel";
+  const waiting = handleHostApplyTool({ id, edit: 'console.log("partial"); await new Promise(r => setTimeout(r, 5000))' });
+  const stop = await handleHostApplyTool({ id, edit: "return host.execution.cancel(host.execution.last().id)" });
+  assert.equal(stop.isError, undefined);
+  assert.equal(payloadOf(stop).value.state, "cancelling");
+  const done = await waiting;
+  assert.equal(done.isError, undefined);
+  const target = payloadOf(done);
+  assert.deepEqual(Object.keys(target).sort(), ["execution", "id"]);
+  assert.equal(target.execution.id, payloadOf(stop).value.id);
+  assert.equal(target.execution.state, "cancelled");
+  const unknown = await handleHostApplyTool({ id, edit: 'host.execution.cancel("unknown")' });
+  assert.equal(unknown.isError, true);
+  assert.equal(payloadOf(unknown).code, "HOST_EXECUTION_UNKNOWN");
+});
+
+test("a failed background result remains data until the collecting script throws", async () => {
+  const edit = 'console.log("started"); await new Promise(r => setTimeout(r, 60)); throw new Error("late failure")';
+  const receipt = payloadOf(await handleHostApplyTool({ edit, timeout: 5 }));
+  const { id, execution } = receipt;
+  assert.deepEqual(Object.keys(receipt).sort(), ["background", "execution", "id"]);
+  const read = `await host.execution.wait("${execution.id}", {ms:2000})`;
+  const raised = await handleHostApplyTool({ id, edit: `const target = ${read}; throw new Error(target.error)` });
+  assert.equal(raised.isError, true);
+  assert.equal(payloadOf(raised).execution.state, "failed");
+  assert.match(payloadOf(raised).background, /failed .* unclaimed/);
+  const unrelated = await handleHostApplyTool({ id, edit: "return 0" });
+  assert.equal(unrelated.isError, undefined);
+  assert.match(payloadOf(unrelated).background, /failed .* unclaimed/);
+  const other = await handleHostApplyTool({ edit: "return 0" });
+  assert.equal(payloadOf(other).background, undefined);
+  await handleHostApplyTool({ edit: `host.message("${id}", "hello")` });
+  const rejected = await handleHostApplyTool({ id, edit: " " });
+  assert.equal(rejected.isError, true);
+  assert.match(payloadOf(rejected).background, /failed .* unclaimed/);
+  assert.equal(payloadOf(rejected).mail, undefined);
+  assert.equal(payloadOf(rejected).execution, undefined);
+  for (const first of [true, false]) {
+    const reply = await handleHostApplyTool({ id, edit: "return " + read });
+    assert.equal(reply.isError, undefined);
+    const payload = payloadOf(reply);
+    assert.equal(payload.execution.state, "succeeded");
+    assert.equal(payload.background, undefined);
+    assert.equal(payload.mail?.[0].text, first ? "hello" : undefined);
+    assert.equal(payload.value.id, execution.id);
+    assert.equal(payload.value.state, "failed");
+    assert.match(payload.value.error, /late failure/);
+    assert.deepEqual(payload.value.logs, ["started"]);
+    assert.equal(payload.value.mail, undefined);
+  }
+});
+
+test("immediate failure and replay preserve diagnostics without inline media", async () => {
+  const edit = `await host.observe.image(Uint8Array.from(${JSON.stringify([...PNG_1X1])}));
+    console.log("before"); /* host.write( */ throw new SyntaxError("Unexpected token")`;
+  const reply = await handleHostApplyTool({ edit });
+  assert.equal(reply.isError, true);
+  assert.equal(reply.content.length, 1);
+  const { id, execution, ...failure } = payloadOf(reply);
+  assert.deepEqual(failure.logs, ["before"]);
+  assert.match(failure.hint, /bang write/);
+  assert.equal(failure.observe, undefined);
+  assert.equal(failure.value, undefined);
+  const replay = await handleHostApplyTool({ id, edit: `return host.execution.result("${execution.id}")` });
+  assert.equal(replay.content.length, 1);
+  assert.deepEqual(payloadOf(replay).value, { ...execution, ...failure });
+});
+
+test("inbox hook errors accompany only the next admitted reply", async () => {
+  const { id } = payloadOf(await handleHostApplyTool({
+    edit: 'host.inbox.onMailAfterApply(() => { throw new Error("hook failed") })',
+  }));
+  await handleHostApplyTool({ edit: `host.message("${id}", "hello")` });
+  const first = await handleHostApplyTool({ id, edit: "return true" });
+  assert.equal(first.isError, undefined);
+  const payload = payloadOf(first);
+  assert.match(payload.inboxError, /hook failed/);
+  assert.equal(payload.logs, undefined);
+  const next = payloadOf(await handleHostApplyTool({ id, edit: `return host.execution.result("${payload.execution.id}")` }));
+  assert.equal(next.inboxError, undefined);
+  assert.equal(next.value.inboxError, undefined);
+  assert.equal(next.value.mail, undefined);
 });

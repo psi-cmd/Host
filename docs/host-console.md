@@ -40,7 +40,9 @@ E31 running 41s | E32 failed 2s unclaimed
 E31 succeeded 53s unclaimed
 ```
 
-Here the agent collected E32's error before the last reply. E31 finished
+Here the agent collected E32's error before the last reply. The collection
+succeeded, so the agent sees the failure inside `value`. A cancelled edit
+ends without a value or a tool error. E31 finished
 in 53 seconds. The first reply shows only active calls, for example
 `L2:31 host.inbox.wait running 2.4s`. To see completed calls too, read
 `host.execution.trace("E31").trace`. Retrieve the outcome with

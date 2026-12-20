@@ -30,6 +30,7 @@ the original cause, code and details.
 - The [MCP handler](../../host/mcp.mjs) returns a failed apply with
   `isError: true`. The JSON text includes the flow ID, the message in
   `error`, and the code in `code`. It can also include safe details,
-  a traceback, a hint or mail.
+  a traceback, a hint or mail. Only rejection or failure of the current
+  edit sets this flag. See the [response contract](host-apply-response.md).
 - The [apply log](../../host/apply/log.mjs) records `errorCode` for failures
   and `null` for successes.

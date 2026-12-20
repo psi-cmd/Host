@@ -4,11 +4,11 @@ The README manual covers flows, retention on `host.ns`, apply-scoped timers, fai
 
 ## Executions
 
-Use the top-level `id` for the flow and `execution.id` for one edit. On the same flow:
+Use the top-level `id` for the flow and `execution.id` for one edit. Only `succeeded` has `value` (null for no return). A `cancelled` edit has no result. MCP `isError` means this edit was rejected or failed. A failed background task leaves a reminder even if the current edit succeeds. On the same flow:
 
 - `host.execution.last()` shows the preceding work, skipping inspection-only edits. `list({after,limit})` pages through work in admission order (default 32, max 100). Pass the last returned ID as `after`.
 - `host.execution.get(id)` shows state, elapsed milliseconds, occupied keys and active calls as compact `trace` text. `trace(id,{after,limit})` returns `{trace,cursor,more,gap}` with one line per observed call, including completed calls, locations and progress. Pass the last `cursor` as `after`. A gap indicates trimmed events. Unobserved JavaScript has no live line marker.
-- `return host.execution.result(id)` returns a summary immediately or collects the outcome. `return await host.execution.wait(id,{ms:5000})` waits up to the specified time (default 1000 ms), capped by the remaining foreground wait. Check `state` before using `value`. A failed target returns `error`, `code` and any `traceback` as data.
+- `return host.execution.result(id)` returns a summary immediately or collects the outcome. `return await host.execution.wait(id,{ms:5000})` waits up to the specified time (default 1000 ms), capped by the remaining foreground wait. Check `state` before using `value`. A failed target returns `error`, `code` and any `traceback` as data. If `resultUnavailable` is true, retrieval failed. Check for side effects before retrying.
 - Running work and unclaimed outcomes appear in `background`. A successful edit that retrieves a terminal result clears its reminder. Recent results may be read again. Closing the flow or restarting Host loses them.
 - `host.execution.cancel(id)` requests a cooperative stop and gives up the pending result. While `cancelling`, work may still be settling. External actions may complete. Use the capability's own cancellation API where needed.
 

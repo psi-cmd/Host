@@ -105,7 +105,6 @@ import {
 } from "./profiles/registry.mjs";
 import {
   attachConnectedProfile as attachHostLinkProfile,
-  describeActiveHostLinkTransfers,
   detachConnectedProfile,
   listConnectedProfiles,
 } from "./profiles/hostlink.mjs";
@@ -591,11 +590,6 @@ function flowScopedConsoleId(flowId) {
   return `a${flowId}`;
 }
 
-function waitingForUacSession(flowId) {
-  const session = sessions.get(flowScopedConsoleId(flowId));
-  return session && !session.closed && session.waitingForUac ? session : null;
-}
-
 function ensureNamespace(flowId) {
   const key = String(flowId);
   let slot = namespaces.get(key);
@@ -636,12 +630,19 @@ function detachConsoleFromNamespaces(session) {
   }
 }
 
+async function readySession(session) {
+  const trace = session.waitingForUac && applyDeadlineGate.getStore()?.applyGate?.trace;
+  if (trace) trace.progress({ phase: "UAC approval" });
+  await session.ready;
+  if (trace) trace.progress({});
+  return session;
+}
+
 async function ensureSession(id, opts = {}, dynamicProfiles = null) {
   const key = String(id);
   const existing = sessions.get(key);
   if (existing && !existing.closed) {
-    await existing.ready;
-    return existing;
+    return readySession(existing);
   }
   if (existing?.closed) sessions.delete(key);
   const { driver, target } = bindProfile(opts, dynamicProfiles);
@@ -651,8 +652,7 @@ async function ensureSession(id, opts = {}, dynamicProfiles = null) {
   session.rawBangHint = driver.rawBangHint;
   session.consoleScope = driver.consoleScope;
   sessions.set(key, session);
-  await session.ready;
-  return session;
+  return readySession(session);
 }
 
 async function closeSessionById(id) {
@@ -1746,20 +1746,21 @@ export function hostEditToMcpResult(result) {
   return mcpContentFromHostEdit(result, observedMedia.get(result) || []);
 }
 
-function failWithSession(sessionId, error, traceback = "") {
+function failWithSession(sessionId, error, traceback = "", logs, unboundResults) {
   // A remote failure remains an exception; append its original traceback once.
   let remote = error;
   while (remote && !remote.remoteTraceback && remote.cause && remote.cause !== remote) remote = remote.cause;
   if (remote?.remoteTraceback && traceback && !traceback.includes(remote.remoteTraceback)) {
     traceback += `\n\nRemote Host ${remote.remoteProfile} (${remote.remoteFlowId || "unknown flow"}):\n${remote.remoteTraceback}`;
   }
-  if (error instanceof HostEditError) {
-    if (!error.sessionId) error.sessionId = sessionId;
-    if (traceback && !error.hostTraceback) error.hostTraceback = traceback;
-    throw error;
+  const wrapped = error instanceof HostEditError ? error : HostEditError.wrap(error, sessionId);
+  wrapped.sessionId = sessionId;
+  if (traceback && !wrapped.hostTraceback) wrapped.hostTraceback = traceback;
+  if (logs?.length) wrapped.logs = logs;
+  if (unboundResults?.length) {
+    try { wrapped.unboundResults = freezeResult(projectUnboundBangResults(unboundResults)); }
+    catch { /* Preserve the primary failure if output projection failed. */ }
   }
-  const wrapped = HostEditError.wrap(error, sessionId);
-  if (traceback) wrapped.hostTraceback = traceback;
   throw wrapped;
 }
 
@@ -1782,11 +1783,19 @@ export async function runHostEdit(edit, { timeoutMs, id, signal, onEvent } = {})
   const execution = beginExecution(sessionId, normalizeEditTimeoutMs(timeoutMs));
   let result;
   try {
-    result = await supervise(execution, () => executeEdit(source, sessionId, execution), { signal, onEvent });
+    result = await supervise(execution, () => executeEdit(source, sessionId, execution), { signal, onEvent, source });
   } catch (error) {
-    error.background = backgroundStatus(sessionId);
+    if (error.reply) {
+      attachFlowFields(error.reply, sessionId, signal);
+      error.background = error.reply.background;
+    }
     throw error;
   }
+  attachFlowFields(result, sessionId, signal);
+  return result;
+}
+
+function attachFlowFields(result, sessionId, signal) {
   const background = backgroundStatus(sessionId);
   if (background) result.background = background;
   if (!signal?.aborted) {
@@ -1802,12 +1811,6 @@ export async function runHostEdit(edit, { timeoutMs, id, signal, onEvent } = {})
   }
   dispatchInboxOnMailAfterApplyIfReady(sessionId);
   dispatchInboxOnMailIfReady(sessionId);
-  if (result.execution.state === "running") {
-    if (waitingForUacSession(sessionId)) result.execution.waiting = "UAC approval";
-    const transfers = describeActiveHostLinkTransfers();
-    if (transfers) result.execution.transfers = transfers;
-  }
-  return result;
 }
 
 async function executeEdit(source, sessionId, execution) {
@@ -1856,7 +1859,7 @@ async function executeEdit(source, sessionId, execution) {
     );
     return wrapEditResult(sessionId, value, logs, applyGate.observations, unboundResults);
   } catch (error) {
-    failWithSession(sessionId, error, trace.renderFailure(error));
+    failWithSession(sessionId, error, trace.renderFailure(error), logs, unboundResults);
   } finally {
     if (!execution.signal.aborted) execution.state = "finalizing";
     if (inboxWaiters.get(sessionId)?.owner === applyGate)

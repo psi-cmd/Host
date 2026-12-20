@@ -187,13 +187,8 @@ export function freezeJsonValue(value) {
 }
 
 export function mcpContentFromHostEdit(result, observations = []) {
-  const payload = { id: result.id, value: result.value ?? null };
-  if (result.execution) payload.execution = result.execution;
-  if (result.background) payload.background = result.background;
-  if (Array.isArray(result.unboundResults) && result.unboundResults.length > 0) payload.unboundResults = result.unboundResults;
-  if (Array.isArray(result.mail) && result.mail.length > 0) payload.mail = result.mail;
-  if (Array.isArray(result.logs) && result.logs.length > 0) payload.logs = result.logs;
-  if (Array.isArray(result.observe) && result.observe.length > 0) payload.observe = result.observe;
+  const { id, execution, ...fields } = result;
+  const payload = { id, execution, ...fields };
   const content = [{ type: "text", text: JSON.stringify(payload, null, 2) }];
   for (const observation of observations) {
     content.push({
@@ -202,5 +197,5 @@ export function mcpContentFromHostEdit(result, observations = []) {
       data: Buffer.from(observation.bytes).toString("base64"),
     });
   }
-  return { content };
+  return Object.hasOwn(result, "error") ? { isError: true, content } : { content };
 }

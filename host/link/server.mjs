@@ -1,3 +1,4 @@
+import { captureCallProgress } from "../apply/trace.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -243,8 +244,10 @@ export async function startHostLinkServer({
       const abort = new AbortController();
       entry.abort = abort;
       entry.promise.catch(() => {}).finally(() => abort.abort(new Error(`HostLink file ${kind} ${entry.id} ended`)));
+      const report = kind === "read" || kind === "write" ? captureCallProgress() : undefined;
       entry.touch = () => {
         if (entry.settled) return;
+        report?.({ phase: kind, done: entry.transferred, total: size, op: "bytes" });
         clearTimeout(entry.timer);
         entry.timer = setTimeout(() => {
           connection.cancel(entry.id, new Error(`HostLink file ${kind} ${entry.id} timed out after ${timeoutMs}ms without progress`));

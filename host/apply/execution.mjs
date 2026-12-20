@@ -4,7 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { serialize, deserialize } from "node:v8";
 import { hostCachePath } from "../cache-paths.mjs";
-import { HostError, errorCodeOf, GENERIC_ERROR_CODE } from "../errors.mjs";
+import { HostError } from "../errors.mjs";
+import { failureOutcome } from "./response.mjs";
 import { occupiedKeys, releaseNamespace } from "./namespace.mjs";
 import { createApplyTrace, formatTrace } from "./trace.mjs";
 
@@ -96,6 +97,7 @@ function executionSnapshot(r) {
     const keys = occupiedKeys(r);
     if (keys.length) s.occupied = keys;
   } else if (r.flow.background.has(r)) s.unclaimed = true;
+  if (r.resultUnavailable) s.resultUnavailable = true;
   return s;
 }
 
@@ -156,7 +158,13 @@ export function executionApi(self) {
     if (r.end == null || r.state === "cancelled") return info;
     let saved;
     try { saved = deserialize(r.bytes ?? fs.readFileSync(r.file)); }
-    catch { saved = { outcome: { code: "HOST_RESULT_UNAVAILABLE", error: "Execution settled but its result is unavailable." } }; }
+    catch {
+      r.resultUnavailable = true;
+      return { ...info, resultUnavailable: true, code: "HOST_RESULT_UNAVAILABLE",
+        error: "Execution settled but its result is unavailable." };
+    }
+    r.resultUnavailable = false;
+    delete info.resultUnavailable;
     const { outcome, media } = saved;
     if (media?.length && !self.collections.has(r)) self.media.push(...media);
     self.collections.add(r);
@@ -242,7 +250,7 @@ export function beginExecution(flowId, timeoutMs) {
   return r;
 }
 
-function finish(r, result, error) {
+function finish(r, result, error, source) {
   const { flow } = r;
   r.end = performance.now();
   r.state = r.signal.aborted ? "cancelled" : error ? "failed" : "succeeded";
@@ -251,27 +259,19 @@ function finish(r, result, error) {
   r.trace.close();
   const info = summary(r);
   if (r.state === "cancelled") delete info.unclaimed;
-  if (error) error.execution = info;
-  else result.execution = info;
+  if (error) {
+    error.execution = info;
+    error.reply = { id: r.flowId, execution: info, ...failureOutcome(error, source) };
+  } else result.execution = info;
   if (flow.closed) return;
   if (flow.running.delete(r) && r.state !== "cancelled") flow[r.state].add(r);
   if (r.state === "cancelled") flow.background.delete(r);
   else {
-    const outcome = error
-      ? { error: String(error.message || error), code: errorCodeOf(error) ?? GENERIC_ERROR_CODE, traceback: error.hostTraceback }
-      : { ...result };
-    if (error?.details) {
-      try {
-        const text = JSON.stringify(error.details);
-        if (text.length <= 4000) outcome.details = JSON.parse(text);
-      } catch { /* The primary error is still available. */ }
-    }
-    delete outcome.id;
-    delete outcome.execution;
+    const { id, execution, ...outcome } = error ? error.reply : result;
     const media = error ? [] : [...(observedMedia.get(result) ?? []), ...r.media];
     if (media.length) observedMedia.set(result, media);
     try { saveOutcome(r, outcome, media); }
-    catch { dispose(r); info.resultUnavailable = true; }
+    catch { dispose(r); r.resultUnavailable = info.resultUnavailable = true; }
     if (!error && (!flow.background.has(r) || !info.resultUnavailable)) {
       for (const target of r.collections) {
         if (flow.background.delete(target)) {
@@ -286,7 +286,7 @@ function finish(r, result, error) {
 }
 
 // Terminal logging follows execution settlement, independent of the first response.
-export async function supervise(r, run, { signal, onEvent } = {}) {
+export async function supervise(r, run, { signal, onEvent, source } = {}) {
   let reply;
   let failure;
   const publish = (event, fields) => {
@@ -294,10 +294,14 @@ export async function supervise(r, run, { signal, onEvent } = {}) {
     catch (error) { console.error("Execution history unavailable", error.message); }
   };
   void (async () => {
-    try { reply = await run(); r.signal.throwIfAborted(); }
+    try { reply = await run(); }
     catch (error) { failure = error; }
     try {
-      finish(r, reply, failure);
+      if (r.signal.aborted) {
+        failure = undefined;
+        reply = { id: r.flowId };
+      }
+      finish(r, reply, failure, source);
       publish("host_apply", { execution: executionSnapshot(r), result: failure ? null : reply, error: failure, trace: r.trace.snapshot({ limit: 24 }) });
     } catch (error) { failure = error; }
     finally {

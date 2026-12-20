@@ -1,8 +1,7 @@
 # host_apply response contract
 
-Internal proposal for review. The examples describe the proposed wire format.
 The [execution lifecycle](execution-lifecycle.md) defines when work ends and
-how collection works. This proposal defines what the caller sees.
+how collection works. This contract defines what the caller sees.
 
 ## Read a reply
 
@@ -27,7 +26,14 @@ of the payload, new tool, or Gateway-specific response format.
 | Foreground wait ended | false or omitted | running, cancelling, finalizing | absent | absent |
 | Returned | false or omitted | succeeded | required, including null | absent |
 | Threw | true | failed | absent | required |
-| Cancelled while the original caller was waiting | true | cancelled | absent | HOST_EXECUTION_CANCELLED and message |
+| Cancelled while the original caller was waiting | false or omitted | cancelled | absent | absent |
+
+Only rejection or failure of the current edit sets `isError: true`. A
+background failure is a reminder. Returning a failed outcome or requesting
+cancellation succeeds unless the inspecting edit itself fails. If it throws
+after retrieval, the reminder stays. An accepted cancellation ends the
+target without an outcome. `HOST_EXECUTION_CANCELLED` is an internal abort
+reason. A script throwing an error with that code cannot cancel itself.
 
 These variants cover Host tool replies. Transport failures and SDK validation
 errors outside the handler need not contain a Host object. Empty or oversized
@@ -112,11 +118,9 @@ integer, frozen at settlement). Use the same vocabulary in receipts and
 | `unclaimed` | True only on inspection of an outstanding terminal result |
 | `resultUnavailable` | True when a terminal payload cannot be stored or recovered |
 
-Provider-specific progress belongs on the relevant trace line. Replace
-`execution.waiting` and `execution.transfers` only once their useful information
-can be attributed to a call. Never attach process-wide transfer paths or
-another execution's UAC state to a receipt. Keep the profile transfer listing
-available for explicit inspection.
+Provider-specific progress belongs on the relevant trace line. Receipts
+omit flow-wide UAC status and process-wide transfers. Inspect transfers
+explicitly with `host.profiles.get(on).transfers`.
 
 The separate `host.execution.trace(id, opts)` query returns
 `{trace,cursor,more,gap}`. Its text may be empty. Internal spans stay
@@ -161,12 +165,8 @@ outside JSON. Preserve [existing error codes](error-model.md) and the remote
 Host client's ability to read flat errors. Keep history-only fields such as
 source, static API index and structured spans out of the reply.
 
-Current behavior differs in several places. Receipts synthesize `value:null`,
-failures lose logs, deferred errors can lose hints, hook errors can disappear
-during MCP encoding, and some early failures consume mail without showing
-the bar. Treat these as explicit compatibility changes. Update local and
-remote consumers to branch on execution state first and tolerate legacy
-receipts. Update the agent manual and user guide when shipping.
+Legacy receipts could contain `value:null`. Branch on execution state first.
+Failures now preserve captured output. Rejected edits leave mail queued.
 
 Acceptance tests should compare parsed MCP replies through stdio and Gateway,
 including immediate and deferred success and failure, admission rejection,

@@ -3,6 +3,13 @@ import util from "node:util";
 import { applyDeadlineGate } from "./gate.mjs";
 
 const currentSpan = new AsyncLocalStorage();
+// Socket callbacks may run outside the apply that opened the request.
+export function captureCallProgress() {
+  const trace = applyDeadlineGate.getStore()?.applyGate?.trace;
+  const span = currentSpan.getStore();
+  if (trace && span) return fields => trace.progress(fields, span);
+}
+
 const DEFAULT_STRING_LIMIT = 256;
 const DEFAULT_TRACE_LIMIT = 12_000;
 const MAX_ARRAY_ITEMS = 8;
@@ -187,8 +194,7 @@ export function createApplyTrace({
     return Array.from(open.values(), event => view(event, timestamp));
   }
 
-  function progress(fields) {
-    const span = currentSpan.getStore();
+  function progress(fields, span = currentSpan.getStore()) {
     const event = span?.owner === owner && open.get(span.id);
     if (!event || closed) return;
     const update = {};

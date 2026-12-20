@@ -123,3 +123,19 @@ test("bounded bar, paged lookup, late cancellation and wait cycles", async () =>
   assert.equal(api.cancel(work[0].id).state, "succeeded");
   assert.ok(api.get(work[0].id).unclaimed);
 });
+
+test("unavailable storage preserves terminal state and the unclaimed reminder", async () => {
+  const flow = "exec-unavailable";
+  const target = beginExecution(flow, 0);
+  const latch = Promise.withResolvers();
+  await supervise(target, () => latch.promise);
+  latch.resolve({ id: flow, value: () => {} }); // Cannot be serialized by V8.
+  const reader = beginExecution(flow, 2000);
+  const api = executionApi(reader);
+  const reply = await supervise(reader, async () => ({ id: flow, value: await api.wait(target.id) }));
+  assert.equal(reply.value.state, "succeeded");
+  assert.equal(reply.value.code, "HOST_RESULT_UNAVAILABLE");
+  assert.equal(reply.value.resultUnavailable, true);
+  assert.equal(reply.value.unclaimed, true);
+  assert.match(backgroundStatus(flow), /succeeded .* unclaimed/);
+});

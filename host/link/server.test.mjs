@@ -8,7 +8,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 import { startHostLinkServer } from "./server.mjs";
-import { createHostApi, listConnectedProfiles } from "../runtime.mjs";
+import { createHostApi, listConnectedProfiles, runHostEdit } from "../runtime.mjs";
 import { describeActiveHostLinkTransfers } from "../profiles/hostlink.mjs";
 import { connectFakeHostLinkRemote, fakeFileStore } from "../testing/fake-hostlink-remote.mjs";
 
@@ -424,7 +424,7 @@ test("HostLink file reads check the announced size, and remote errors map to Hos
   await assert.rejects(() => host.writeBytes({ on: "odd-box" }, "/x", Buffer.from("hello")), /disk full/);
 });
 
-test("HostLink in-flight file transfers are listed and named in the apply deadline error", async (t) => {
+test("HostLink transfer progress belongs only to the initiating call", async (t) => {
   const server = await startHostLinkServer({ port: 0 });
   let remote = null;
   t.after(() => { remote?.close(); void server.close(); });
@@ -448,7 +448,9 @@ test("HostLink in-flight file transfers are listed and named in the apply deadli
   assert.equal(host.profiles.get("slow-box").transfers, undefined);
 
   const body = Buffer.alloc(200 * 1024, 7);
-  const pending = host.writeBytes({ on: "slow-box" }, "/virtual/big.bin", body);
+  const flow = "host-link-transfer-visibility-test-flow";
+  host.ns.body = body;
+  const receipt = await runHostEdit('await host.writeBytes({ on: "slow-box" }, "/virtual/big.bin", host.ns.body)', { id: flow, timeoutMs: 10 });
   const [id] = await waitFor(() => [...received].find(([, state]) => state.bytes === body.length));
 
   const [transfer] = host.profiles.get("slow-box").transfers;
@@ -458,8 +460,14 @@ test("HostLink in-flight file transfers are listed and named in the apply deadli
   assert.equal(transfer.totalBytes, body.length);
   assert.match(describeActiveHostLinkTransfers(), /still in progress and were not cancelled: slow-box write \/virtual\/big\.bin/);
 
+  const current = await runHostEdit(`return host.execution.get("${receipt.execution.id}")`, { id: flow });
+  assert.match(current.value.trace, /204800\/204800 bytes/);
+  assert.doesNotMatch(JSON.stringify(receipt), /big\.bin/);
+  const other = await runHostEdit("await new Promise(r => setTimeout(r, 60))", { timeoutMs: 5 });
+  assert.doesNotMatch(JSON.stringify(other), /slow-box|big\.bin|204800/);
   remote.result(id, {});
-  await pending;
+  await runHostEdit(`return await host.execution.wait("${receipt.execution.id}")`, { id: flow });
+  await runHostEdit(`await host.execution.wait("${other.execution.id}"); await host.close()`, { id: other.id });
   assert.equal(host.profiles.get("slow-box").transfers, undefined);
   assert.equal(describeActiveHostLinkTransfers(), "");
 });
