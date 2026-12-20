@@ -1,9 +1,8 @@
 # Host execution lifecycle
 
-Internal design proposal. No runtime changes yet. The waiting model below is
-decided, as is the per-flow status bar until collection. API names, limits,
-and scheduling policies are proposals for review.
-Publish the user guide and runtime contracts with the implementation.
+Internal design decision. Implementation pending. API spelling, byte budgets
+and trace capture costs can be settled during implementation. Publish the
+human guide and runtime contracts with the implementation.
 
 ## Decision
 
@@ -39,6 +38,7 @@ At 25 s the normal MCP success channel carries a Host envelope like this.
 ```json
 {
   "id": "F",
+  "background": "E17 running 25s",
   "execution": {
     "id": "E17", "state": "running", "elapsedMs": 25000,
     "active": [{ "line": 2, "operation": "mail.archive", "elapsedMs": 24991 }],
@@ -99,7 +99,7 @@ existing error codes, logs, observations and unbound bang output.
 
 | Proposed call inside a later apply | Semantics |
 | --- | --- |
-| `host.execution.list()` | Active first, then bounded recent summaries for this flow |
+| `host.execution.list()` | All outstanding entries via pagination, then recent history |
 | `host.execution.last()` | Latest earlier work by admission order, excluding self and inspection-only edits |
 | `host.execution.get(id)` | State, elapsed time, occupied keys, current operations, progress and result availability |
 | `host.execution.trace(id, { after, limit })` | Bounded changes after a cursor, including completions of older calls |
@@ -116,39 +116,39 @@ must leave time to return its summary, avoiding chains of background pollers.
 Return the original outcome as data, including the target's ID and any error,
 distinct from failure of the inspecting apply. Reuse the existing MCP media
 projection for retrieved observations. Never re-run effects, claim old mail
-or duplicate history on retrieval. Bound active counts, retained bytes and
-completed age per flow and process. Evict collected payloads first. Report
-truncation explicitly. Reject excess work before starting it.
+or duplicate history on retrieval. Apply no fixed execution-count quota.
+Bound retained memory by bytes. Keep compact indexes in memory and allow
+large projected results to spill to private flow storage. Reclaim collected
+payloads first. Reject new work under resource pressure before starting it,
+keeping inspection and cancellation available. Report truncation explicitly.
 
 ## Background status bar
 
 Every `host_apply` reply for an identified flow, including errors and running
 receipts, shows a compact line when that flow has outstanding background work.
-Render it in the client-visible text alongside the result, outside user
-`value`, logs and media. Omit it entirely when empty. No polling is required.
+Use a separate top-level `background` string alongside `value`, `logs` and
+`mail`. Omit the key when empty. No polling is required.
 
-Example across successive replies, with E21 finishing first and E17 failing later.
-
-```text
-Background  E17 running 38s · E21 running 4s
-Background  E17 running 53s · E21 succeeded 9s (unclaimed)
-Background  E17 failed 1m02s (unclaimed) · E21 succeeded 9s (unclaimed)
-Background  E17 failed 1m02s (unclaimed)
+```json
+{
+  "id": "F",
+  "value": 42,
+  "background": "E17 failed 1m02s unclaimed | E21 running 9s | +27 more"
+}
 ```
 
-The fourth reply collected E21. After E17's error is collected the line
-disappears. Show stable execution IDs in admission order. Measure elapsed
-time from execution start, including the foreground wait. Freeze duration
-at settlement. Show cancellation requested until the actual outcome is known.
+Bound the string length. Show unclaimed failures first, then active work
+(including `cancelling`), then unclaimed successes. Within each group use
+admission order. Reserve space for the omitted count. Every omitted ID
+remains accessible through `host.execution.list()`. Measure elapsed time
+from execution start, including the foreground wait. Freeze at settlement.
 
 - Enter the index when the original waiter yields or disconnects. Include
   the newly yielded execution once, even on its first receipt. Ordinary
   foreground completions and the inspection itself do not create reminders.
-- Keep lifecycle state and collection separate. Success, failure and
-  cancellation all remain visible until collected. Viewing the bar, listing,
-  inspecting a trace, requesting cancellation or waiting without a terminal
-  result never clears a reminder.
-- Proposed collection rule: an explicit `result(id)` or `wait(id, ...)`
+- Success and failure remain indexed until collected. Listing, tracing and
+  waiting without obtaining a terminal outcome leave the reminder intact.
+- An explicit `result(id)` or `wait(id, ...)`
   returning a terminal outcome stages collection. Commit it when the
   retrieving edit succeeds and Host builds its final reply. A failed edit
   or a running receipt leaves the reminder intact. This is a Host-side
@@ -158,10 +158,8 @@ at settlement. Show cancellation requested until the actual outcome is known.
   the reply. Keep the bar out of stored outcomes so replay cannot display
   stale status. Maintain a flow-local index updated on transitions. Never
   scan history, query providers or copy result bodies to render it.
-- Reserve a bounded result slot on admission. Within a live flow, unclaimed
-  outcomes and reminders do not age out. Bound the number of slots so every
-  ID fits and reserve inspection capacity to drain a full flow. Explicit
-  flow close and process loss still end the in-memory guarantee.
+- Unclaimed results do not expire within a live flow. Explicit flow close
+  releases stored payloads. Spill storage provides no restart recovery.
 
 ## Shared state
 
@@ -231,11 +229,16 @@ evidence. Gateway correlation is unnecessary for this lookup.
   Run after-apply hooks at execution completion. An inspection apply cannot
   cancel another execution's inbox waiter. Keep existing flow-level exclusivity
   where only one inbox listener is supported.
-- **Cancellation.** Signal registered operations and stop admitting new Host
-  effects for that execution. Wake cancellable waits. Keep claims until work
-  settles. If an operation cannot stop, report cancellation pending and any
-  unknown external outcome. Never report a confirmed stop merely because the
-  client disconnected. Completion already published wins.
+- **Cancellation.** An accepted `cancel(id)` waives delivery of the target's
+  result. Show `cancelling` while Host drains work. Deny further Host effects,
+  wake cancellable waits and retain claims until settlement. Discard the late
+  return value, keep the terminal history and remove the reminder without
+  requiring collection. If completion won the race, leave the existing
+  result available and unclaimed. Repeat cancellation is idempotent.
+  Host cannot preempt arbitrary JavaScript or promise that an external
+  operation stopped. Record uncertain effects. Capabilities own special
+  cancellation semantics such as terminating a render or stopping a mail
+  batch. A disconnected waiter never waives the result.
 - **Deadlines.** Audit every use of the remaining apply budget. Provider
   timeouts still apply. A legacy `runPaused` must never suspend the response
   clock. Retire it after callers migrate. Keep the attached REPL's own wait
@@ -257,7 +260,8 @@ evidence. Gateway correlation is unnecessary for this lookup.
    cleanup, eviction and result/media retrieval. Check the status bar on
    successful and failed replies, simultaneous completions, flow isolation,
    frozen durations, non-consuming inspections, failed retrieval edits,
-   repeated collection, full capacity and removal of the final reminder.
+   repeated collection, overflow counts, pagination, storage pressure,
+   cancellation before and after completion and removal of the final reminder.
    Verify one external write,
    one terminal record and no duplicate inbox delivery through stdio and Gateway.
 4. Migrate capability-specific timing workarounds. Verify Mail continues
@@ -265,9 +269,9 @@ evidence. Gateway correlation is unnecessary for this lookup.
    restores only changed messages. Publish the human guide and agent contracts
    when the behavior ships.
 
-Before enabling automatic continuation, settle retention and admission limits,
-test the cost of capturing ordinary source locations, and specify which
-operations can acknowledge cancellation. No new job service, durable script
+Tune display and storage budgets against actual usage. Measure source capture
+overhead and test cancellation support at each resource boundary.
+No new job service, durable script
 replay or MCP extension is required.
 
 ## References
