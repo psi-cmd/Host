@@ -7,7 +7,7 @@ import { readLocalSecrets } from "../../shared/load-secrets.mjs";
 import { HOST_PROJECT_ROOT, hostCachePath } from "../cache-paths.mjs";
 import { attachHostCdp, listHostCdpTargets, openHostCdpPage } from "../automation/cdp.mjs";
 import { createApplyBackground } from "../apply/effects.mjs";
-import { applyDeadlineGate } from "../apply/gate.mjs";
+import { applyContext } from "../apply/gate.mjs";
 import { capabilityUnavailableError, checkRequirements, normalizeRequirement } from "./requires.mjs";
 
 export { HOST_PROJECT_ROOT };
@@ -332,7 +332,7 @@ export async function loadElevatedCapability(name, host, opts) {
       current() {
         // A retained capability may run in a later apply, but never borrow a
         // different flow's Host API or an apply that has already ended.
-        const gate = applyDeadlineGate.getStore();
+        const gate = applyContext.getStore();
         return gate?.flowId === host.id && gate.applyGate?.active && gate.hostApi
           ? gate.hostApi
           : host;
@@ -346,18 +346,11 @@ export async function loadElevatedCapability(name, host, opts) {
     apply: createApplyBackground(host.id),
     execution: Object.freeze({
       current() {
-        const store = applyDeadlineGate.getStore();
+        const store = applyContext.getStore();
         const gate = store?.applyGate;
         if (store?.flowId !== host.id || !gate?.active || !gate.execution) return null;
         const { id, signal } = gate.execution;
         return { id, signal, progress: data => gate.trace.progress(data) };
-      },
-    }),
-    deadline: Object.freeze({
-      async runPaused(operation) {
-        if (typeof operation !== "function") throw new TypeError("background.deadline.runPaused requires a function.");
-        // Compatibility for capabilities written before independent executions.
-        return operation();
       },
     }),
   });

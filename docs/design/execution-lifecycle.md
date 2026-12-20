@@ -241,10 +241,10 @@ evidence. Gateway correlation is unnecessary for this lookup.
   operation stopped. Record uncertain effects. Capabilities own special
   cancellation semantics such as terminating a render or stopping a mail
   batch. A disconnected waiter never waives the result.
-- **Deadlines.** Audit every use of the remaining apply budget. Provider
-  timeouts still apply. A legacy `runPaused` must never suspend the response
-  clock. Retire it after callers migrate. Keep the attached REPL's own wait
-  policy. Remote calls expose the remote Host's handle and flow identity.
+- **Deadlines.** Only the foreground waiter and bounded execution inspection
+  use the reply deadline. Await provider work directly. Provider timeouts and
+  explicit operation budgets remain independent. Remote calls expose the
+  remote Host's handle and flow identity.
 - **Mail.** Retain target snapshots, chunking, progress, domain errors and
   undo. Remove implicit foreground slicing only after the execution contract
   works. Preserve explicit `seconds`, legacy `resume(op)` and standalone

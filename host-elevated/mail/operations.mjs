@@ -184,14 +184,10 @@ export function secondsOf(opts) {
 }
 
 /** Resolve the caller on each invocation, including through a retained handle. */
-export function withBudget(background, ms, work) {
+export function currentExecution(background) {
   const execution = background?.execution?.current();
-  if (execution) {
-    execution.signal.throwIfAborted();
-    return work(execution);
-  }
-  const pause = background?.deadline?.runPaused;
-  return ms && typeof pause === "function" ? pause(work) : work();
+  execution?.signal.throwIfAborted();
+  return execution;
 }
 
 /** Inverts flag/label groups ({"+\\Seen": ids}) for undo. */

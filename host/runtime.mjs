@@ -13,7 +13,7 @@ import {
   isHostBrowserSession,
   launchHostBrowser,
 } from "./automation/browser.mjs";
-import { applyDeadlineGate } from "./apply/gate.mjs";
+import { applyContext } from "./apply/gate.mjs";
 import { recognizeOcr } from "./ocr.mjs";
 import {
   attachHostCdp,
@@ -519,7 +519,7 @@ function publicRunResult(result, env = {}, diagnostics = {}) {
 function traceConsole(handle, label) {
   const run = handle.run;
   handle.run = (...args) => {
-    const trace = applyDeadlineGate.getStore()?.applyGate?.trace;
+    const trace = applyContext.getStore()?.applyGate?.trace;
     const invoke = () => run(...args);
     return trace ? trace.call(label, [], invoke) : invoke();
   };
@@ -631,7 +631,7 @@ function detachConsoleFromNamespaces(session) {
 }
 
 async function readySession(session) {
-  const trace = session.waitingForUac && applyDeadlineGate.getStore()?.applyGate?.trace;
+  const trace = session.waitingForUac && applyContext.getStore()?.applyGate?.trace;
   if (trace) trace.progress({ phase: "UAC approval" });
   await session.ready;
   if (trace) trace.progress({});
@@ -1001,7 +1001,6 @@ export function createHostApi(
     active: true,
     extraIds: new Set(),
     observations: [],
-    deadlineMs: DEFAULT_EDIT_TIMEOUT_MS,
   },
 ) {
   if (!flowId) throw new HostEditError("flow id is required");
@@ -1213,7 +1212,7 @@ export function createHostApi(
         if (!applyGate.active) {
           throw new HostEditError("host.browser.launch is only valid during this apply", flowId);
         }
-        const handle = await launchHostBrowser(opts, { timeoutMs: applyGate.deadlineMs });
+        const handle = await launchHostBrowser(opts);
         applyGate.extraIds.add(handle.id);
         return handle;
       },
@@ -1698,7 +1697,7 @@ async function runEphemeralJs(
   };
   signal.addEventListener("abort", abort, { once: true });
   try {
-    return await applyDeadlineGate.run(gateStore, async () => {
+    return await applyContext.run(gateStore, async () => {
       const run = vm.runInContext(`(async (${dispatcherName}) => {\n${source}\n})`, sandbox, { filename: "host-apply.js" });
       const pending = run(dispatcher).then(value => {
         signal.throwIfAborted();
@@ -1829,7 +1828,6 @@ async function executeEdit(source, sessionId, execution) {
     active: true,
     extraIds: new Set(),
     observations: [],
-    deadlineMs: DEFAULT_EDIT_TIMEOUT_MS,
     trace, execution,
     onMailAfterApplyCallback: undefined,
   };

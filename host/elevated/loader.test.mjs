@@ -416,11 +416,9 @@ test("cancellation drains a retained capability and keeps its namespace claim du
   assert.equal((await runHostEdit("return delete host.ns.work && !host.ns.bad", { id })).value, true);
 });
 
-test("elevated runPaused keeps external work alive without extending the foreground wait", async () => {
-  const source = `async ({ background }) => ({
-    wait: async (ms) => background.deadline.runPaused(
-      () => new Promise((resolve) => setTimeout(() => resolve("done"), ms)),
-    ),
+test("an ordinary elevated promise outlives the foreground wait", async () => {
+  const source = `async () => ({
+    wait: ms => new Promise(resolve => setTimeout(() => resolve("done"), ms)),
   })`;
   const first = await runHostEdit(`
 await host.elevated.register({

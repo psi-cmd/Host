@@ -1,4 +1,4 @@
-import { applyDeadlineGate } from './gate.mjs';
+import { applyContext } from './gate.mjs';
 
 // Capability-specific work stays in the capability. The execution boundary only
 // joins registered work and materializes deferred values before JSON projection.
@@ -6,7 +6,7 @@ const effects = new WeakMap();
 const resolvers = new WeakMap();
 
 export function registerApplyEffect(effect, flowId) {
-  const store = applyDeadlineGate.getStore();
+  const store = applyContext.getStore();
   if (!store?.applyGate?.active || (flowId && store.flowId !== flowId)) {
     throw Object.assign(new Error('Capability operation requires its active Host apply'), { code: 'HOST_APPLY_INACTIVE' });
   }
@@ -51,7 +51,7 @@ export function abortApplyEffects(gate, error) {
 const applyKeys = new WeakMap();
 export function createApplyBackground(flowId) {
   const current = () => {
-    const store = applyDeadlineGate.getStore();
+    const store = applyContext.getStore();
     return store?.applyGate?.active && store.flowId === flowId ? store.applyGate : null;
   };
   return Object.freeze({

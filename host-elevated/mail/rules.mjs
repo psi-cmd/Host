@@ -8,7 +8,7 @@ import path from "node:path";
 import { HostError } from "#host/errors.mjs";
 import { createGraphClient } from "./graph-client.mjs";
 import { mailboxPath, writeFields } from "./normalize.mjs";
-import { BUDGET_MS, secondsOf, withBudget } from "./operations.mjs";
+import { BUDGET_MS, secondsOf, currentExecution } from "./operations.mjs";
 
 export const RULE_PREFIX = "Host: ";
 const GMAIL_ROOT = "https://gmail.googleapis.com/gmail/v1/users/me/";
@@ -216,18 +216,17 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
   async function runSteps(build, opts) {
     const ms = secondsOf(opts);
     const results = [];
-    return withBudget(background, ms, async (execution) => {
-      const ends = execution && ms == null ? Infinity : Date.now() + (ms ?? BUDGET_MS);
-      for (const step of await build()) {
-        execution?.signal.throwIfAborted();
-        const left = ends - Date.now() - RESERVE_MS;
-        if (left < 1_000) return { complete: false, reason: "budget_exhausted", results };
-        const report = await step(left === Infinity ? undefined : Math.floor(left / 1000));
-        if (report) results.push(report);
-        if (report && report.complete === false) return { complete: false, reason: "step_incomplete", results };
-      }
-      return { complete: true, results };
-    });
+    const execution = currentExecution(background);
+    const ends = execution && ms == null ? Infinity : Date.now() + (ms ?? BUDGET_MS);
+    for (const step of await build()) {
+      execution?.signal.throwIfAborted();
+      const left = ends - Date.now() - RESERVE_MS;
+      if (left < 1_000) return { complete: false, reason: "budget_exhausted", results };
+      const report = await step(left === Infinity ? undefined : Math.floor(left / 1000));
+      if (report) results.push(report);
+      if (report && report.complete === false) return { complete: false, reason: "step_incomplete", results };
+    }
+    return { complete: true, results };
   }
 
   const brief = (rule, report) => ({ rule, action: report.action, mailbox: report.mailbox, ...(report.target ? { target: report.target } : {}), op: report.op, count: report.count, complete: report.complete, pending: report.pending, ...(report.failedCount ? { failedCount: report.failedCount } : {}) });

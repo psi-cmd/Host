@@ -1,11 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import util from "node:util";
-import { applyDeadlineGate } from "./gate.mjs";
+import { applyContext } from "./gate.mjs";
 
 const currentSpan = new AsyncLocalStorage();
 // Socket callbacks may run outside the apply that opened the request.
 export function captureCallProgress() {
-  const trace = applyDeadlineGate.getStore()?.applyGate?.trace;
+  const trace = applyContext.getStore()?.applyGate?.trace;
   const span = currentSpan.getStore();
   if (trace && span) return fields => trace.progress(fields, span);
 }
@@ -249,7 +249,7 @@ export function createApplyTrace({
   const fail = (event, error) => settle(event, "error", error);
 
   const call = (label, args, invoke) => {
-    applyDeadlineGate.getStore()?.applyGate?.execution?.signal?.throwIfAborted();
+    applyContext.getStore()?.applyGate?.execution?.signal?.throwIfAborted();
     if (closed) throw Object.assign(new Error("Host execution has ended"), { code: "HOST_APPLY_INACTIVE" });
     const event = start(label, args);
     try {
@@ -335,7 +335,7 @@ function tracedCapability(target, name) {
     if (methods.has(fn)) return methods.get(fn);
     const wrapper = new Proxy(fn, {
       apply(original, receiver, args) {
-        const trace = applyDeadlineGate.getStore()?.applyGate?.trace;
+        const trace = applyContext.getStore()?.applyGate?.trace;
         const invoke = () => Reflect.apply(original, receiver === view ? target : receiver, args);
         return trace ? trace.call(name + "." + key, [], invoke) : invoke();
       },
@@ -379,7 +379,7 @@ export function createTracedHostApi(host, trace) {
         const childPath = `${path}.${name}`;
         if (typeof value === "function") {
           return (...args) => {
-            const active = applyDeadlineGate.getStore()?.applyGate?.trace ?? trace;
+            const active = applyContext.getStore()?.applyGate?.trace ?? trace;
             return active.call(childPath, args, () => {
               const result = Reflect.apply(value, current, args);
               if (childPath !== "host.elevated.load") return result;

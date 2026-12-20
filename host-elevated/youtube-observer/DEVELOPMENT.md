@@ -21,7 +21,7 @@ The server can return the preceding segment for a seek at a segment boundary. A 
 
 ## Media processes
 
-YouTube and Bilibili share a pool of up to two reusable processes, with one job per process. Media bytes travel over binary IPC. The Host owns the queue and execution deadlines and terminates the assigned process when execution times out. A queued timeout drops just that job. The pool reuses the slot once the process has exited. The default deadline is 30 seconds from submission, independent of the outer apply budget. SABR frame batches have an eight-second limit per segment and a total budget scaled to the segment count.
+YouTube and Bilibili share a pool of up to two reusable processes, with one job per process. Media bytes travel over binary IPC. The Host owns the queue and execution deadlines and terminates the assigned process when execution times out. A queued timeout drops just that job. The pool reuses the slot once the process has exited. The default deadline is 30 seconds from submission, independent of the foreground wait. SABR frame batches have an eight-second limit per segment and a total budget scaled to the segment count.
 
 ## Transcript
 

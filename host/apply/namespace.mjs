@@ -1,5 +1,5 @@
 import { HostError } from "../errors.mjs";
-import { applyDeadlineGate } from "./gate.mjs";
+import { applyContext } from "./gate.mjs";
 
 // Only live claims are indexed. The keys and direct aliases survive across
 // different namespace proxies for the same flow, but never across flows.
@@ -9,7 +9,7 @@ const reserved = new Set(["console", "workspace", "mcp"]);
 const reference = (value) => value !== null && (typeof value === "object" || typeof value === "function");
 
 function current(flowId) {
-  const gate = applyDeadlineGate.getStore()?.applyGate;
+  const gate = applyContext.getStore()?.applyGate;
   const owner = gate?.execution;
   if (!owner) return null;
   owner.signal?.throwIfAborted();

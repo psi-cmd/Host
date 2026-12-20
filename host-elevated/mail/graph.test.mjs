@@ -423,24 +423,20 @@ test("a batch reply that loses its PATCH results is retried, so applied changes 
   assert.equal(patch.body.requests[0].headers.prefer, "return=minimal");
 });
 
-test("seconds runs past the default budget with the Host apply deadline paused", async () => {
+test("seconds runs past the standalone default budget", async () => {
   const fake = server();
   for (let i = 0; i < 300; i += 1) fake.messages.set(`b${i}`, { ...fake.messages.get("m1"), id: `b${i}` });
   let clock = 0;
-  let paused = 0;
-  const background = { deadline: { runPaused: async (work) => { paused += 1; return work(); } } };
   const connection = { account: "formal", provider: "outlook", api: "graph", user: "x@outlook.com", credentials: async () => ({ accessToken: "t" }) };
-  const mail = createGraphMailCapability({ connection, fetchImpl: fake.fetchImpl, sleep: async () => {}, budgetMs: 5, now: () => (clock += 1), background });
+  const mail = createGraphMailCapability({ connection, fetchImpl: fake.fetchImpl, sleep: async () => {}, budgetMs: 5, now: () => (clock += 1) });
   const short = await mail.markRead({ query: {} });
   assert.equal(short.complete, false);
-  assert.equal(paused, 0);
   await assert.rejects(mail.undo(short.op, { dryRun: true }), /undo.dryRun/);
   await assert.rejects(mail.undo(short.op, { seconds: 0 }), RangeError);
   await assert.rejects(mail.resume(short.op, { limit: 1 }), /resume.limit/);
   const long = await mail.resume(short.op, { seconds: 120 });
   assert.ok(long.count > short.count);
   assert.equal(long.complete, true);
-  assert.equal(paused, 1);
   await assert.rejects(mail.markRead({ query: {} }, { seconds: 999 }), RangeError);
 });
 

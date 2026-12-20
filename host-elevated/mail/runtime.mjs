@@ -10,7 +10,7 @@ import {
   MAX_SELECTION, selectionLimit, writeFields, flagList, limitOf, mailError, mailboxPath,
   groupSenders, parsedMessage, searchQuery, summary, uidList,
 } from "./normalize.mjs";
-import { continuationBudget, createOperations, invertEffective, parseUidSet, reportOf, secondsOf, uidSet, withBudget, writeBudget } from "./operations.mjs";
+import { continuationBudget, createOperations, invertEffective, parseUidSet, reportOf, secondsOf, uidSet, currentExecution, writeBudget } from "./operations.mjs";
 
 // Gmail accepts 25 MB messages; base64 grows attachments by a third.
 const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024;
@@ -236,7 +236,7 @@ export function createMailCapability({
   }
 
   async function execute(record, ms) {
-    await withBudget(background, ms, (execution) => ops.run(record, { execution, step: stepFor(record), chunkSize: record.kind === "flags" ? FLAG_CHUNK : MOVE_CHUNK, budgetMs: ms ?? undefined }));
+    await ops.run(record, { execution: currentExecution(background), step: stepFor(record), chunkSize: record.kind === "flags" ? FLAG_CHUNK : MOVE_CHUNK, budgetMs: ms ?? undefined });
     if (record.cleanupLabels && !record.collecting && !record.pending.length && !record.deletedLabels) {
       record.deletedLabels = [];
       for (const label of record.cleanupLabels) if ((await removeEmptyMailbox(label)).deleted) record.deletedLabels.push(label);
@@ -499,8 +499,9 @@ export function createMailCapability({
       if (!["summary", "ids", "senders"].includes(view)) throw new TypeError('view must be "summary", "ids" or "senders".');
       const size = view === "ids" ? limitOf(limit, null, MAX_SELECTION) : view === "senders" ? limitOf(limit, 50, 1000) : limitOf(limit, 50, 200);
       if (!Number.isSafeInteger(offset) || offset < 0) throw new TypeError("offset must be a non-negative integer.");
-      const ms = secondsOf({ seconds });
-      return withBudget(background, ms, () => withMailbox(box, { readOnly: true }, async (c, uidValidity) => {
+      secondsOf({ seconds });
+      currentExecution(background);
+      return withMailbox(box, { readOnly: true }, async (c, uidValidity) => {
         const all = await searchUids(c, query);
         if (view === "senders") {
           const rows = [];
@@ -516,7 +517,7 @@ export function createMailCapability({
         if (view === "ids") return { mailbox: box, uidValidity, total: all.length, offset, count: page.length, uids: uidSet(page) };
         const messages = await summaries(c, page, box);
         return { mailbox: box, uidValidity, total: all.length, offset, count: messages.length, messages };
-      }));
+      });
     },
 
     get(uid, { mailbox = "INBOX", maxChars = 20000 } = {}) {

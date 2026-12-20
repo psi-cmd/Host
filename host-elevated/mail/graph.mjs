@@ -8,7 +8,7 @@ import { outgoingMessage, responseInput, sentSummary, textHtml } from "./compose
 import { createGraphClient } from "./graph-client.mjs";
 import { graphQuery, predicateFields } from "./graph-query.mjs";
 import { MAX_SELECTION, selectionLimit, writeFields, flagList, groupSenders, limitOf, mailError, mailboxPath, searchQuery } from "./normalize.mjs";
-import { continuationBudget, createOperations, invertEffective, reportOf, secondsOf, withBudget, writeBudget } from "./operations.mjs";
+import { continuationBudget, createOperations, invertEffective, reportOf, secondsOf, currentExecution, writeBudget } from "./operations.mjs";
 
 const SELECT = "id,subject,from,toRecipients,categories,internetMessageId,parentFolderId,hasAttachments";
 // What a search page or snapshot of `query` must read.
@@ -135,7 +135,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
 
   // Newest-first messages of one folder matching `query`, skipping `skip` (for search()).
   async function collect(folder, query, skip, take, select = selectFor(query, SELECT), timeMs) {
-    const execution = background?.execution?.current();
+    const execution = currentExecution(background);
     timeMs ??= execution ? Infinity : SCAN_MS;
     const { predicate } = graphQuery(searchQuery(query));
     const start = queryUrl(folder.id, query, select, Math.min(take + skip, 1000));
@@ -321,7 +321,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
   }
 
   async function execute(record, ms) {
-    await withBudget(background, ms, (execution) => ops.run(record, { execution, collect: collectPage, step: stepFor(record), chunkSize: CHUNK, budgetMs: ms ?? undefined }));
+    await ops.run(record, { execution: currentExecution(background), collect: collectPage, step: stepFor(record), chunkSize: CHUNK, budgetMs: ms ?? undefined });
     return mark(report(record));
   }
 
@@ -484,8 +484,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
       const folder = await graph.folder(mailboxPath(mailbox));
       if (view === "senders") {
         const size = limitOf(limit, 50, 1000);
-        const { rows, total, capped, incomplete, scanned } = await withBudget(background, ms, () =>
-          collect(folder, query, 0, Infinity, selectFor(query, "id,from,isRead,receivedDateTime"), ms));
+        const { rows, total, capped, incomplete, scanned } = await collect(folder, query, 0, Infinity, selectFor(query, "id,from,isRead,receivedDateTime"), ms);
         const grouped = groupSenders(rows.map((m) => ({ address: m.from?.emailAddress?.address, name: m.from?.emailAddress?.name, seen: m.isRead, date: m.receivedDateTime })), size);
         return mark({ mailbox: folder.path, total: total ?? (incomplete ? null : rows.length), counted: rows.length, ...grouped, ...(capped ? { capped: true } : {}), ...(incomplete ? { incomplete, scanned } : {}) });
       }

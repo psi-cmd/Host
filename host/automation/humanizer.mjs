@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HostError } from "../errors.mjs";
-import { applyDeadlineGate } from "../apply/gate.mjs";
+import { applyContext } from "../apply/gate.mjs";
 
 let planner;
 function inputPlanner() {
@@ -14,7 +14,7 @@ function inputPlanner() {
 }
 
 export function humanizeEnabled(override) {
-  return override ?? (applyDeadlineGate.getStore()?.hostApi?.humanize !== false);
+  return override ?? (applyContext.getStore()?.hostApi?.humanize !== false);
 }
 
 const streams = new WeakMap();

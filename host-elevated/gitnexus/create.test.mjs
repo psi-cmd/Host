@@ -157,15 +157,12 @@ test('timed-out execution retires its backend and rejects queued calls', async (
   assert.equal(client.pending.size, 0);
 });
 
-test('GitNexus query passes bounded timeout overrides through deadline pause', async () => {
+test('GitNexus query passes bounded timeout overrides', async () => {
   const { host, backendCalls } = mockHost();
-  let pauses = 0;
-  const background = { deadline: { runPaused: async fn => { pauses += 1; return fn(); } } };
-  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory, background });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   await g.query('default', { repo: 'C:/repo/atlas' });
   await g.query('custom', { repo: 'C:/repo/atlas', timeoutMs: 90000 });
   assert.deepEqual(backendCalls.map(call => call.timeoutMs), [60000, 90000]);
-  assert.equal(pauses, 2);
   await assert.rejects(g.query('invalid', { repo: 'C:/repo/atlas', timeoutMs: -1 }), /positive integer/);
 });
 
@@ -335,12 +332,9 @@ test('repo status skips exact analyzer provenance while verifyStatus preserves t
   };
   const verified = { schemaVersion: 1, repository: 'C:/repo/atlas', status: 'up-to-date', index: { runnerIdentityStatus: 'current' } };
   const { host, calls } = mockHost({ repoRoot: 'C:/repo/atlas', codingStatus, status: verified });
-  let paused = 0;
-  const background = { deadline: { runPaused: async fn => { paused += 1; return fn(); } } };
-  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory, background });
+  const g = await createGitNexus({ host, backendFactory: host.__gitnexusBackendFactory });
   const repo = g.repo('C:/repo/atlas');
   assert.deepEqual(await repo.status(), codingStatus);
-  assert.equal(paused, 1);
   assert.equal(calls.find(call => call.line.includes('gitnexus-host-coding-status')).profile.timeoutMs, 60000);
   assert.equal(calls.some(call => call.line.includes("'gitnexus' 'status' '--json'")), false);
   assert.deepEqual(await repo.verifyStatus(), verified);

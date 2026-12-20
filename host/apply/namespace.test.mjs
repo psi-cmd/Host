@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyDeadlineGate } from "./gate.mjs";
+import { applyContext } from "./gate.mjs";
 import { occupiedKeys, releaseNamespace, wrapNamespace } from "./namespace.mjs";
 
 function execution(t, id, flowId = "F") {
@@ -10,7 +10,7 @@ function execution(t, id, flowId = "F") {
   const release = () => { gate.active = false; releaseNamespace(owner); };
   t.after(release);
   return {
-    run: (fn) => applyDeadlineGate.run({ flowId, applyGate: gate }, fn),
+    run: (fn) => applyContext.run({ flowId, applyGate: gate }, fn),
     keys: () => occupiedKeys(owner),
     cancel: () => controller.abort(Object.assign(new Error("cancelled"), { code: "HOST_EXECUTION_CANCELLED" })),
     release,

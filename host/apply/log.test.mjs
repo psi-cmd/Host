@@ -152,7 +152,7 @@ test("buildHostApplyEntry keeps full source and truncates value", () => {
 });
 
 test("buildHostApplyEntry records failures without a value", () => {
-  const error = new Error("host apply deadline exceeded after 200ms");
+  const error = new Error("provider deadline exceeded after 200ms");
   error.sessionId = "hdeadbeef";
   error.hostTraceback = "op[1] host.write(\"a.txt\", <string 999 chars>) -> ok [2ms]\nhost_apply -> ERROR Error: deadline";
   const entry = buildHostApplyEntry({

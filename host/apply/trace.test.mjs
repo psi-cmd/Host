@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { applyDeadlineGate } from "./gate.mjs";
+import { applyContext } from "./gate.mjs";
 import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi, formatTrace, summarizeTraceValue } from "./trace.mjs";
 
 test("compact trace separates parallel operations and keeps progress on one line", () => {
@@ -41,7 +41,7 @@ test("apply trace reports completed, failed, and in-flight operations without re
   const pending = trace.call("host.run", [{ on: "windows-bash" }, "sleep forever"], () => new Promise(() => {}));
   void pending;
   tick += 21;
-  const text = trace.renderFailure(new Error("host apply deadline exceeded after 25ms"));
+  const text = trace.renderFailure(new Error("provider deadline exceeded after 25ms"));
   assert.match(text, /op\[1\] host\.write\("a\.txt", <string 80 chars>\) -> ok \[4ms\]/);
   assert.match(text, /op\[2\] host\.run\(/);
   assert.match(text, /-> in_flight \[21ms\]/);
@@ -113,7 +113,7 @@ test("retained frozen capability methods trace into the caller with original sou
   first.close();
   const trace = createApplyTrace();
   const applyGate = { trace };
-  const result = applyDeadlineGate.run({ applyGate }, () =>
+  const result = applyContext.run({ applyGate }, () =>
     vm.runInNewContext("(function(){\n\nreturn retained.read();\n})()", { retained }, { filename: "host-apply.js" }));
   assert.equal(result, 42);
   const event = trace.snapshot().events[0];
@@ -134,7 +134,7 @@ test("cancellation blocks new calls while drain waits for prior operations and c
   const deferred = Promise.withResolvers();
   const pending = trace.call("outside", ["secret"], () => deferred.promise);
   controller.abort();
-  assert.throws(() => applyDeadlineGate.run({ applyGate }, () => host.execution.list()), /abort/i);
+  assert.throws(() => applyContext.run({ applyGate }, () => host.execution.list()), /abort/i);
   let ended = false;
   const drain = trace.drain().then(() => { ended = true; });
   await Promise.resolve();

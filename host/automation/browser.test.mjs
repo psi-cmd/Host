@@ -12,9 +12,6 @@ import {
   isCamoufoxInstalled,
   launchHostBrowser,
   playwrightJsonStub,
-  playwrightTimeoutForDeadline,
-  playwrightLaunchTimeoutForDeadline,
-  MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS,
   resolveBrowserProfileDir,
   resolveCamoufoxProfileDir,
   camoufoxHeadless,
@@ -116,16 +113,12 @@ test.afterEach(async () => {
   await closeAllHostSessions("test done");
 });
 
-test("playwrightTimeoutForDeadline stays under the apply deadline", () => {
-  assert.equal(playwrightTimeoutForDeadline(25_000), 22_000);
-  assert.equal(playwrightTimeoutForDeadline(10_000), 7_000);
-  assert.equal(playwrightTimeoutForDeadline(2_000), 1_000);
-});
-
-test("playwrightLaunchTimeoutForDeadline does not squeeze Camoufox under 20s", () => {
-  assert.equal(playwrightLaunchTimeoutForDeadline(25_000), 22_000);
-  assert.equal(playwrightLaunchTimeoutForDeadline(5_000), MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS);
-  assert.equal(playwrightLaunchTimeoutForDeadline(2_000), MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS);
+test("an explicit browser timeout applies in full, including after restart", async () => {
+  setHostBrowserLaunchForTest(mockLaunch);
+  const web = await launchHostBrowser({}, { timeoutMs: 90_000 });
+  assert.equal(web.context.defaultTimeout, 90_000);
+  await web.restart();
+  assert.equal(web.context.defaultNavigationTimeout, 90_000);
 });
 
 test("resolveCamoufoxProfileDir defaults to the fixed main profile", () => {
@@ -257,8 +250,8 @@ return {
 `,
     { timeoutMs: 5_000 },
   );
-  assert.equal(result.value.timeout, playwrightLaunchTimeoutForDeadline(25_000));
-  assert.equal(result.value.navTimeout, playwrightLaunchTimeoutForDeadline(25_000));
+  assert.equal(result.value.timeout, 22_000);
+  assert.equal(result.value.navTimeout, 22_000);
 });
 
 test("returning a Page freezes to a playwright stub", async () => {

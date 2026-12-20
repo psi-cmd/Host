@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { applyDeadlineGate } from './gate.mjs';
+import { applyContext } from './gate.mjs';
 import { finishApplyEffects, abortApplyEffects, registerApplyEffect, registerApplyValue } from './effects.mjs';
 
 test('successful apply joins participants and recursively resolves deferred return fields',async()=>{
   const gate={active:true};let flushed=0;
   const deferred={};registerApplyValue(deferred,async()=>{assert.equal(flushed,1);return 7;});
-  const result=await applyDeadlineGate.run({flowId:'f',applyGate:gate},async()=>{
+  const result=await applyContext.run({flowId:'f',applyGate:gate},async()=>{
     const effect={flush:async()=>{flushed++;}};
     registerApplyEffect(effect,'f');registerApplyEffect(effect,'f');
     return finishApplyEffects({nested:[deferred],ordinary:'ok'},gate);
@@ -17,7 +17,7 @@ test('successful apply joins participants and recursively resolves deferred retu
 
 test('abort reaches only current apply effects; cross-flow and expired calls rejected',()=>{
   const gate={active:true};let aborted;
-  applyDeadlineGate.run({flowId:'f',applyGate:gate},()=>{
+  applyContext.run({flowId:'f',applyGate:gate},()=>{
     assert.throws(()=>registerApplyEffect({},'another'),{code:'HOST_APPLY_INACTIVE'});
     registerApplyEffect({abort:cause=>{aborted=cause;}},'f');
     const cause=new Error('failure');abortApplyEffects(gate,cause);assert.equal(aborted,cause);

@@ -186,7 +186,7 @@ const USAGE_SKILL = Object.freeze({
   }),
 });
 
-export default async ({ host, backendFactory, background } = {}) => {
+export default async ({ host, backendFactory } = {}) => {
   if (!host) throw new Error("GitNexus elevated factory requires host");
   const backendClients = host.ns.gitnexusBackendClients instanceof Map ? host.ns.gitnexusBackendClients : new Map();
   host.ns.gitnexusBackendClients = backendClients;
@@ -365,12 +365,7 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
     const rt = runtimeForPath(target);
     const packageRoot = await gitnexusPackageRoot(rt);
     const line = ["node", "-e", q(CODING_STATUS_SCRIPT), q(packageRoot), q(rt.cwd)].join(" ");
-    // On large working trees, content-drift inspection may exceed the ordinary
-    // Host apply deadline even though it is progressing normally.
-    const run = () => host.run({ on: rt.on, cwd: rt.cwd, timeoutMs: 60000, maxOutputChars: 100000 }, line);
-    const r = background?.deadline?.runPaused
-      ? await background.deadline.runPaused(run)
-      : await run();
+    const r = await host.run({ on: rt.on, cwd: rt.cwd, timeoutMs: 60000, maxOutputChars: 100000 }, line);
     const out = (r.stdout || "").trim();
     if (r.status !== 0) throw new Error(r.error?.message || (r.stderr || "").trim() || out || "GitNexus coding status failed");
     try { return JSON.parse(out); } catch { throw new Error("GitNexus coding status returned invalid JSON"); }
@@ -399,12 +394,7 @@ console.log(JSON.stringify({schemaVersion:1,repository:repo.repoPath,branch:curr
     if (!Number.isSafeInteger(effectiveTimeoutMs) || effectiveTimeoutMs <= 0) {
       throw new TypeError("GitNexus timeoutMs must be a positive integer in milliseconds");
     }
-    const invoke = () => backend.call(method, params, effectiveTimeoutMs);
-    // The native backend can legitimately take longer than a Host apply's
-    // ordinary deadline; the worker call itself remains bounded above.
-    const result = background?.deadline?.runPaused
-      ? await background.deadline.runPaused(invoke)
-      : await invoke();
+    const result = await backend.call(method, params, effectiveTimeoutMs);
     if (result && typeof result === "object" && !Array.isArray(result)) {
       const failed = (typeof result.error === "string" && result.error.trim()) || result.partial === true;
       if (failed) {

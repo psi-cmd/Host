@@ -84,8 +84,7 @@ const LEGACY_DEFAULT_PROFILE_DIRS = {
   camoufox: () => path.join(os.homedir(), ".cache", "camoufox-profiles", "main"),
   chrome: () => path.join(os.homedir(), ".cache", "chrome-profiles", "main"),
 };
-export const PLAYWRIGHT_TIMEOUT_SLACK_MS = 3_000;
-export const MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS = 20_000;
+const DEFAULT_PLAYWRIGHT_TIMEOUT_MS = 22_000;
 
 const PLAYWRIGHT_OBJECT_TYPES = new Set([
   "APIRequestContext",
@@ -203,14 +202,9 @@ export function setHostBrowserLaunchForTest(fn) {
   launchBrowserImpl = typeof fn === "function" ? fn : null;
 }
 
-export function playwrightTimeoutForDeadline(deadlineMs) {
-  const deadline = Number(deadlineMs);
-  if (!Number.isFinite(deadline) || deadline <= 0) return 22_000;
-  return Math.max(1_000, Math.floor(deadline) - PLAYWRIGHT_TIMEOUT_SLACK_MS);
-}
-
-export function playwrightLaunchTimeoutForDeadline(deadlineMs) {
-  return Math.max(MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS, playwrightTimeoutForDeadline(deadlineMs));
+function playwrightTimeout(timeoutMs) {
+  const ms = Number(timeoutMs);
+  return Number.isFinite(ms) && ms >= 1 ? Math.floor(ms) : DEFAULT_PLAYWRIGHT_TIMEOUT_MS;
 }
 
 function playwrightTypeName(value) {
@@ -448,8 +442,9 @@ function createBrowserSession({ engine, userDataDir, browser, context, headless,
         markRestartedOwners(this.browser);
         await this.context?.close?.({ reason: BROWSER_RESTARTED_MESSAGE }).catch(() => {});
         await this.browser?.close?.({ reason: BROWSER_RESTARTED_MESSAGE }).catch(() => {});
-        const pw = timeoutMs === undefined ? this.pwTimeout : playwrightLaunchTimeoutForDeadline(timeoutMs);
+        const pw = timeoutMs === undefined ? this.pwTimeout : playwrightTimeout(timeoutMs);
         const started = await startBrowser(this.engine, opts, pw);
+        this.pwTimeout = pw;
         this.browser = started.browser;
         this.context = started.context;
         this.headless = started.headless !== false;
@@ -501,7 +496,7 @@ export async function launchHostBrowser(opts = {}, { timeoutMs } = {}) {
     switchMode: _switchMode,
     ...launchOpts
   } = bag;
-  const pwTimeout = playwrightLaunchTimeoutForDeadline(timeoutMs);
+  const pwTimeout = playwrightTimeout(timeoutMs);
   const profileDir = resolveBrowserProfileDir(engine, launchOpts);
   const headless = camoufoxHeadless(launchOpts);
   const live = lookupLiveSession(engine, profileDir);

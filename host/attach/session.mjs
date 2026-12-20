@@ -63,9 +63,6 @@ export function createHostAttachSession(flowId) {
     active: true,
     extraIds: new Set(),
     observations: [],
-    // The attached REPL itself has no apply deadline. Individual Host primitives
-    // still honor their own explicit/default operation timeouts.
-    deadlineMs: 0x7fffffff,
   };
   const host = createHostApi(id, applyGate);
   const logs = [];
