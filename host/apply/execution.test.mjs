@@ -22,6 +22,7 @@ test("yield keeps VM state, key claims, timers and result until successful colle
   const target = receipt.execution.id;
   assert.equal(receipt.execution.state, "running");
   assert.ok(receipt.background.includes(target));
+  assert.equal(receipt.execution.trace, undefined);
   assert.deepEqual(receipt.execution.occupied, ["box", "gate"]);
   assert.equal((await call(id, "return host.execution.last()")).value.id, target);
   await assert.rejects(call(id, "host.ns.box = {}"), e => e.code === "HOST_NS_BUSY" && e.background.includes(target));
@@ -44,13 +45,18 @@ test("disconnect abandons only the waiter and late errors keep trace and history
   const id = "exec-disconnect";
   const events = [];
   const waiter = new AbortController();
-  const pending = runHostEdit('await host.inbox.wait({timeoutMs:5000});\nthrow new Error("late failure")',
+  const pending = runHostEdit('host.list();\nawait host.inbox.wait({timeoutMs:5000});\nthrow new Error("late failure")',
     { id, signal: waiter.signal, onEvent: e => events.push(e) });
   waiter.abort();
   const receipt = await pending;
   const target = receipt.execution.id;
-  assert.equal(receipt.execution.active[0].operation, "host.inbox.wait");
-  assert.equal(receipt.execution.active[0].line, 1);
+  assert.match(receipt.execution.trace, /^L2:\d+ host\.inbox\.wait running \d+ms$/);
+  assert.equal(receipt.execution.active, undefined);
+  assert.equal(events[0].execution.active[0].operation, "host.inbox.wait");
+  const first = await call(id, 'return host.execution.trace("' + target + '",{limit:1})');
+  assert.match(first.value.trace, /^L1:\d+ host\.list ok /);
+  assert.equal(first.value.more, true);
+  assert.equal(first.value.events, undefined);
   const peek = await call(id, 'return await host.execution.wait("' + target + '",{ms:1})');
   assert.equal(peek.value.state, "running");
   await call("peer", 'host.message("' + id + '","wake")');
@@ -61,7 +67,12 @@ test("disconnect abandons only the waiter and late errors keep trace and history
   assert.equal((await collect(id, target)).mail, undefined);
   assert.deepEqual(events.map(e => e.event), ["host_apply_yield", "host_apply"]);
   const trace = await call(id, 'return host.execution.trace("' + target + '")');
-  assert.equal(trace.value.events[0].status, "ok");
+  assert.match(trace.value.trace, /^L1:\d+ host\.list ok .*\nL2:\d+ host\.inbox\.wait ok /);
+  assert.equal(events[1].trace.events[1].status, "ok");
+  const next = await call(id, 'return host.execution.trace("' + target + '",{after:' + first.value.cursor + '})');
+  assert.match(next.value.trace, /^L2:\d+ host\.inbox\.wait ok /);
+  assert.equal(next.value.more, false);
+  assert.equal(next.value.gap, false);
 });
 
 test("cancel wakes timers, drains the execution and waives collection", async () => {

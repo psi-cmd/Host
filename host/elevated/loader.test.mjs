@@ -406,7 +406,7 @@ test("cancellation drains a retained capability and keeps its namespace claim du
   `);
   const receipt = await runHostEdit("await host.ns.work.work(); host.ns.bad = true;", { id, timeoutMs: 15 });
   const target = JSON.stringify(receipt.execution.id);
-  assert.deepEqual(receipt.execution.active[0].progress, { phase: "moving", done: 2, total: 5 });
+  assert.match(receipt.execution.trace, /work-lab\.work running \S+ moving 2\/5/);
   const stop = await runHostEdit(`return host.execution.cancel(${target})`, { id });
   assert.match(stop.background, /cancelling/);
   await assert.rejects(runHostEdit("delete host.ns.work", { id }), { code: "HOST_NS_BUSY" });

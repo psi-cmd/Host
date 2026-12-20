@@ -2,7 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { applyDeadlineGate } from "./gate.mjs";
-import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi, summarizeTraceValue } from "./trace.mjs";
+import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi, formatTrace, summarizeTraceValue } from "./trace.mjs";
+
+test("compact trace separates parallel operations and keeps progress on one line", () => {
+  assert.equal(formatTrace([
+    { line: 2, column: 31, operation: "host.inbox.wait", status: "started", elapsedMs: 2418 },
+    { line: 4, operation: "mail.archive", status: "started", elapsedMs: 37000,
+      progress: { phase: "archive", done: 1280, total: 4500, op: "op-1" } },
+    { operation: "child", status: "error", elapsedMs: 12 },
+    { line: 7, column: 1, operation: "bang[2]@L7 run", status: "ok", elapsedMs: 4 },
+  ]), "L2:31 host.inbox.wait running 2.4s\nL4 mail.archive running 37s 1280/4500 op-1\nchild error 12ms\nL7:1 bang[2] run ok 4ms");
+  assert.equal(formatTrace([]), "");
+});
 
 test("trace value summary omits long strings but keeps ordinary call structure", () => {
   assert.equal(summarizeTraceValue("short"), '"short"');

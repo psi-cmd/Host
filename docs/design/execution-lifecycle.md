@@ -40,7 +40,7 @@ At 25 s the normal MCP success channel carries a Host envelope like this.
   "background": "E17 running 25s",
   "execution": {
     "id": "E17", "state": "running", "elapsedMs": 25000,
-    "active": [{ "line": 2, "operation": "mail.archive", "elapsedMs": 24991 }],
+    "trace": "L2:22 mail.archive running 25s",
     "occupied": ["mail"]
   }
 }
@@ -201,6 +201,9 @@ boundary. Instrument exported capability methods at their public boundary
 including retained handles, preserving identity, receiver and sync returns.
 Do not proxy arbitrary returned data or bind a handle to its loading trace.
 
+Keep structured spans in history. Render only active operations in the initial
+receipt and live summaries, omitting `trace` when none are active. On explicit
+trace queries return compact lines with `cursor`, `more` and `gap` outside the text.
 Show the latest completed operations and **all** outstanding branches within
 the display budget, with an omitted count. Parallel calls can finish out of
 order. Use a monotonic change cursor separate from span IDs. Coalesce progress

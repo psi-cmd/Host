@@ -41,8 +41,9 @@ E31 succeeded 53s unclaimed
 ```
 
 Here the agent collected E32's error before the last reply. E31 finished
-in 53 seconds. The agent can inspect calls and source locations with
-`host.execution.trace("E31")` and retrieve the outcome with
+in 53 seconds. The first reply shows only active calls, for example
+`L2:31 host.inbox.wait running 2.4s`. To see completed calls too, read
+`host.execution.trace("E31").trace`. Retrieve the outcome with
 `host.execution.result("E31")`. Use the actual ID from the reply. The
 [execution reference](../skills/host/runtime.md#executions) covers waiting
 and cancellation.

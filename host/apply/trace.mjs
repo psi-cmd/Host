@@ -92,6 +92,25 @@ function errorText(error, stringLimit = DEFAULT_STRING_LIMIT) {
   return text.length > stringLimit ? `<string ${text.length} chars>` : text;
 }
 
+// Agent output is one line per call. The event store and history keep span
+// identities, precise timings and cursors for correlation.
+export function formatTrace(events) {
+  return events.map(({ line, column, operation, status, elapsedMs, progress }) => {
+    const location = line ? "L" + line + (column ? ":" + column : "") + " " : "";
+    const duration = elapsedMs < 1000 ? elapsedMs + "ms" : Math.round(elapsedMs / 100) / 10 + "s";
+    const state = status === "started" ? "running" : status;
+    const parts = [location + operation.replace(/^bang\[(\d+)\]@L\d+ /, "bang[$1] "), state, duration];
+    if (progress) {
+      const { phase, done, total, pending, op } = progress;
+      if (phase && !operation.endsWith("." + phase)) parts.push(phase);
+      if (done != null) parts.push(total == null ? done + " done" : done + "/" + total);
+      if (pending != null && (total == null || done == null)) parts.push(pending + " pending");
+      if (op) parts.push(op);
+    }
+    return parts.join(" ").replace(/[\r\n\t]+/g, " ");
+  }).join("\n");
+}
+
 function operationLine(event, now, stringLimit) {
   const elapsed = Math.max(0, (event.endedAt ?? now) - event.startedAt);
   const prefix = `op[${event.id}] ${event.label}${event.argsText ? `(${event.argsText})` : ""}`;

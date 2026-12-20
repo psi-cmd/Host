@@ -6,7 +6,7 @@ import { serialize, deserialize } from "node:v8";
 import { hostCachePath } from "../cache-paths.mjs";
 import { HostError, errorCodeOf, GENERIC_ERROR_CODE } from "../errors.mjs";
 import { occupiedKeys, releaseNamespace } from "./namespace.mjs";
-import { createApplyTrace } from "./trace.mjs";
+import { createApplyTrace, formatTrace } from "./trace.mjs";
 
 const flows = new Map();
 const retained = new Set();
@@ -87,7 +87,7 @@ function elapsed(r) {
   return Math.floor((r.end ?? performance.now()) - r.start);
 }
 
-function summary(r) {
+function executionSnapshot(r) {
   const s = { id: r.id, state: r.state, elapsedMs: elapsed(r) };
   if (r.end == null) {
     const active = r.trace.active();
@@ -97,6 +97,12 @@ function summary(r) {
     if (keys.length) s.occupied = keys;
   } else if (r.flow.background.has(r)) s.unclaimed = true;
   return s;
+}
+
+function summary(r, snapshot = executionSnapshot(r)) {
+  if (!snapshot.active) return snapshot;
+  const { active, ...info } = snapshot;
+  return { ...info, trace: formatTrace(active) };
 }
 
 export function backgroundStatus(flowId) {
@@ -182,7 +188,10 @@ export function executionApi(self) {
       return last && summary(last);
     },
     get: id => summary(lookup(id)),
-    trace: (id, options) => lookup(id).trace.snapshot(options),
+    trace(id, options) {
+      const { events, ...page } = lookup(id).trace.snapshot(options);
+      return { trace: formatTrace(events), ...page };
+    },
     result,
     async wait(id, { ms = 1000 } = {}) {
       const target = lookup(id);
@@ -281,7 +290,7 @@ export async function supervise(r, run, { signal, onEvent } = {}) {
   let reply;
   let failure;
   const publish = (event, fields) => {
-    try { onEvent?.({ event, id: r.flowId, execution: summary(r), ...fields }); }
+    try { onEvent?.({ event, id: r.flowId, ...fields }); }
     catch (error) { console.error("Execution history unavailable", error.message); }
   };
   void (async () => {
@@ -289,7 +298,7 @@ export async function supervise(r, run, { signal, onEvent } = {}) {
     catch (error) { failure = error; }
     try {
       finish(r, reply, failure);
-      publish("host_apply", { result: failure ? null : reply, error: failure, trace: r.trace.snapshot({ limit: 24 }) });
+      publish("host_apply", { execution: executionSnapshot(r), result: failure ? null : reply, error: failure, trace: r.trace.snapshot({ limit: 24 }) });
     } catch (error) { failure = error; }
     finally {
       r.collections.clear();
@@ -301,9 +310,9 @@ export async function supervise(r, run, { signal, onEvent } = {}) {
   if (r.end == null) {
     r.flow.background.add(r);
     r.flow.running.add(r);
-    const execution = summary(r);
-    publish("host_apply_yield");
-    return { id: r.flowId, execution };
+    const execution = executionSnapshot(r);
+    publish("host_apply_yield", { execution });
+    return { id: r.flowId, execution: summary(r, execution) };
   }
   if (failure) throw failure;
   return reply;
