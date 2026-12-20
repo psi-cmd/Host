@@ -7,7 +7,7 @@
 - `mcp/gateway.mjs` manages southbound clients, catalog rewrites, and tool proxying.
 - `oauth/` contains provider storage and discovery helpers.
 - `logging/` contains HTTP access JSONL logging.
-- `http-forward.mjs` provides generic configured HTTP/Upgrade forwarding to loopback services. It has no HostLink-specific behavior.
+- `http-forward.mjs` provides generic configured HTTP and WebSocket forwarding to loopback services, through httpxy. It has no HostLink-specific behavior.
 
 ## MCP icon
 

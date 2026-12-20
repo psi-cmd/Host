@@ -1,4 +1,5 @@
-import http from "node:http";
+import { Readable } from "node:stream";
+import { createProxyServer } from "httpxy";
 
 function matchRoute(routes, requestUrl) {
   let pathname;
@@ -10,26 +11,24 @@ function matchRoute(routes, requestUrl) {
   return routes.find((route) => pathname === route.path || pathname.startsWith(`${route.path}/`)) || null;
 }
 
-function upstreamOptions(route, req) {
-  const upstream = new URL(route.upstream);
-  const incoming = new URL(req.url || "/", "http://localhost");
-  const headers = { ...req.headers };
-  // Always append the connecting address, as a proxy does: an upstream on this
-  // machine can then tell a forwarded request from a direct local one.
+// Point the request at its upstream: X-Forwarded-* as a proxy sets them, and
+// the path with the route's prefix removed when the route asks for that. The
+// connecting address is always appended to X-Forwarded-For, so an upstream on
+// this machine can tell a forwarded request from a direct local one.
+function prepareForward(route, req) {
   const peer = req.socket?.remoteAddress || "unknown";
-  headers["x-forwarded-for"] = headers["x-forwarded-for"] ? `${headers["x-forwarded-for"]}, ${peer}` : peer;
-  if (!headers["x-forwarded-proto"]) headers["x-forwarded-proto"] = req.socket?.encrypted ? "https" : "http";
-  if (!headers["x-forwarded-host"] && req.headers.host) headers["x-forwarded-host"] = req.headers.host;
-  return {
-    protocol: upstream.protocol,
-    hostname: upstream.hostname,
-    port: upstream.port || undefined,
-    method: req.method,
-    path: `${route.stripPrefix ? incoming.pathname.slice(route.path.length) || "/" : incoming.pathname}${incoming.search}`,
-    headers,
-  };
+  const prior = req.headers["x-forwarded-for"];
+  req.headers["x-forwarded-for"] = prior ? `${prior}, ${peer}` : peer;
+  if (!req.headers["x-forwarded-proto"]) req.headers["x-forwarded-proto"] = req.socket?.encrypted ? "https" : "http";
+  if (!req.headers["x-forwarded-host"] && req.headers.host) req.headers["x-forwarded-host"] = req.headers.host;
+  const incoming = new URL(req.url || "/", "http://localhost");
+  const pathname = route.stripPrefix ? incoming.pathname.slice(route.path.length) || "/" : incoming.pathname;
+  req.url = `${pathname}${incoming.search}`;
+  return new URL(route.upstream).origin;
 }
 
+// A body that a parser in front already read cannot stream through again; it
+// is sent re-encoded from what the parser made of it.
 function encodeConsumedRequestBody(req) {
   if (!req.readableEnded) return null;
   const body = req.body;
@@ -55,14 +54,6 @@ function encodeConsumedRequestBody(req) {
   return Buffer.from(String(body));
 }
 
-function writeRawResponseHead(socket, response) {
-  const status = `HTTP/${response.httpVersion || "1.1"} ${response.statusCode || 502} ${response.statusMessage || ""}\r\n`;
-  const raw = Array.isArray(response.rawHeaders) ? response.rawHeaders : [];
-  let headers = "";
-  for (let i = 0; i < raw.length; i += 2) headers += `${raw[i]}: ${raw[i + 1]}\r\n`;
-  socket.write(`${status}${headers}\r\n`);
-}
-
 function writeSocketError(socket, status, message) {
   if (socket.destroyed) return;
   const body = `${message}\n`;
@@ -71,10 +62,26 @@ function writeSocketError(socket, status, message) {
   );
 }
 
+/**
+ * Forwards requests under configured path prefixes to loopback upstreams,
+ * WebSocket upgrades included, through httpxy. Routes can be replaced while
+ * running; the longest matching prefix wins.
+ */
 export function createHttpForwarder(initialRoutes = []) {
   let routes = [];
   const forwardedSockets = new Set();
   let attachedServer = null;
+  // proxyTimeout 0: a forwarded stream (an event stream, a long poll) may stay
+  // quiet for as long as its upstream likes.
+  const proxy = createProxyServer({ proxyTimeout: 0 });
+  const track = (socket) => {
+    forwardedSockets.add(socket);
+    socket.once("close", () => forwardedSockets.delete(socket));
+  };
+  proxy.on("open", track);
+  // Failures are answered by the handlers below; the listener keeps an
+  // unanswered error event from throwing.
+  proxy.on("error", () => {});
 
   const setRoutes = (nextRoutes = []) => {
     routes = [...nextRoutes].sort((a, b) => b.path.length - a.path.length);
@@ -88,63 +95,26 @@ export function createHttpForwarder(initialRoutes = []) {
       next();
       return;
     }
-    const options = upstreamOptions(route, req);
+    const target = prepareForward(route, req);
     const replayBody = encodeConsumedRequestBody(req);
     if (replayBody !== null) {
-      delete options.headers["transfer-encoding"];
-      options.headers["content-length"] = String(replayBody.length);
+      delete req.headers["transfer-encoding"];
+      req.headers["content-length"] = String(replayBody.length);
     }
-    const proxyReq = http.request(options, (proxyRes) => {
-      res.statusCode = proxyRes.statusCode || 502;
-      for (const [name, value] of Object.entries(proxyRes.headers)) {
-        if (value != null) res.setHeader(name, value);
-      }
-      proxyRes.pipe(res);
-    });
-    proxyReq.once("error", (error) => {
+    proxy.web(req, res, { target, ...(replayBody !== null ? { buffer: Readable.from([replayBody]) } : {}) }).catch((error) => {
       if (res.headersSent) res.destroy(error);
       else res.status(502).type("text/plain").send(`HTTP forward failed: ${error.message}\n`);
     });
-    if (replayBody !== null) proxyReq.end(replayBody);
-    else req.pipe(proxyReq);
   };
 
   const onUpgrade = (req, socket, head) => {
     const route = matchRoute(routes, req.url);
     if (!route) return;
-    const proxyReq = http.request(upstreamOptions(route, req));
-    let activeUpstreamSocket = null;
-    forwardedSockets.add(socket);
-    socket.once("close", () => {
-      forwardedSockets.delete(socket);
-      proxyReq.destroy();
-      activeUpstreamSocket?.destroy();
-    });
-    socket.on("error", () => {
-      proxyReq.destroy();
-      activeUpstreamSocket?.destroy();
-    });
-    proxyReq.once("upgrade", (proxyRes, upstreamSocket, upstreamHead) => {
-      activeUpstreamSocket = upstreamSocket;
-      forwardedSockets.add(upstreamSocket);
-      upstreamSocket.once("close", () => {
-        forwardedSockets.delete(upstreamSocket);
-        socket.destroy();
-      });
-      upstreamSocket.on("error", () => socket.destroy());
-      writeRawResponseHead(socket, proxyRes);
-      if (upstreamHead?.length) socket.write(upstreamHead);
-      if (head?.length) upstreamSocket.write(head);
-      socket.pipe(upstreamSocket);
-      upstreamSocket.pipe(socket);
-    });
-    proxyReq.once("response", (proxyRes) => {
-      writeRawResponseHead(socket, proxyRes);
-      proxyRes.pipe(socket);
-      proxyRes.once("error", () => socket.destroy());
-    });
-    proxyReq.once("error", (error) => writeSocketError(socket, "502 Bad Gateway", `HTTP forward failed: ${error.message}`));
-    proxyReq.end();
+    track(socket);
+    socket.on("error", () => socket.destroy());
+    const target = prepareForward(route, req);
+    proxy.ws(req, socket, { target }, head).catch((error) =>
+      writeSocketError(socket, "502 Bad Gateway", `HTTP forward failed: ${error.message}`));
   };
 
   return Object.freeze({

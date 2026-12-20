@@ -53,7 +53,7 @@ test(`generic HTTP forward proxies ordinary requests and Upgrade streams (stripP
   });
   upstream.on("upgrade", (req, socket, head) => {
     assert.equal(req.url, stripPrefix ? "/connect?token=a%2Fb" : "/bridge/connect?token=a%2Fb");
-    socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n");
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
     if (head.length) socket.write(head);
     socket.pipe(socket);
   });
@@ -86,7 +86,7 @@ test(`generic HTTP forward proxies ordinary requests and Upgrade streams (stripP
 
   const client = net.createConnection({ host: "127.0.0.1", port: outerAddress.port });
   await new Promise((resolve, reject) => { client.once("connect", resolve); client.once("error", reject); });
-  client.write("GET /bridge/connect?token=a%2Fb HTTP/1.1\r\nHost: public.example\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\nfirst");
+  client.write("GET /bridge/connect?token=a%2Fb HTTP/1.1\r\nHost: public.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nfirst");
   const upgraded = await readUntil(client, Buffer.from("\r\n\r\n"));
   assert.match(upgraded.head.toString("utf8"), /^HTTP\/1\.1 101/);
   let echoed = upgraded.rest.toString("utf8");
@@ -177,14 +177,14 @@ test("Upgrade client reset during upstream handshake does not crash the gateway"
     'import net from "node:net";',
     `import { createHttpForwarder } from ${JSON.stringify(new URL("./http-forward.mjs", import.meta.url).href)};`,
     'const upstream = http.createServer();',
-    'upstream.on("upgrade", (_req, socket) => setTimeout(() => { if (!socket.destroyed) socket.write("HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: test\\r\\n\\r\\n"); }, 150));',
+    'upstream.on("upgrade", (_req, socket) => setTimeout(() => { if (!socket.destroyed) socket.write("HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n"); }, 150));',
     'await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));',
     'const forwarder = createHttpForwarder([{ path: "/bridge", upstream: `http://127.0.0.1:${upstream.address().port}` }]);',
     'const outer = http.createServer();',
     'forwarder.attach(outer);',
     'await new Promise((resolve) => outer.listen(0, "127.0.0.1", resolve));',
     'const client = net.createConnection({ host: "127.0.0.1", port: outer.address().port }, () => {',
-    '  client.write("GET /bridge/connect HTTP/1.1\\r\\nHost: local\\r\\nConnection: Upgrade\\r\\nUpgrade: test\\r\\n\\r\\n");',
+    '  client.write("GET /bridge/connect HTTP/1.1\\r\\nHost: local\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n");',
     '  setTimeout(() => client.resetAndDestroy(), 20);',
     '});',
     'client.on("error", () => {});',
@@ -225,8 +225,8 @@ test("generic HTTP forward appends the connecting address to X-Forwarded-For", a
 
   const client = net.createConnection({ host: "127.0.0.1", port: outerAddress.port });
   await new Promise((resolve, reject) => { client.once("connect", resolve); client.once("error", reject); });
-  client.write("GET /bridge/connect HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n");
+  client.write("GET /bridge/connect HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
   const head = (await readUntil(client, Buffer.from("\r\n\r\n"))).head.toString();
   client.destroy();
-  assert.match(head, /X-Seen-For: 127\.0\.0\.1/);
+  assert.match(head, /X-Seen-For: 127\.0\.0\.1/i); // header names are case-insensitive
 });
