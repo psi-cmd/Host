@@ -1,8 +1,7 @@
 # Host execution lifecycle
 
-Internal design decision. Implementation pending. API spelling, byte budgets
-and trace capture costs can be settled during implementation. Publish the
-human guide and runtime contracts with the implementation.
+Internal design decision. See the [Host console](../host-console.md#when-an-edit-takes-longer-than-expected)
+and [runtime reference](../../skills/host/runtime.md#executions) for the shipped behavior.
 
 ## Decision
 
@@ -97,7 +96,7 @@ Keep the two MCP tools and the Gateway transport unchanged. Reserve top-level
 flow ID. Include the execution ID on fast replies and errors too. Preserve
 existing error codes, logs, observations and unbound bang output.
 
-| Proposed call inside a later apply | Semantics |
+| Call inside a later apply | Semantics |
 | --- | --- |
 | `host.execution.list()` | All outstanding entries via pagination, then recent history |
 | `host.execution.last()` | Latest earlier work by admission order, excluding self and inspection-only edits |

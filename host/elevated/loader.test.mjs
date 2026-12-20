@@ -348,10 +348,11 @@ test("retained elevated capabilities use the current flow apply for Frida", asyn
         return { processes, pid: session.pid };
       },
       async staleList() { return host.frida.list(); },
+      lateList() { return this.late; },
       scheduleLateList() {
         setTimeout(async () => {
-          try { await background.host.current().frida.list(); host.ns.lateList = "allowed"; }
-          catch (error) { host.ns.lateList = String(error.message); }
+          try { await background.host.current().frida.list(); this.late = "allowed"; }
+          catch (error) { this.late = String(error.message); }
         }, 10);
       },
       async stop() { await host.ns.session.close(); delete host.ns.session; return true; },
@@ -372,7 +373,7 @@ return true;
     const second = await runHostEdit(`
 let staleError = "";
 try { await host.ns.lab.staleList(); } catch (error) { staleError = String(error.message); }
-return { staleError, lateList: host.ns.lateList, started: await host.ns.lab.start() };
+return { staleError, lateList: host.ns.lab.lateList(), started: await host.ns.lab.start() };
 `, { id: first.id });
     assert.match(second.value.staleError, /only valid during this apply/);
     assert.match(second.value.lateList, /only valid during this apply/);
@@ -386,7 +387,36 @@ return { staleError, lateList: host.ns.lateList, started: await host.ns.lab.star
   }
 });
 
-test("elevated background can pause the apply deadline for a bounded external wait", async () => {
+test("cancellation drains a retained capability and keeps its namespace claim during cleanup", async () => {
+  const source = `async ({background}) => ({
+    async work() {
+      const execution = background.execution.current();
+      execution.progress({phase: "moving", done: 2, total: 5});
+      await new Promise(resolve => execution.signal.addEventListener("abort", resolve, {once:true}));
+      await new Promise(resolve => setTimeout(resolve, 150));
+      return "late value";
+    }
+  })`;
+  const { id } = await runHostEdit(`
+    await host.elevated.register({
+      name: "work-lab", summary: "cancellation test", usageLine: "load then work()", doc: "test",
+      source: ${JSON.stringify(source)}
+    });
+    host.ns.work = await host.elevated.load("work-lab");
+  `);
+  const receipt = await runHostEdit("await host.ns.work.work(); host.ns.bad = true;", { id, timeoutMs: 15 });
+  const target = JSON.stringify(receipt.execution.id);
+  assert.deepEqual(receipt.execution.active[0].progress, { phase: "moving", done: 2, total: 5 });
+  const stop = await runHostEdit(`return host.execution.cancel(${target})`, { id });
+  assert.match(stop.background, /cancelling/);
+  await assert.rejects(runHostEdit("delete host.ns.work", { id }), { code: "HOST_NS_BUSY" });
+  const ended = await runHostEdit(`return await host.execution.wait(${target}, {ms: 2000})`, { id });
+  assert.equal(ended.value.state, "cancelled");
+  assert.equal(ended.background, undefined);
+  assert.equal((await runHostEdit("return delete host.ns.work && !host.ns.bad", { id })).value, true);
+});
+
+test("elevated runPaused keeps external work alive without extending the foreground wait", async () => {
   const source = `async ({ background }) => ({
     wait: async (ms) => background.deadline.runPaused(
       () => new Promise((resolve) => setTimeout(() => resolve("done"), ms)),
@@ -405,7 +435,13 @@ return true;
 `);
   const started = Date.now();
   const result = await runHostEdit(`return await host.ns.deadlineLab.wait(120);`, { id: first.id, timeoutMs: 40 });
-  assert.equal(result.value, "done");
+  assert.equal(result.execution.state, "running");
+  const finished = await runHostEdit(
+    `return await host.execution.wait(${JSON.stringify(result.execution.id)}, { ms: 3000 });`,
+    { id: first.id },
+  );
+  assert.equal(finished.value.state, "succeeded");
+  assert.equal(finished.value.value, "done");
   assert.ok(Date.now() - started >= 100);
 });
 

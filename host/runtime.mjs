@@ -1,3 +1,5 @@
+import { backgroundStatus, beginExecution, executionApi, forgetExecutions, observedMedia, stopExecutions, supervise } from "./apply/execution.mjs";
+import { wrapNamespace } from "./apply/namespace.mjs";
 import { finishApplyEffects, abortApplyEffects } from './apply/effects.mjs';
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -60,7 +62,6 @@ import { BangSyntaxError, transformBangCells } from "./bang.mjs";
 import {
   bangTraceArgs,
   bangTraceLabel,
-  createApplyTrace,
   createTracedHostApi,
 } from "./apply/trace.mjs";
 import { seekText } from "./seek.mjs";
@@ -516,6 +517,16 @@ function publicRunResult(result, env = {}, diagnostics = {}) {
 }
 
 
+function traceConsole(handle, label) {
+  const run = handle.run;
+  handle.run = (...args) => {
+    const trace = applyDeadlineGate.getStore()?.applyGate?.trace;
+    const invoke = () => run(...args);
+    return trace ? trace.call(label, [], invoke) : invoke();
+  };
+  return handle;
+}
+
 function sessionHandle(session) {
   const handle = {
     id: session.id,
@@ -554,14 +565,14 @@ function sessionHandle(session) {
     close: async () => closeSessionById(session.id),
   };
   consoleHandles.add(handle);
-  return handle;
+  return traceConsole(handle, "console.run");
 }
 
 function collectRetainedSessionIds(bag) {
   const ids = new Set();
   if (!bag || typeof bag !== "object") return ids;
   for (const key of Object.keys(bag)) {
-    const value = bag[key];
+    const value = Object.getOwnPropertyDescriptor(bag, key)?.value;
     if (
       (consoleHandles.has(value) || isHostCdpHandle(value) || isHostBrowserSession(value) || isHostFridaHandle(value)) &&
       typeof value.id === "string"
@@ -659,6 +670,7 @@ async function closeSessionById(id) {
 }
 
 async function closeUnretainedExtras(extraIds, bag) {
+  if (!extraIds.size) return;
   const retained = collectRetainedSessionIds(bag);
   await Promise.all(
     [...extraIds]
@@ -729,7 +741,7 @@ function requireOpenProfile(opts, label) {
 
 function namespaceConsoleHandle(flowId) {
   const consoleId = namespaceConsoleId(flowId);
-  return {
+  return traceConsole({
     get id() {
       return ensureNamespace(flowId).consoleSession?.id || consoleId;
     },
@@ -812,7 +824,7 @@ function namespaceConsoleHandle(flowId) {
     async close() {
       return closeSessionById(consoleId);
     },
-  };
+  }, "host.ns.console.run");
 }
 
 function createNamespaceApi(flowId) {
@@ -920,32 +932,28 @@ function createHostInboxApi(flowId, applyGate) {
       }
 
       const startedAt = Date.now();
-      applyGate.pauseDeadline?.();
-      try {
-        const outcome = await new Promise((resolve) => {
-          const waiter = {
-            afterSequence: observedSequence,
-            cancel(reason) {
-              resolve({ reason: "cancelled", sequence: observedSequence, cancelReason: reason });
-            },
-            resolve(sequence) {
-              resolve({ reason: "message", sequence });
-            },
-            timer: null,
-          };
-          waiter.timer = setTimeout(() => {
-            if (inboxWaiters.get(flowId) !== waiter) return;
-            inboxWaiters.delete(flowId);
-            resolve({ reason: "timeout", sequence: observedSequence });
-          }, timeoutMs);
-          inboxWaiters.set(flowId, waiter);
-          dispatchInboxWaiterIfReady(flowId);
-        });
-        if (outcome.reason === "message") applyGate.inboxWaitSequence = outcome.sequence;
-        return { reason: outcome.reason, waitedMs: Date.now() - startedAt };
-      } finally {
-        applyGate.resumeDeadline?.();
-      }
+      const outcome = await new Promise((resolve) => {
+        const waiter = {
+          owner: applyGate,
+          afterSequence: observedSequence,
+          cancel(reason) {
+            resolve({ reason: "cancelled", sequence: observedSequence, cancelReason: reason });
+          },
+          resolve(sequence) {
+            resolve({ reason: "message", sequence });
+          },
+          timer: null,
+        };
+        waiter.timer = setTimeout(() => {
+          if (inboxWaiters.get(flowId) !== waiter) return;
+          inboxWaiters.delete(flowId);
+          resolve({ reason: "timeout", sequence: observedSequence });
+        }, timeoutMs);
+        inboxWaiters.set(flowId, waiter);
+        dispatchInboxWaiterIfReady(flowId);
+      });
+      if (outcome.reason === "message") applyGate.inboxWaitSequence = outcome.sequence;
+      return { reason: outcome.reason, waitedMs: Date.now() - startedAt };
     },
     onMailAfterApplyOnce(callback) {
       if (!applyGate.active) throw new HostEditError("host.inbox.onMailAfterApply is only valid during this apply", flowId);
@@ -1122,7 +1130,8 @@ export function createHostApi(
         });
       },
     },
-    ns: createNamespaceApi(flowId),
+    ns: wrapNamespace(createNamespaceApi(flowId), flowId),
+    execution: executionApi(applyGate.execution),
     get workspace() {
       return hostFs(flowId).workspace;
     },
@@ -1353,6 +1362,9 @@ export function createHostApi(
     },
     inbox: createHostInboxApi(flowId, applyGate),
     async close() {
+      if ((activeFlowApplies.get(flowId) || 0) > (applyGate.execution ? 1 : 0))
+        throw new HostError("HOST_FLOW_BUSY", "Wait for other executions before closing this flow.");
+      forgetExecutions(flowId);
       return clearNamespace(flowId);
     },
     restart() {
@@ -1383,6 +1395,7 @@ function normalizeEditTimeoutMs(timeoutMs) {
 }
 
 export async function closeAllHostSessions(reason = "runtime shutdown") {
+  stopExecutions();
   for (const flowId of [...inboxWaiters.keys()]) {
     cancelInboxWaiter(flowId, `Host runtime closed while waiting for inbox mail: ${reason}`);
   }
@@ -1403,66 +1416,6 @@ export async function closeAllHostSessions(reason = "runtime shutdown") {
   await closeAllHostBrowserSessions();
   await closeAllHostFridaSessions();
   await closeHostGuiWorker();
-}
-
-function createDeadlineControl(deadlineMs, sessionId) {
-  let remaining = deadlineMs;
-  let timer = null;
-  let rejectExpired = null;
-  let pauseCount = 0;
-  let sliceStarted = Date.now();
-  let settled = false;
-  const expired = new Promise((_, reject) => {
-    rejectExpired = reject;
-  });
-  function fail() {
-    if (settled) return;
-    settled = true;
-    const transfers = describeActiveHostLinkTransfers();
-    rejectExpired(new HostEditError(`host apply deadline exceeded after ${deadlineMs}ms${transfers ? `. ${transfers}` : ""}`, sessionId));
-  }
-  function clearTimer() {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-  }
-  function arm() {
-    clearTimer();
-    if (pauseCount > 0 || settled) return;
-    remaining = Math.max(0, remaining);
-    if (remaining === 0) {
-      fail();
-      return;
-    }
-    sliceStarted = Date.now();
-    timer = setTimeout(fail, remaining);
-  }
-  function pause() {
-    if (settled) return;
-    if (pauseCount === 0 && timer) {
-      remaining -= Date.now() - sliceStarted;
-      remaining = Math.max(0, remaining);
-      clearTimer();
-    }
-    pauseCount += 1;
-  }
-  function resume() {
-    if (settled) return;
-    if (pauseCount === 0) return;
-    pauseCount -= 1;
-    if (pauseCount === 0) arm();
-  }
-  arm();
-  return {
-    expired,
-    pause,
-    resume,
-    dispose() {
-      settled = true;
-      clearTimer();
-    },
-  };
 }
 
 function clipMiddleText(value, maxChars) {
@@ -1723,7 +1676,6 @@ async function runEphemeralJs(
   source,
   dispatcher,
   dispatcherName,
-  deadlineMs,
   sessionId,
   applyGate,
 ) {
@@ -1736,45 +1688,39 @@ async function runEphemeralJs(
   };
   vm.createContext(sandbox, { name: `host-js:${sessionId}` });
   installStringSeek(sandbox);
-  const deadline = createDeadlineControl(deadlineMs, sessionId);
-  const gateStore = {
-    pauseDeadline: () => deadline.pause(),
-    resumeDeadline: () => deadline.resume(),
-    flowId: sessionId,
-    hostApi: applyGate?.hostApi ?? host,
-    applyGate,
+  const { signal } = applyGate.execution;
+  const gateStore = { flowId: sessionId, hostApi: applyGate.hostApi, applyGate };
+  applyGate.sandbox = sandbox;
+  const interrupted = Promise.withResolvers();
+  const abort = () => {
+    if (inboxWaiters.get(sessionId)?.owner === applyGate) cancelInboxWaiter(sessionId);
+    interrupted.reject(signal.reason);
   };
-  if (applyGate) {
-    applyGate.sandbox = sandbox;
-    applyGate.pauseDeadline = gateStore.pauseDeadline;
-    applyGate.resumeDeadline = gateStore.resumeDeadline;
-  }
+  signal.addEventListener("abort", abort, { once: true });
   try {
-    return await applyDeadlineGate.run(gateStore, () => {
-      const run = vm.runInContext(`(async (${dispatcherName}) => {\n${source}\n})`, sandbox);
-      const pending = run(dispatcher).then(value => finishApplyEffects(value, applyGate), error => {
-        abortApplyEffects(applyGate, error);
-        throw error;
+    return await applyDeadlineGate.run(gateStore, async () => {
+      const run = vm.runInContext(`(async (${dispatcherName}) => {\n${source}\n})`, sandbox, { filename: "host-apply.js" });
+      const pending = run(dispatcher).then(value => {
+        signal.throwIfAborted();
+        return finishApplyEffects(value, applyGate);
       });
-      return Promise.race([pending, deadline.expired, applyTimers.errored]);
+      return Promise.race([pending, interrupted.promise, applyTimers.errored]);
     });
   } catch (error) {
-    abortApplyEffects(applyGate, error);
+    applyTimers.dispose();
+    try { abortApplyEffects(applyGate, error); }
+    finally { if (signal.aborted) await applyGate.trace.drain(); }
     throw error;
   } finally {
+    signal.removeEventListener("abort", abort);
     applyTimers.dispose();
-    deadline.dispose();
   }
 }
 
-const observedMedia = new WeakMap();
-
-function wrapEditResult(sessionId, value, logs, observations = [], mail = [], inboxError = "", unboundResults = []) {
+function wrapEditResult(sessionId, value, logs, observations, unboundResults) {
   const frozen = freezeResult(value);
   const payload = { id: sessionId, value: frozen };
   if (unboundResults.length) payload.unboundResults = freezeResult(projectUnboundBangResults(unboundResults));
-  if (mail.length) payload.mail = freezeResult(mail);
-  if (inboxError) payload.inboxError = inboxError;
   if (logs.length > 0) payload.logs = logs;
   if (observations.length > 0) {
     payload.observe = observations.map((item) => ({
@@ -1825,7 +1771,7 @@ function failWithSession(sessionId, error, traceback = "") {
  * `host.open({ on })` handles assigned to own keys of `host.ns`). Each apply
  * is a new JS evaluation.
  */
-export async function runHostEdit(edit, { timeoutMs, id } = {}) {
+export async function runHostEdit(edit, { timeoutMs, id, signal, onEvent } = {}) {
   const source = String(edit ?? "");
   if (!source.trim()) throw new HostEditError("edit must be a non-empty string.", normalizeFlowId(id));
   if (source.length > MAX_EDIT_CHARS) {
@@ -1833,7 +1779,39 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
   }
   const sessionId = normalizeFlowId(id) || allocateFlowId();
   reservedFlowIds.delete(sessionId);
-  const trace = createApplyTrace();
+  const execution = beginExecution(sessionId, normalizeEditTimeoutMs(timeoutMs));
+  let result;
+  try {
+    result = await supervise(execution, () => executeEdit(source, sessionId, execution), { signal, onEvent });
+  } catch (error) {
+    error.background = backgroundStatus(sessionId);
+    throw error;
+  }
+  const background = backgroundStatus(sessionId);
+  if (background) result.background = background;
+  if (!signal?.aborted) {
+    const mail = takeHostMail(sessionId);
+    if (mail.length) {
+      result.mail = freezeResult(mail);
+      if (inboxOnMailAfterApplyCallbacks.delete(sessionId))
+        (result.logs ??= []).push("WARNING: automatically cancelled host.inbox.onMailAfterApply because this host_apply claimed queued mail for the same flow.");
+    }
+    const inboxError = inboxOnMailAfterApplyErrors.get(sessionId);
+    if (inboxError) result.inboxError = inboxError;
+    inboxOnMailAfterApplyErrors.delete(sessionId);
+  }
+  dispatchInboxOnMailAfterApplyIfReady(sessionId);
+  dispatchInboxOnMailIfReady(sessionId);
+  if (result.execution.state === "running") {
+    if (waitingForUacSession(sessionId)) result.execution.waiting = "UAC approval";
+    const transfers = describeActiveHostLinkTransfers();
+    if (transfers) result.execution.transfers = transfers;
+  }
+  return result;
+}
+
+async function executeEdit(source, sessionId, execution) {
+  const { trace } = execution;
   let bang;
   try {
     bang = transformBangCells(source);
@@ -1843,13 +1821,13 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
     }
     failWithSession(sessionId, error, trace.renderFailure(error));
   }
-  const deadlineMs = normalizeEditTimeoutMs(timeoutMs);
   const logs = [];
   const applyGate = {
     active: true,
     extraIds: new Set(),
     observations: [],
-    deadlineMs,
+    deadlineMs: DEFAULT_EDIT_TIMEOUT_MS,
+    trace, execution,
     onMailAfterApplyCallback: undefined,
   };
   activeFlowApplies.set(sessionId, (activeFlowApplies.get(sessionId) || 0) + 1);
@@ -1866,33 +1844,23 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
     error: (...args) => logs.push(args.map((item) => String(item)).join(" ")),
   };
 
-  let value;
   try {
-    value = await runEphemeralJs(
+    const value = await runEphemeralJs(
       host,
       consoleProxy,
       bang.transformedSource,
       bangDispatcher,
       bang.dispatcherName,
-      deadlineMs,
       sessionId,
       applyGate,
     );
+    return wrapEditResult(sessionId, value, logs, applyGate.observations, unboundResults);
   } catch (error) {
-    if (/host apply deadline exceeded/i.test(String(error?.message || error)) && waitingForUacSession(sessionId)) {
-      const uacError = new HostEditError(
-        "waiting for UAC: windows-pwsh-admin is still pending approval. If the user approves the existing UAC prompt later, reuse this same pending admin console/session on the next apply; do not issue a second UAC request.",
-        sessionId,
-      );
-      failWithSession(
-        sessionId,
-        uacError,
-        trace.renderFailure(uacError),
-      );
-    }
     failWithSession(sessionId, error, trace.renderFailure(error));
   } finally {
-    cancelInboxWaiter(sessionId, "Host apply ended while inbox wait was still active");
+    if (!execution.signal.aborted) execution.state = "finalizing";
+    if (inboxWaiters.get(sessionId)?.owner === applyGate)
+      cancelInboxWaiter(sessionId, "Host apply ended while inbox wait was still active");
     applyGate.active = false;
     const bag = namespaces.get(sessionId)?.bag;
     await closeUnretainedExtras(applyGate.extraIds, bag);
@@ -1903,14 +1871,9 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
     if (typeof applyGate.onMailAfterApplyCallback === "function") {
       inboxOnMailAfterApplyCallbacks.set(sessionId, applyGate.onMailAfterApplyCallback);
     }
+    if (execution.flow.background.has(execution)) {
+      dispatchInboxOnMailAfterApplyIfReady(sessionId);
+      dispatchInboxOnMailIfReady(sessionId);
+    }
   }
-  const mail = takeHostMail(sessionId);
-  if (mail.length && inboxOnMailAfterApplyCallbacks.delete(sessionId)) {
-    logs.push("WARNING: automatically cancelled host.inbox.onMailAfterApply because this host_apply claimed queued mail for the same flow.");
-  }
-  dispatchInboxOnMailAfterApplyIfReady(sessionId);
-  dispatchInboxOnMailIfReady(sessionId);
-  const inboxError = inboxOnMailAfterApplyErrors.get(sessionId) || "";
-  if (inboxError) inboxOnMailAfterApplyErrors.delete(sessionId);
-  return wrapEditResult(sessionId, value, logs, applyGate.observations, mail, inboxError, unboundResults);
 }

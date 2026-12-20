@@ -236,7 +236,7 @@ export function createMailCapability({
   }
 
   async function execute(record, ms) {
-    await withBudget(background, ms, () => ops.run(record, { step: stepFor(record), chunkSize: record.kind === "flags" ? FLAG_CHUNK : MOVE_CHUNK, budgetMs: ms ?? undefined }));
+    await withBudget(background, ms, (execution) => ops.run(record, { execution, step: stepFor(record), chunkSize: record.kind === "flags" ? FLAG_CHUNK : MOVE_CHUNK, budgetMs: ms ?? undefined }));
     if (record.cleanupLabels && !record.collecting && !record.pending.length && !record.deletedLabels) {
       record.deletedLabels = [];
       for (const label of record.cleanupLabels) if ((await removeEmptyMailbox(label)).deleted) record.deletedLabels.push(label);

@@ -8,4 +8,4 @@ The startup banner prints the selected flow id. New flows have the ordinary Host
 
 The REPL exposes `host`, `flowId`, and `hostApply(source, { timeoutMs? })`, sharing the flow's real `host.ns`. Lexical bindings persist, top-level `await` works, and tab completion inspects live objects. Direct evaluation has no apply deadline; individual operations retain their own timeouts. Unretained REPL handles close on detach; top-level `host.ns.*` handles remain flow-owned.
 
-Use `hostApply(...)` for ordinary apply semantics: raw bang cells, apply-scoped timers, result wrapping, and the apply timeout ceiling. Direct REPL `host.observe.*` calls report metadata in the terminal; they do not emit MCP media.
+Use `hostApply(...)` for ordinary apply semantics: raw bang cells, apply-scoped timers, result wrapping, and the foreground wait ceiling. Direct REPL `host.observe.*` calls report metadata in the terminal; they do not emit MCP media.

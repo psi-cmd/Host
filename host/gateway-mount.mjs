@@ -28,7 +28,7 @@ const HOST_TOOL_OVERRIDES = {
         timeout: {
           type: "number",
           default: 25000,
-          description: "Apply deadline in milliseconds (default 25000, maximum 30000).",
+          description: "Foreground wait in milliseconds. On expiry inspect execution.id instead of retrying (default 25000, maximum 30000).",
         },
       },
       required: ["edit"],

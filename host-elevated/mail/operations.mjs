@@ -1,17 +1,19 @@
 // Bulk writes as resumable operations. A write first fixes the messages it
-// will act on (the snapshot), then works through them in chunks until the
-// time budget of one Host call is used up. The record, kept in the ignored
+// will act on (the snapshot), then works through them in chunks until done
+// or the requested budget runs out. The record, kept in the ignored
 // capability cache, lets resume(op) continue the same list later and undo(op)
 // reverse exactly the messages that changed.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { HostError } from "#host/errors.mjs";
 import { openDocument } from "#host/store.mjs";
 import { mailError, writeFields } from "./normalize.mjs";
 
-// A Host apply ends after 25 s; leave room for connecting, the snapshot and
-// the reply. A step is started only if the slowest step so far still fits.
+// Default slice for standalone callers without a Host execution.
 export const BUDGET_MS = 16_000;
+// Reloaded handles can see a live operation through its progress report.
+const busy = new Set();
 const KEEP_MS = 30 * 24 * 3600_000;
 const OP_ID = /^op-[a-z0-9]{1,16}-[a-f0-9]{6}$/;
 
@@ -71,7 +73,6 @@ function fileStore(dir) {
  */
 export function createOperations({ cacheDir, account, now = Date.now, budgetMs = BUDGET_MS } = {}) {
   const store = cacheDir ? fileStore(path.join(cacheDir, "ops")) : memoryStore();
-  const busy = new Set();
   let pruned = false;
 
   function save(record) {
@@ -97,25 +98,39 @@ export function createOperations({ cacheDir, account, now = Date.now, budgetMs =
     if (!record) throw mailError("MAIL_OPERATION_UNKNOWN", `No operation ${id} (operations are kept for 30 days).`);
     if (record.account !== account)
       throw mailError("MAIL_OPERATION_OTHER_ACCOUNT", `Operation ${id} belongs to account ${record.account}; load that account to continue it.`);
+    if (busy.has(id)) throw mailError("MAIL_OPERATION_BUSY", "Wait for the running mail operation to finish.");
     return record;
   }
 
-  async function run(record, { collect, step, chunkSize, budgetMs: override }) {
+  async function run(record, { collect, step, chunkSize, budgetMs: override, execution }) {
     if (busy.has(record.id)) throw mailError("MAIL_OPERATION_BUSY", `Operation ${record.id} is already running.`);
     busy.add(record.id);
-    const deadline = now() + (override ?? budgetMs);
+    const deadline = execution && override == null ? Infinity : now() + (override ?? budgetMs);
+    const progress = () => {
+      if (!execution) return;
+      const done = record.done.length + record.missing.length + record.failed.length;
+      execution.progress(record.collecting
+        ? { phase: "select", op: record.id, done: record.collecting.scanned || record.pending.length }
+        : { phase: record.action, op: record.id, done, total: done + record.pending.length, pending: record.pending.length });
+    };
     let slowest = 0;
-    const fits = () => now() + slowest * 1.2 < deadline;
+    const fits = () => {
+      execution?.signal.throwIfAborted();
+      return deadline === Infinity || now() + slowest * 1.2 < deadline;
+    };
     const timed = async (work) => {
+      if (deadline === Infinity) return work();
       const began = now();
       const value = await work();
       slowest = Math.max(slowest, now() - began);
       return value;
     };
     try {
+      progress();
       while (record.collecting && fits()) {
         await timed(() => collect(record));
         save(record);
+        progress();
       }
       while (!record.collecting && record.pending.length && fits()) {
         const chunk = record.pending.slice(0, chunkSize);
@@ -129,7 +144,11 @@ export function createOperations({ cacheDir, account, now = Date.now, budgetMs =
         }
         record.pending = record.pending.slice(chunk.length);
         save(record);
+        progress();
       }
+    } catch (error) {
+      if (!execution) throw error;
+      throw HostError.wrap(error, { details: { ...error?.details, op: record.id } });
     } finally {
       busy.delete(record.id);
     }
@@ -155,7 +174,7 @@ export function continuationBudget(action, opts) {
 
 /**
  * The `seconds` option of a write, resume or undo: how long this call may
- * work, with the Host apply deadline paused. Omitted: the default budget.
+ * work before returning partial progress.
  */
 export function secondsOf(opts) {
   const seconds = opts?.seconds;
@@ -164,8 +183,13 @@ export function secondsOf(opts) {
   return seconds * 1000;
 }
 
-/** Runs `work` with the apply deadline paused when a longer budget was asked for. */
+/** Resolve the caller on each invocation, including through a retained handle. */
 export function withBudget(background, ms, work) {
+  const execution = background?.execution?.current();
+  if (execution) {
+    execution.signal.throwIfAborted();
+    return work(execution);
+  }
   const pause = background?.deadline?.runPaused;
   return ms && typeof pause === "function" ? pause(work) : work();
 }

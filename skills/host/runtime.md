@@ -2,6 +2,18 @@
 
 The README manual covers flows, retention on `host.ns`, apply-scoped timers, failure codes, and `seek`. This topic adds the details.
 
+## Executions
+
+Use the top-level `id` for the flow and `execution.id` for one edit. On the same flow:
+
+- `host.execution.last()` shows the preceding work, skipping inspection-only edits. `list({after,limit})` pages through work in admission order (default 32, max 100). Pass the last returned ID as `after`.
+- `host.execution.get(id)` shows state, elapsed milliseconds, occupied keys and active calls. `trace(id,{after,limit})` shows observed calls, locations and progress. Pass the last `cursor` as `after`. A gap indicates trimmed events. Unobserved JavaScript has no live line marker.
+- `return host.execution.result(id)` returns a summary immediately or collects the outcome. `return await host.execution.wait(id,{ms:5000})` waits up to the specified time (default 1000 ms), capped by the remaining foreground wait. Check `state` before using `value`. A failed target returns `error`, `code` and any `traceback` as data.
+- Running work and unclaimed outcomes appear in `background`. A successful edit that retrieves a terminal result clears its reminder. Recent results may be read again. Closing the flow or restarting Host loses them.
+- `host.execution.cancel(id)` requests a cooperative stop and gives up the pending result. While `cancelling`, work may still be settling. External actions may complete. Use the capability's own cancellation API where needed.
+
+Concurrent edits can use independent `host.ns` keys. Reading an object or function reserves it exclusively, including direct aliases. Primitive reads can share a key. Writes need exclusive access. On `HOST_NS_BUSY`, inspect `details.blockers` and check for earlier side effects before retrying. Wait for other executions before `host.close()`.
+
 ## Reserved namespace keys
 
 - `host.ns.console` — this flow's default persistent console.

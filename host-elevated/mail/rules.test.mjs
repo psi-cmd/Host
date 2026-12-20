@@ -249,7 +249,11 @@ test("Outlook applyRules continues a saved plan instead of scanning the inbox ag
   assert.deepEqual(calls, [["move", ["m2"], "验证码"], ["resume", "op-1"]]);
   assert.ok(finished);
   // Once complete, the plan is dropped and the next call scans afresh.
-  await again.applyRules();
+  cap.move = async () => { throw Object.assign(new Error("interrupted"), { details: { op: "op-2" } }); };
+  const interrupted = withRules(cap, { connection, cacheDir, fetchImpl });
+  await assert.rejects(interrupted.applyRules(), /interrupted/);
+  assert.equal((await interrupted.applyRules()).complete, true);
+  assert.deepEqual(calls.at(-1), ["resume", "op-2"]);
   assert.equal(scans, 2);
 });
 
@@ -283,4 +287,26 @@ test("Gmail explicit sources constrain every step and only INBOX permits archive
   mail.setRules([{ ...RULES[0], skipInbox: false }]);
   await mail.applyRules({ mailboxes: ["INBOX"] });
   assert.deepEqual(calls.map(c => c[0]), ["label", "markRead"]);
+});
+
+test("execution-backed rule steps run without an implicit slice and observe cancellation", async (t) => {
+  const calls = [];
+  const cap = stubCap(calls);
+  const controller = new AbortController();
+  const execution = { signal: controller.signal, progress() {} };
+  const background = { execution: { current: () => execution } };
+  const label = cap.label;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-18T00:00:00Z") });
+  cap.label = async (...args) => {
+    t.mock.timers.tick(360_000);
+    return label(...args);
+  };
+  const mail = withRules(cap, { connection: gmailConnection, cacheDir: tempDir(), background });
+  mail.setRules([RULES[0]]);
+  assert.equal((await mail.applyRules()).complete, true);
+  assert.deepEqual(calls.map(c => c[0]), ["label", "markRead", "archive"]);
+  assert.ok(calls.every(c => c.at(-1).seconds === undefined));
+  controller.abort();
+  await assert.rejects(mail.applyRules(), { name: "AbortError" });
+  assert.equal(calls.length, 3);
 });

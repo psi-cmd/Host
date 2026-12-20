@@ -245,7 +245,7 @@ return { id: web.id };
   assert.equal(hostBrowserSessionCount(), 1);
 });
 
-test("short apply deadline still gives Camoufox a 20s launch window", async () => {
+test("short foreground wait does not shorten the Camoufox launch window", async () => {
   setHostBrowserLaunchForTest(mockLaunch);
   const result = await runHostEdit(
     `
@@ -257,8 +257,8 @@ return {
 `,
     { timeoutMs: 5_000 },
   );
-  assert.equal(result.value.timeout, MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS);
-  assert.equal(result.value.navTimeout, MIN_PLAYWRIGHT_LAUNCH_TIMEOUT_MS);
+  assert.equal(result.value.timeout, playwrightLaunchTimeoutForDeadline(25_000));
+  assert.equal(result.value.navTimeout, playwrightLaunchTimeoutForDeadline(25_000));
 });
 
 test("returning a Page freezes to a playwright stub", async () => {

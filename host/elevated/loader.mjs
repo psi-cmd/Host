@@ -344,13 +344,20 @@ export async function loadElevatedCapability(name, host, opts) {
       newPage: (url, cdpOpts = {}) => openHostCdpPage(url, cdpOpts),
     }),
     apply: createApplyBackground(host.id),
+    execution: Object.freeze({
+      current() {
+        const store = applyDeadlineGate.getStore();
+        const gate = store?.applyGate;
+        if (store?.flowId !== host.id || !gate?.active || !gate.execution) return null;
+        const { id, signal } = gate.execution;
+        return { id, signal, progress: data => gate.trace.progress(data) };
+      },
+    }),
     deadline: Object.freeze({
       async runPaused(operation) {
         if (typeof operation !== "function") throw new TypeError("background.deadline.runPaused requires a function.");
-        const gate = applyDeadlineGate.getStore();
-        gate?.pauseDeadline?.();
-        try { return await operation(); }
-        finally { gate?.resumeDeadline?.(); }
+        // Compatibility for capabilities written before independent executions.
+        return operation();
       },
     }),
   });

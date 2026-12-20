@@ -23,6 +23,36 @@ Two agents can work through the same process with separate flow IDs. They can
 still change the same files and applications. Treat the ability to call Host
 as [access to the service account](security.md).
 
+## When an edit takes longer than expected
+
+The agent can keep working while a long edit runs. For example, a mailbox
+archive may still be running when the first reply arrives. Host returns the
+flow ID and a separate execution ID. The rest of the script will still run,
+including any statements after the archive. Submitting it again could repeat
+the work.
+
+Each subsequent reply for the flow carries a short status line while work
+is running or awaiting collection. A typical sequence looks like this.
+
+```text
+E31 running 25s
+E31 running 41s | E32 failed 2s unclaimed
+E31 succeeded 53s unclaimed
+```
+
+Here the agent collected E32's error before the last reply. E31 finished
+in 53 seconds. The agent can inspect calls and source locations with
+`host.execution.trace("E31")` and retrieve the outcome with
+`host.execution.result("E31")`. Use the actual ID from the reply. The
+[execution reference](../skills/host/runtime.md#executions) covers waiting
+and cancellation.
+
+An edit keeps its namespace keys until it settles. Another edit can work
+with different keys. Two independent handles may still affect the same
+external resource. Cancellation cannot undo changes already made or
+forcibly interrupt synchronous JavaScript. Closing a flow releases its
+results. Host does not restart scripts after a process restart.
+
 ## Flow bootstrap
 
 How does an agent know which APIs are available? Host renders the
@@ -41,7 +71,10 @@ an ID can start a flow with no receipt.
 
 To investigate a failed edit, find its flow ID in
 `.cache/host-apply/history.jsonl` under the [operator root](operations.md#runtime-state).
-The log can contain source code and result previews. Treat it as sensitive.
+A `host_apply_yield` entry marks the end of the foreground wait. Match its
+`execution.id` to the final `host_apply` entry. A missing final record leaves
+the outcome unknown. The log and temporary results in `.cache/executions/`
+can contain sensitive data.
 
 1. Find the failed `host_apply` record. Its `traceback` follows the operations
    Host observed. A file write marked `ok` before a later `ERROR` may already

@@ -488,3 +488,17 @@ test("Graph rejects unknown fields before folder lookup or message writes", asyn
   assert.throws(() => mail.label(["m1"], { add: ["New"], removeAll: true }), /label.removeAll/);
   assert.equal(fake.state.calls.length, 0);
 });
+
+test("Graph publishes selection and write progress and finishes beyond the standalone budget", async () => {
+  const fake = server();
+  const events = [];
+  const execution = { signal: new AbortController().signal, progress: event => events.push(event) };
+  const background = { execution: { current: () => execution } };
+  const connection = { account: "formal", provider: "outlook", api: "graph", credentials: async () => ({ accessToken: "t" }) };
+  let clock = 0;
+  const mail = createGraphMailCapability({ connection, fetchImpl: fake.fetchImpl, budgetMs: 1, now: () => ++clock, background });
+  const result = await mail.markRead({ query: { seen: false } });
+  assert.equal(result.complete, true);
+  assert.equal(events[0].phase, "select");
+  assert.deepEqual(events.at(-1), { phase: "markRead", op: result.op, done: 2, total: 2, pending: 0 });
+});

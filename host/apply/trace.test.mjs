@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
+import { applyDeadlineGate } from "./gate.mjs";
 import { bangTraceArgs, bangTraceLabel, createApplyTrace, createTracedHostApi, summarizeTraceValue } from "./trace.mjs";
 
 test("trace value summary omits long strings but keeps ordinary call structure", () => {
@@ -56,4 +58,91 @@ test("bang trace labels use stable bang ordinals and source lines", () => {
   const cell = { bangIndex: 2, headerLine: 14, operation: "write", profile: "windows-bash", path: "a.txt", payload: "body" };
   assert.equal(bangTraceLabel(cell), "bang[2]@L14 write windows-bash");
   assert.deepEqual(bangTraceArgs(cell), ["a.txt", "body"]);
+});
+
+test("trace cursors capture late completions, coalesce progress and preserve live branches on overflow", async () => {
+  const trace = createApplyTrace({ maxEvents: 2 });
+  const deferred = Promise.withResolvers();
+  const slow = trace.call("slow", ["secret"], async () => {
+    trace.progress({ done: 1 });
+    await Promise.resolve();
+    trace.progress({ done: 2, total: 5, body: "secret" });
+    return deferred.promise;
+  });
+  await Promise.resolve();
+  const start = trace.snapshot();
+  assert.equal(start.events.length, 1);
+  assert.deepEqual(start.events[0].progress, { done: 2, total: 5 });
+  assert.doesNotMatch(JSON.stringify(start), /secret/);
+  for (let i = 0; i < 3; i++) trace.call("fast", [], () => i);
+  const next = trace.snapshot({ after: start.cursor, limit: 1 });
+  assert.equal(next.gap, true);
+  assert.equal(next.more, true);
+  assert.equal(trace.active()[0].id, start.events[0].id);
+  const last = trace.snapshot({ after: next.cursor });
+  deferred.resolve(1);
+  await slow;
+  const complete = trace.snapshot({ after: last.cursor });
+  assert.deepEqual(complete.events.map(e => [e.id, e.status]), [[1, "ok"]]);
+  assert.equal(complete.more, false);
+  assert.deepEqual(trace.active(), []);
+});
+
+test("retained frozen capability methods trace into the caller with original source locations", async () => {
+  const first = createApplyTrace();
+  const api = Object.freeze({
+    count: 41,
+    read() { assert.equal(this, api); return this.count + 1; },
+  });
+  const host = createTracedHostApi({ elevated: { async load() { return api; } } }, first);
+  const retained = await host.elevated.load("mail");
+  assert.equal(retained, await host.elevated.load("mail"));
+  assert.equal(retained.read, retained.read);
+  assert.ok(Object.isFrozen(retained));
+  first.close();
+  const trace = createApplyTrace();
+  const applyGate = { trace };
+  const result = applyDeadlineGate.run({ applyGate }, () =>
+    vm.runInNewContext("(function(){\n\nreturn retained.read();\n})()", { retained }, { filename: "host-apply.js" }));
+  assert.equal(result, 42);
+  const event = trace.snapshot().events[0];
+  assert.equal(event.operation, "mail.read");
+  assert.equal(event.line, 2);
+  assert.ok(event.column > 0);
+  assert.equal(first.snapshot().events.length, 2);
+  assert.equal(trace.inspectionOnly(), false);
+});
+
+test("cancellation blocks new calls while drain waits for prior operations and close drops arguments", async () => {
+  const trace = createApplyTrace();
+  const controller = new AbortController();
+  const applyGate = { trace, execution: controller };
+  const host = createTracedHostApi({ execution: { list() { return []; } } }, trace);
+  host.execution.list();
+  assert.equal(trace.inspectionOnly(), true);
+  const deferred = Promise.withResolvers();
+  const pending = trace.call("outside", ["secret"], () => deferred.promise);
+  controller.abort();
+  assert.throws(() => applyDeadlineGate.run({ applyGate }, () => host.execution.list()), /abort/i);
+  let ended = false;
+  const drain = trace.drain().then(() => { ended = true; });
+  await Promise.resolve();
+  assert.equal(ended, false);
+  deferred.reject(new Error("private"));
+  await assert.rejects(pending, /private/);
+  await drain;
+  assert.equal(ended, true);
+  trace.close();
+  assert.doesNotMatch(JSON.stringify(trace.events), /secret|private/);
+});
+
+test("nested spans preserve parent IDs and bang source lines", async () => {
+  const trace = createApplyTrace();
+  await trace.call("bang[1]@L13 run", [], async () => {
+    await Promise.resolve();
+    trace.call("child", [], () => 42);
+  });
+  const [outer, inner] = trace.events;
+  assert.equal(outer.line, 13);
+  assert.equal(inner.parentId, outer.id);
 });

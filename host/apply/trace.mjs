@@ -1,3 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import util from "node:util";
+import { applyDeadlineGate } from "./gate.mjs";
+
+const currentSpan = new AsyncLocalStorage();
 const DEFAULT_STRING_LIMIT = 256;
 const DEFAULT_TRACE_LIMIT = 12_000;
 const MAX_ARRAY_ITEMS = 8;
@@ -95,64 +100,156 @@ function operationLine(event, now, stringLimit) {
   return `${prefix} -> in_flight [${elapsed}ms]`;
 }
 
+// Bang transformation preserves line breaks. The VM adds one wrapper line.
+function sourcePosition(label) {
+  const bang = /^bang\[\d+\]@L(\d+)/.exec(label);
+  if (bang) return { line: Number(bang[1]), column: 1 };
+  // Early Node 22 releases predate getCallSites.
+  if (!util.getCallSites) {
+    const match = /(?:host-apply\.js|evalmachine\.<anonymous>):(\d+):(\d+)/.exec(new Error().stack);
+    return match ? { line: Number(match[1]) - 1, column: Number(match[2]) } : {};
+  }
+  const site = util.getCallSites(12).find(({ scriptName }) =>
+    scriptName === "host-apply.js" || scriptName === "evalmachine.<anonymous>");
+  return site ? { line: site.lineNumber - 1, column: site.columnNumber ?? site.column } : {};
+}
+
 export function createApplyTrace({
   stringLimit = DEFAULT_STRING_LIMIT,
   maxChars = DEFAULT_TRACE_LIMIT,
+  maxEvents = 256,
   now = () => Date.now(),
 } = {}) {
+  const origin = now();
+  const owner = Symbol();
+  const open = new Map();
+  const finished = new Map();
+  // Re-insertion orders spans by last change. Repeated progress coalesces.
+  const changes = new Map();
+  let cursor = 0;
+  let dropped = 0;
+  let onlyInspection = true;
+  let closed = false;
+  let drained;
   let nextId = 1;
-  const events = [];
+
+  function changed(event) {
+    changes.delete(event.cursor);
+    event.cursor = ++cursor;
+    changes.set(cursor, event);
+  }
+
+  function view(event, timestamp) {
+    const { argsText, error, label, startedAt, endedAt, ...fields } = event;
+    return {
+      ...fields, operation: label, startMs: startedAt - origin,
+      ...(endedAt == null ? {} : { endMs: endedAt - origin }),
+      elapsedMs: Math.max(0, (endedAt ?? timestamp) - startedAt),
+      ...(event.progress && { progress: { ...event.progress } }),
+    };
+  }
+
+  function snapshot({ after = 0, limit = 64 } = {}) {
+    if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) || limit < 1)
+      throw new TypeError("trace expects a nonnegative cursor and positive limit");
+    const events = [];
+    const timestamp = now();
+    for (const event of changes.values()) {
+      if (event.cursor <= after) continue;
+      events.push(view(event, timestamp));
+      if (events.length >= Math.min(limit, maxEvents)) break;
+    }
+    const last = events.at(-1)?.cursor ?? cursor;
+    return { events, cursor: last, more: last < cursor, gap: after < dropped };
+  }
+
+  function active() {
+    const timestamp = now();
+    return Array.from(open.values(), event => view(event, timestamp));
+  }
+
+  function progress(fields) {
+    const span = currentSpan.getStore();
+    const event = span?.owner === owner && open.get(span.id);
+    if (!event || closed) return;
+    const update = {};
+    for (const key of ["done", "total", "pending", "phase", "op"]) {
+      const value = fields?.[key];
+      if (typeof value === "string") update[key] = value.slice(0, 80);
+      else if (Number.isFinite(value)) update[key] = value;
+    }
+    event.progress = update;
+    changed(event);
+  }
 
   const start = (label, args = []) => {
+    const parent = currentSpan.getStore();
+    if (!label.startsWith("host.execution.")) onlyInspection = false;
     const event = {
       id: nextId++,
-      label: String(label),
-      argsText: args.map((arg) => summarizeTraceValue(arg, { stringLimit })).join(", "),
+      label: String(label).slice(0, 256),
+      ...(parent?.owner === owner && { parentId: parent.id }),
+      ...sourcePosition(label),
+      argsText: args.slice(0, MAX_ARRAY_ITEMS).map((arg) => summarizeTraceValue(arg, { stringLimit })).join(", ").slice(0, 1024),
       startedAt: now(),
       endedAt: null,
       status: "started",
       error: null,
     };
-    events.push(event);
+    open.set(event.id, event);
+    changed(event);
     return event;
   };
 
-  const complete = (event) => {
-    if (event.status !== "started") return;
-    event.status = "ok";
-    event.endedAt = now();
-  };
-
-  const fail = (event, error) => {
-    if (event.status !== "started") return;
-    event.status = "error";
+  const settle = (event, status, error = null) => {
+    if (closed || !open.delete(event.id)) return;
+    if (!open.size && drained) {
+      drained.resolve();
+      drained = undefined;
+    }
+    event.status = status;
     event.error = error;
     event.endedAt = now();
+    changed(event);
+    finished.set(event.id, event);
+    if (finished.size > maxEvents) {
+      const first = finished.values().next().value;
+      finished.delete(first.id);
+      changes.delete(first.cursor);
+      dropped = first.cursor;
+    }
   };
 
+  const complete = (event) => settle(event, "ok");
+  const fail = (event, error) => settle(event, "error", error);
+
   const call = (label, args, invoke) => {
+    applyDeadlineGate.getStore()?.applyGate?.execution?.signal?.throwIfAborted();
+    if (closed) throw Object.assign(new Error("Host execution has ended"), { code: "HOST_APPLY_INACTIVE" });
     const event = start(label, args);
-    let value;
     try {
-      value = invoke();
+      const value = currentSpan.run({ owner, id: event.id }, invoke);
+      if (!isPromiseLike(value)) {
+        complete(event);
+        return value;
+      }
+      const pending = Promise.resolve(value).then(
+        (result) => {
+          complete(event);
+          return result;
+        },
+        (error) => {
+          fail(event, error);
+          throw error;
+        },
+      );
+      // Cancellation may end the script before it awaits a started operation.
+      pending.catch(() => {});
+      return pending;
     } catch (error) {
       fail(event, error);
       throw error;
     }
-    if (!isPromiseLike(value)) {
-      complete(event);
-      return value;
-    }
-    return Promise.resolve(value).then(
-      (result) => {
-        complete(event);
-        return result;
-      },
-      (error) => {
-        fail(event, error);
-        throw error;
-      },
-    );
   };
 
   const syntax = (label, error) => {
@@ -163,12 +260,27 @@ export function createApplyTrace({
 
   const renderFailure = (error) => {
     const timestamp = now();
-    const lines = events.map((event) => operationLine(event, timestamp, stringLimit));
+    const lines = ordered().map((event) => operationLine(event, timestamp, stringLimit));
     lines.push(`host_apply -> ERROR ${errorText(error, stringLimit)}`);
     return boundedTrace(lines, maxChars);
   };
 
-  return Object.freeze({ start, complete, fail, call, syntax, renderFailure, events });
+  const ordered = () => [...changes.values()].sort((a, b) => a.id - b.id);
+  function close() {
+    if (closed) return;
+    for (const event of open.values()) settle(event, "unknown");
+    for (const event of finished.values()) {
+      event.argsText = "";
+      event.error = null;
+    }
+    closed = true;
+  }
+  return Object.freeze({
+    start, complete, fail, call, syntax, renderFailure, snapshot, active, progress, close,
+    drain: () => open.size ? (drained ??= Promise.withResolvers()).promise : Promise.resolve(),
+    inspectionOnly: () => onlyInspection && nextId > 1,
+    get events() { return ordered(); },
+  });
 }
 
 const TRACE_BRANCHES = new Set([
@@ -180,9 +292,53 @@ const TRACE_BRANCHES = new Set([
   "browser",
   "frida",
   "elevated",
+  "execution",
   "task",
   "inbox",
 ]);
+
+// Most capability factories freeze their public records. A proxy of a frozen
+// target cannot return a different function for a non-writable own method.
+// Materialize those records once, wrapping only methods on the public surface.
+const capabilityViews = new WeakMap();
+function tracedCapability(target, name) {
+  if (!target || typeof target !== "object") return target;
+  if (capabilityViews.has(target)) return capabilityViews.get(target);
+  const methods = new WeakMap();
+  let view;
+  const method = (key, fn) => {
+    if (methods.has(fn)) return methods.get(fn);
+    const wrapper = new Proxy(fn, {
+      apply(original, receiver, args) {
+        const trace = applyDeadlineGate.getStore()?.applyGate?.trace;
+        const invoke = () => Reflect.apply(original, receiver === view ? target : receiver, args);
+        return trace ? trace.call(name + "." + key, [], invoke) : invoke();
+      },
+    });
+    methods.set(fn, wrapper);
+    return wrapper;
+  };
+  if (Object.isFrozen(target)) {
+    const descriptors = Object.getOwnPropertyDescriptors(target);
+    for (const [key, descriptor] of Object.entries(descriptors)) {
+      if (typeof descriptor.value === "function") descriptor.value = method(key, descriptor.value);
+      if (descriptor.get) descriptor.get = descriptor.get.bind(target);
+    }
+    view = Object.freeze(Object.create(Object.getPrototypeOf(target), descriptors));
+  } else {
+    view = new Proxy(target, {
+      get(object, key) {
+        const value = Reflect.get(object, key);
+        if (typeof value !== "function" || typeof key !== "string" || key === "constructor") return value;
+        const own = Reflect.getOwnPropertyDescriptor(object, key);
+        if (own?.configurable === false && own.writable === false) return value;
+        return method(key, value);
+      },
+    });
+  }
+  capabilityViews.set(target, view);
+  return view;
+}
 
 export function createTracedHostApi(host, trace) {
   const nestedCache = new WeakMap();
@@ -197,7 +353,17 @@ export function createTracedHostApi(host, trace) {
         const name = String(property);
         const childPath = `${path}.${name}`;
         if (typeof value === "function") {
-          return (...args) => trace.call(childPath, args, () => Reflect.apply(value, current, args));
+          return (...args) => {
+            const active = applyDeadlineGate.getStore()?.applyGate?.trace ?? trace;
+            return active.call(childPath, args, () => {
+              const result = Reflect.apply(value, current, args);
+              if (childPath !== "host.elevated.load") return result;
+              const [capability] = args;
+              return isPromiseLike(result)
+                ? Promise.resolve(result).then(api => tracedCapability(api, capability))
+                : tracedCapability(result, capability);
+            });
+          };
         }
         if (allowNested && value && typeof value === "object" && TRACE_BRANCHES.has(name)) {
           return wrap(value, childPath, true);

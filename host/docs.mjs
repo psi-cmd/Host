@@ -9,7 +9,7 @@ import { HostError } from "./errors.mjs";
 // This table is the only topic index: host.doc() and the README manual's
 // {{host_doc_index}} token are both rendered from it.
 const topics = new Map([
-  ["runtime", "failure details, reserved namespace keys, and seek() options"],
+  ["runtime", "background executions, trace, cancellation, namespace keys, errors and seek()"],
   ["profiles", "admin/UAC consoles, flow-local adapters and SSH, remote Hosts, HostLink, and profile helpers"],
   ["bang", "raw run/console/write/patch/readme/host_apply grammar, result binding, and nested delimiters"],
   ["files", "profile routing, text/byte APIs, read projection, and patch hunk diagnostics"],

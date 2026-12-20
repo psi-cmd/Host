@@ -365,3 +365,26 @@ test("the live log rotates into archives and last-apply lookup still finds idle 
     else process.env.HOST_APPLY_LOG_MAX_BYTES = previous;
   }
 });
+
+test("MCP links receipt to exactly one terminal history row and delivers the result once requested", async () => {
+  const decode = reply => JSON.parse(reply.content[0].text);
+  const initial = decode(await handleHostApplyTool({
+    edit: "await new Promise(r => setTimeout(r, 70)); host.ns.n = (host.ns.n ?? 0) + 1; return host.ns.n;",
+    timeout: 5,
+  }));
+  const id = initial.id;
+  const target = initial.execution.id;
+  assert.ok(initial.background.includes(target));
+  const error = await handleHostApplyTool({ id, edit: "throw new Error('unrelated')" });
+  assert.equal(error.isError, true);
+  assert.ok(decode(error).background.includes(target));
+  const received = decode(await handleHostApplyTool({ id, edit: 'return await host.execution.wait("' + target + '", {ms:2000})' }));
+  assert.equal(received.value.value, 1);
+  assert.equal(received.background, undefined);
+  await flushHostApplyLog();
+  const rows = readJsonl(logFile).filter(row => row.execution?.id === target);
+  assert.deepEqual(rows.map(row => row.event), ["host_apply_yield", "host_apply"]);
+  assert.equal(rows[1].execution.state, "succeeded");
+  assert.equal(rows[1].id, id);
+  assert.equal(rows[0].source, undefined);
+});

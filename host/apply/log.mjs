@@ -180,8 +180,14 @@ function appendLogEntry(entry) {
 }
 
 export function logHostApply(fields = {}) {
+  if (fields.event === "host_apply_yield") {
+    if (!hostApplyLogEnabled()) return Promise.resolve();
+    return appendLogEntry({ event: fields.event, at: new Date().toISOString(), id: fields.id, execution: fields.execution });
+  }
   if (!hostApplyLogEnabled()) return Promise.resolve();
   const entry = buildHostApplyEntry(fields);
+  if (fields.execution) entry.execution = fields.execution;
+  if (fields.trace) entry.trace = fields.trace;
   // With tracing on, the MCP request's trace id ties this record to its spans.
   const traceId = currentTraceId();
   if (traceId) entry.traceId = traceId;

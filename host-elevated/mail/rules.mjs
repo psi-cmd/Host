@@ -8,15 +8,13 @@ import path from "node:path";
 import { HostError } from "#host/errors.mjs";
 import { createGraphClient } from "./graph-client.mjs";
 import { mailboxPath, writeFields } from "./normalize.mjs";
-import { MAX_SECONDS, secondsOf, withBudget } from "./operations.mjs";
+import { BUDGET_MS, secondsOf, withBudget } from "./operations.mjs";
 
 export const RULE_PREFIX = "Host: ";
 const GMAIL_ROOT = "https://gmail.googleapis.com/gmail/v1/users/me/";
 const DAY_MS = 86_400_000;
 // Applying stops starting new work this close to the end of its budget.
 const RESERVE_MS = 2_000;
-// Without { seconds } a call stays inside Host's apply deadline.
-const DEFAULT_MS = 16_000;
 // An Outlook classification is reused by later applyRules calls this long.
 const PLAN_MAX_MS = 6 * 3600_000;
 
@@ -217,13 +215,14 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
   // incomplete or the budget is spent; the caller repeats the call to continue.
   async function runSteps(build, opts) {
     const ms = secondsOf(opts);
-    const ends = Date.now() + (ms ?? DEFAULT_MS);
     const results = [];
-    return withBudget(background, ms, async () => {
+    return withBudget(background, ms, async (execution) => {
+      const ends = execution && ms == null ? Infinity : Date.now() + (ms ?? BUDGET_MS);
       for (const step of await build()) {
+        execution?.signal.throwIfAborted();
         const left = ends - Date.now() - RESERVE_MS;
         if (left < 1_000) return { complete: false, reason: "budget_exhausted", results };
-        const report = await step(Math.max(1, Math.min(MAX_SECONDS, Math.floor(left / 1000))));
+        const report = await step(left === Infinity ? undefined : Math.floor(left / 1000));
         if (report) results.push(report);
         if (report && report.complete === false) return { complete: false, reason: "step_incomplete", results };
       }
@@ -266,11 +265,22 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
     if (!fresh) state.plan = { key, createdAt: new Date(now()).toISOString(), steps: await classify(rules, mailboxes) };
     store.save(state);
     return state.plan.steps.filter((step) => !step.done).map((step) => async (seconds) => {
-      const report = step.op
-        ? await cap.resume(step.op, { seconds })
-        : step.kind === "markRead"
-          ? await cap.markRead(step.ids, { mailbox: step.mailbox, seconds })
-          : await cap.move(step.ids, step.target, { mailbox: step.mailbox, seconds });
+      let report;
+      try {
+        report = step.op
+          ? await cap.resume(step.op, { seconds })
+          : step.kind === "markRead"
+            ? await cap.markRead(step.ids, { mailbox: step.mailbox, seconds })
+            : await cap.move(step.ids, step.target, { mailbox: step.mailbox, seconds });
+      } catch (error) {
+        // A partial write already has a snapshot, even if cancellation
+        // prevented this first call from returning a report.
+        if (!step.op && error.details?.op) {
+          step.op = error.details.op;
+          store.save(state);
+        }
+        throw error;
+      }
       step.op = report.op;
       step.done = report.complete !== false;
       store.save(state);
@@ -279,13 +289,18 @@ export function withRules(cap, { connection, cacheDir, background = null, fetchI
   }
 
   async function classify(rules, mailboxes) {
-    for (const folder of new Set(rules.map((r) => r.folder))) await cap.createMailbox(folder);
+    const signal = background?.execution?.current()?.signal;
+    for (const folder of new Set(rules.map((r) => r.folder))) {
+      signal?.throwIfAborted();
+      await cap.createMailbox(folder);
+    }
     const graph = createGraphClient({ connection, fetchImpl });
     const steps = [];
     for (const name of mailboxes) {
       const source = await graph.folder(name);
       const groups = new Map();
       for (let next = `/me/mailFolders/${encodeURIComponent(source.id)}/messages?$select=id,from,subject,isRead&$top=1000`; next;) {
+        signal?.throwIfAborted();
         const page = await graph.request("GET", next);
         for (const message of page?.value || []) {
           const rule = rules.find((r) => matchesRule(r, message));

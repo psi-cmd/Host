@@ -18,7 +18,8 @@ This manual is complete for running commands, consoles, files, and results. Ever
 - Every launch needs an explicit `on` profile. `host.run` is one-shot.
 - Raw cells start in column 1 and end with a same-depth EOF (`! <EOF>`, `!! <EOF>`, etc.). Prefer raw `patch`/`write` for source edits; do not base64-wrap source to avoid quoting.
 - Await asynchronous operations. A command's `error: null` does not imply exit success: inspect `status` too. Diagnose apply failures using `code` and `traceback`; bound large output with `.seek(...)`.
-- An apply deadline does not stop an in-flight console command: inspect its state before retrying side effects. `setTimeout`/`clearTimeout` are apply-scoped; pending timers are cancelled when the apply ends, so they cannot schedule later work.
+- `timeout` limits the foreground wait (25 s default, 30 s maximum). A running `execution` means the **entire edit continues**. Never resubmit it to get the result. On the same flow use `return await host.execution.wait("ID", {ms: 5000})`. The `background` line shows outstanding work. See `host.doc("runtime")` for trace, results, key conflicts and cancellation.
+- Await work that must finish. `setTimeout`/`clearTimeout` last only until the script settles, even when it runs in the background.
 - Before first use of a subsystem, read its topic unless that document is already in context. Familiarity with the underlying library does not replace Host's contract.
 
 ## Compose operations in one apply
@@ -70,7 +71,7 @@ A run record has `status` plus a serialized `error`. Normal exits, including non
 
 `host.ns.dev = await host.open({ on, cwd? })` creates a persistent console; retain it directly on a top-level `host.ns.*` key. `host.ns.console` is this flow's default console.
 
-A console exposes its profile metadata, accumulated `output`, `lastResult`, and `read() -> { text, truncated }`, which drains unread output. Runs on one console are queued, so separate calls to it do not run in parallel. `lastResult` keeps the most recent finished run record even when the apply that started it already timed out: after a deadline, check `lastResult` and `read()` before rerunning. If a child itself must stop by a deadline, give it an OS-level timeout. A lone `exit` closes the console; use a child such as `bash -c "exit 7"` when only its status matters.
+A console exposes its profile metadata, accumulated `output`, `lastResult`, and `read() -> { text, truncated }`, which drains unread output. Runs on one console are queued, so separate calls to it do not run in parallel. `lastResult` keeps the most recent finished run record. Check `lastResult` and `read()` before rerunning. If a child itself must stop by a deadline, give it an OS-level timeout. A lone `exit` closes the console; use a child such as `bash -c "exit 7"` when only its status matters.
 
 `host.list()` lists this flow's open consoles and sessions. `close()` drops one console; `await host.close()` drops the flow's whole namespace, workspace, retained handles, and local profiles.
 

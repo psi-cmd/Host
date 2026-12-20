@@ -34,7 +34,7 @@ Get-ChildItem -LiteralPath $path | Select-Object -First 3
 return { status: adminResult.status, stdout: adminResult.stdout, stderr: adminResult.stderr };
 ~~~
 
-Reuse this console with `! host.ns.admin result` (bound record), `! host.ns.admin` (unbound summary), or the full profile form. A startup waiting for UAC approval survives the apply deadline. Approve the existing prompt, then repeat the same `host.open(...)` binding on the same flow to resume the pending session.
+Reuse this console with `! host.ns.admin result` (bound record), `! host.ns.admin` (unbound summary), or the full profile form. For a background execution waiting for UAC, approve the existing prompt and collect that execution. Do not issue a second request.
 
 {{/host_admin}}## Flow-local adapters
 
@@ -88,7 +88,7 @@ A remote that connects through the gateway is not trusted by its name. Unless th
 - Relative paths belong to the remote shell's launch cwd. Prefer absolute paths when that distinction matters.
 - A newer connection under the same profile name replaces the older one.
 
-Shell file transfers are not cancelled by the Host apply deadline: a large `read`/`writeBytes` keeps running (bounded only by a 60 s no-progress timeout) after the apply that started it fails. While transfers are in flight, the profile row from `host.profiles.list()`/`get()` carries `transfers` (`direction`, `path`, `bytes`, optional `totalBytes`, `startedAt`), and the deadline error names them. Transfers are independent and commit atomically, so concurrent calls never interleave, but two writes to one path are last-commit-wins. Check `transfers` before retrying the same path.
+Shell file transfers continue after the foreground wait (60 s no-progress timeout). In-flight transfers appear under `transfers` in `host.profiles.list()` / `get()` with direction, path, bytes, optional totalBytes and startedAt. Transfers are independent and commit atomically, so concurrent calls never interleave, but two writes to one path are last-commit-wins. Check `transfers` before retrying the same path.
 
 ### Interactive profiles
 

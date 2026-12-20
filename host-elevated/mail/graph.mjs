@@ -134,7 +134,9 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
   }
 
   // Newest-first messages of one folder matching `query`, skipping `skip` (for search()).
-  async function collect(folder, query, skip, take, select = selectFor(query, SELECT), timeMs = SCAN_MS) {
+  async function collect(folder, query, skip, take, select = selectFor(query, SELECT), timeMs) {
+    const execution = background?.execution?.current();
+    timeMs ??= execution ? Infinity : SCAN_MS;
     const { predicate } = graphQuery(searchQuery(query));
     const start = queryUrl(folder.id, query, select, Math.min(take + skip, 1000));
     if (start.mode === "filter") {
@@ -143,6 +145,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
       let next = start.next.replace(/&\$top=\d+$/, `&$top=${Math.min(take, 1000)}&$skip=${skip}`);
       const began = Date.now();
       while (next && rows.length < take && Date.now() - began < timeMs) {
+        execution?.signal.throwIfAborted();
         const page = await graph.request("GET", next);
         total ??= page?.["@odata.count"] ?? null;
         rows.push(...(page?.value || []));
@@ -158,6 +161,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
     let next = start.next;
     const began = Date.now();
     while (next && rows.length < take && Date.now() - began < timeMs) {
+      execution?.signal.throwIfAborted();
       const page = await graph.request("GET", next);
       for (const message of page?.value || []) {
         scanned += 1;
@@ -317,7 +321,7 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
   }
 
   async function execute(record, ms) {
-    await withBudget(background, ms, () => ops.run(record, { collect: collectPage, step: stepFor(record), chunkSize: CHUNK, budgetMs: ms ?? undefined }));
+    await withBudget(background, ms, (execution) => ops.run(record, { execution, collect: collectPage, step: stepFor(record), chunkSize: CHUNK, budgetMs: ms ?? undefined }));
     return mark(report(record));
   }
 
@@ -481,17 +485,17 @@ export function createGraphMailCapability({ connection, accountNames = [], fetch
       if (view === "senders") {
         const size = limitOf(limit, 50, 1000);
         const { rows, total, capped, incomplete, scanned } = await withBudget(background, ms, () =>
-          collect(folder, query, 0, Infinity, selectFor(query, "id,from,isRead,receivedDateTime"), ms ?? SCAN_MS));
+          collect(folder, query, 0, Infinity, selectFor(query, "id,from,isRead,receivedDateTime"), ms));
         const grouped = groupSenders(rows.map((m) => ({ address: m.from?.emailAddress?.address, name: m.from?.emailAddress?.name, seen: m.isRead, date: m.receivedDateTime })), size);
         return mark({ mailbox: folder.path, total: total ?? (incomplete ? null : rows.length), counted: rows.length, ...grouped, ...(capped ? { capped: true } : {}), ...(incomplete ? { incomplete, scanned } : {}) });
       }
       if (view === "ids") {
         const size = limitOf(limit, 1000, 5000);
-        const { rows, total, capped, incomplete, scanned } = await collect(folder, query, offset, size, selectFor(query, "id"));
+        const { rows, total, capped, incomplete, scanned } = await collect(folder, query, offset, size, selectFor(query, "id"), ms);
         return mark({ mailbox: folder.path, total, offset, count: rows.length, ids: rows.map((m) => m.id), ...(capped ? { capped: true } : {}), ...(incomplete ? { incomplete, scanned } : {}) });
       }
       const size = limitOf(limit, 50, 200);
-      const { rows, total, capped, incomplete, scanned } = await collect(folder, query, offset, size);
+      const { rows, total, capped, incomplete, scanned } = await collect(folder, query, offset, size, undefined, ms);
       return mark({ mailbox: folder.path, total, offset, count: rows.length, messages: rows.map((m) => summary(m, folder.path)), ...(capped ? { capped: true } : {}), ...(incomplete ? { incomplete, scanned } : {}) });
     },
 

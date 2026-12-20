@@ -586,3 +586,35 @@ test("IMAP rejects misplaced limits, ambiguous selectors and unknown write field
   assert.throws(() => mail.label([1], { add: ["New"], remvoe: ["Old"] }), /label.remvoe/);
   assert.equal(made.length, 0);
 });
+
+test("a retained handle follows the caller and continues until done unless seconds is explicit", async () => {
+  let clock = 0;
+  let current = null;
+  const events = [];
+  const background = { execution: { current: () => current } };
+  const { mail } = setup(gmailBoxes(), { background, budgetMs: 1, now: () => (clock += 1100) });
+  current = { signal: new AbortController().signal, progress: event => events.push(event) };
+  const short = await mail.archive({ query: {} }, { seconds: 1 });
+  assert.equal(short.complete, false);
+  const result = await mail.resume(short.op);
+  assert.equal(result.complete, true);
+  assert.deepEqual(events.at(-1), { phase: "archive", op: short.op, done: 3, total: 3, pending: 0 });
+  const restored = await mail.undo(short.op);
+  assert.equal(restored.count, 3);
+});
+
+test("cancellation between chunks keeps the committed Mail snapshot and operation ID", async () => {
+  const controller = new AbortController();
+  let progress;
+  const execution = { signal: controller.signal, progress(event) {
+    progress = event;
+    if (event.done) controller.abort();
+  } };
+  const boxes = gmailBoxes();
+  boxes.boxes.INBOX.messages = Array.from({ length: 251 }, (_, index) => message(index + 1));
+  const { mail, server } = setup(boxes, { background: { execution: { current: () => execution } } });
+  await assert.rejects(mail.archive({ query: {} }), error => Boolean(progress?.op && error.details?.op === progress.op));
+  assert.equal(progress.done, 250);
+  assert.equal(progress.pending, 1);
+  assert.equal(server.state.boxes.INBOX.messages.size, 1);
+});

@@ -158,37 +158,34 @@ function safeDetails(details) {
   }
 }
 
-export async function handleHostApplyTool({ edit, timeout, id }) {
-  const started = Date.now();
+export async function handleHostApplyTool({ edit, timeout, id }, context) {
+  const signal = context?.signal ?? context?.mcpReq?.signal;
   const idAllocated = id == null || String(id).trim() === "";
-  try {
-    const result = await runHostEdit(edit, { timeoutMs: timeout, id });
-    const readme = readmeTelemetry(result.id);
+  let yielded = false;
+  let terminal;
+  const log = fields => {
+    const flowId = fields.id || fields.result?.id || fields.error?.sessionId || id;
     void logHostApply({
-      source: edit,
-      idAllocated,
-      timeoutMs: timeout ?? null,
-      ms: Date.now() - started,
-      result,
-      error: null,
-      ...readme,
+      source: edit, idAllocated, timeoutMs: timeout ?? null, ms: fields.execution.elapsedMs,
+      ...fields, ...(fields.event === "host_apply" ? readmeTelemetry(flowId) : {}),
     });
+  };
+  const onEvent = fields => {
+    if (fields.event === "host_apply_yield") yielded = true;
+    if (yielded) log(fields);
+    else terminal = fields;
+  };
+  try {
+    const result = await runHostEdit(edit, { timeoutMs: timeout, id, signal, onEvent });
+    if (terminal) log(terminal);
     return hostEditToMcpResult(result);
   } catch (error) {
     const sessionId = error?.sessionId || id || null;
-    const mail = sessionId ? takeHostMail(sessionId) : [];
+    const mail = sessionId && !signal?.aborted ? takeHostMail(sessionId) : [];
     const hint = bangHintForFailure(edit, error);
-    const readme = readmeTelemetry(sessionId);
-    void logHostApply({
-      source: edit,
-      idAllocated,
-      timeoutMs: timeout ?? null,
-      ms: Date.now() - started,
-      result: null,
-      error,
-      mail,
-      ...readme,
-    });
+    if (terminal) log({ ...terminal, mail });
+    else if (!yielded) void logHostApply({ source: edit, idAllocated, timeoutMs: timeout ?? null,
+      ms: 0, result: null, error, mail, ...readmeTelemetry(sessionId) });
     return {
       isError: true,
       content: [
@@ -197,6 +194,8 @@ export async function handleHostApplyTool({ edit, timeout, id }) {
           text: JSON.stringify(
             {
               id: sessionId,
+              execution: error.execution,
+              background: error.background,
               error: error instanceof Error ? error.message : String(error),
               code: errorCodeOf(error) ?? GENERIC_ERROR_CODE,
               ...(safeDetails(error?.details) ? { details: safeDetails(error.details) } : {}),
@@ -256,7 +255,7 @@ export function createJsShellMcpServer() {
           .positive()
           .max(MAX_EDIT_TIMEOUT_MS)
           .optional()
-          .describe(`Execution timeout in milliseconds (default: 25000, max: ${MAX_EDIT_TIMEOUT_MS}).`),
+          .describe(`Foreground wait in milliseconds. On expiry inspect execution.id instead of retrying (default: 25000, max: ${MAX_EDIT_TIMEOUT_MS}).`),
         id: z
           .string()
           .min(1)

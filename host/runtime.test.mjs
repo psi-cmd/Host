@@ -282,7 +282,7 @@ return { wake, continued: true };
   }
 });
 
-test("host.inbox.wait pauses the apply execution deadline and resumes at the next JavaScript statement", async () => {
+test("host.inbox.wait survives foreground expiry and leaves the message for collection", async () => {
   try {
     const target = await runHostEdit("return host.id;");
     const running = runHostEdit(`
@@ -292,12 +292,17 @@ const wake = await host.inbox.wait({ timeoutMs: 500 });
 await new Promise((resolve) => setTimeout(resolve, 20));
 return { wake, continued: true, elapsedMs: Date.now() - startedAt };
 `, { id: target.id, timeoutMs: 70 });
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    const receipt = await running;
+    assert.equal(receipt.execution.state, "running");
     const sender = await runHostEdit(`return host.message(${JSON.stringify(target.id)}, "deadline interrupt");`);
-    const delivered = await running;
-    assert.equal(delivered.value.wake.reason, "message");
-    assert.equal(delivered.value.continued, true);
-    assert.ok(delivered.value.elapsedMs >= 100);
+    const delivered = await runHostEdit(
+      `return await host.execution.wait(${JSON.stringify(receipt.execution.id)}, { ms: 3000 });`,
+      { id: target.id },
+    );
+    assert.equal(delivered.value.state, "succeeded");
+    assert.equal(delivered.value.value.wake.reason, "message");
+    assert.equal(delivered.value.value.continued, true);
+    assert.ok(delivered.value.value.elapsedMs >= 70);
     assert.deepEqual(delivered.mail, [{ from: sender.id, text: "deadline interrupt" }]);
   } finally {
     await closeAllHostSessions("test done");
@@ -780,35 +785,22 @@ test("persistent console exposes its terminal result across applies", { skip: mi
     t.skip("persistent PowerShell fixture uses pwsh.exe");
     return;
   }
-  let flowId = "";
   try {
-    await assert.rejects(
-      async () => {
-        try {
-          await runHostEdit(
-            `await host.ns.console.run(
-              { on: "windows-pwsh", timeoutMs: 500 },
-              "Start-Sleep -Milliseconds 120; Write-Output delayed-result"
-            );`,
-            { timeoutMs: 20 },
-          );
-        } catch (error) {
-          flowId = error.sessionId;
-          throw error;
-        }
-      },
-      /deadline exceeded/,
+    const receipt = await runHostEdit(
+      `await host.ns.console.run(
+        { on: "windows-pwsh", timeoutMs: 2000 },
+        "Start-Sleep -Milliseconds 120; Write-Output delayed-result"
+      );`,
+      { timeoutMs: 20 },
     );
-    assert.ok(flowId);
-    let observed = null;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      observed = await runHostEdit(
-        `return { lastResult: host.ns.console.lastResult, output: host.ns.console.output };`,
-        { id: flowId },
-      );
-      if (/delayed-result/.test(observed.value.lastResult?.stdout || "")) break;
-    }
+    const flowId = receipt.id;
+    assert.equal(receipt.execution.state, "running");
+    const observed = await runHostEdit(
+      `const result = await host.execution.wait(${JSON.stringify(receipt.execution.id)}, { ms: 3000 });
+       return { state: result.state, lastResult: host.ns.console.lastResult, output: host.ns.console.output };`,
+      { id: flowId },
+    );
+    assert.equal(observed.value.state, "succeeded");
     assert.equal(observed.value.lastResult.status, 0);
     assert.equal(observed.value.lastResult.error, null);
     assert.equal(observed.value.lastResult.timedOut, undefined);

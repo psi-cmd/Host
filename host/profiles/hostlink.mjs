@@ -85,8 +85,8 @@ function formatBytes(bytes) {
 
 /**
  * A one-sentence note naming HostLink file transfers still moving, or "". An
- * apply deadline abandons the caller but never cancels these transfers, so the
- * deadline error uses this to say they are still running.
+ * foreground wait can end while transfers continue. The
+ * running receipt includes this summary.
  */
 export function describeActiveHostLinkTransfers() {
   const rows = [...connectedProfiles.values()].flatMap((profile) =>

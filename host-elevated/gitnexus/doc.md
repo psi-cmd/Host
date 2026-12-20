@@ -40,4 +40,4 @@ Windows analysis and automatic index refresh use DirectML for embeddings by defa
 
 Preferred surface: synchronous `repo(path) -> {requestedPath, repository, profile, localState, analyze, installHook, query, context, impact, trace, cypher, detectChanges, check, status, verifyStatus}`, plus `skill()`, `examples()`, and `example(name)`. `repository`/`localState` reflect the canonical resolved binding after the first repository operation; ordinary work does not need to inspect them before then. Global graph helpers remain explicit-target compatibility APIs and should not be used instead of the bound facade in normal agent code.
 
-Graph-query timeouts: the default execution deadline is 60 seconds; pass `{ timeoutMs: 90000 }` (positive integer milliseconds) for a specific query. On Windows, queue time does not count toward the execution deadline. Host pauses its shorter apply deadline during the bounded call.
+Graph-query timeouts: the default execution deadline is 60 seconds; pass `{ timeoutMs: 90000 }` (positive integer milliseconds) for a specific query. On Windows, queue time does not count toward the execution deadline.
