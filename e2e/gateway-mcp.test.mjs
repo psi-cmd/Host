@@ -636,6 +636,36 @@ test("gateway rejects non-exported tool calls", async () => {
   }
 });
 
+test("an old warmup failure cannot evict a replacement still loading its catalog", { timeout: 10000 }, async t => {
+  const upstream = await startFakeUpstream();
+  t.after(async () => {
+    await closeAllGatewaySessions();
+    setGatewayMcpSources([]);
+    await upstream.close();
+  });
+  const owner = { id: "owner", scope: "owner", upstream: { type: "http", url: upstream.url } };
+  setGatewayMcpSources([owner]);
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const started = [Promise.withResolvers(), Promise.withResolvers()];
+  let count = 0;
+  t.mock.method(Client.prototype, "listTools", () => {
+    started[count].resolve();
+    return count++ === 0 ? first.promise : second.promise;
+  });
+  const warmup = probeAllGatewayMcpHealth();
+  await started[0].promise;
+  const replacement = restartGatewayMcpSessions({ scopes: "owner" });
+  await started[1].promise;
+  first.reject(new Error("old connection lost"));
+  assert.equal((await warmup)[0].ok, false);
+  second.resolve({ tools: [{ name: "hidden_tool" }] });
+  assert.equal((await replacement).ok, true);
+  const result = await callGatewayToolInScopes("hidden_tool", {}, { exposedScopes: ["owner"] });
+  assert.equal(result.content[0].text, "hidden");
+  assert.equal(count, 2);
+});
+
 test("health probe reports UP tools and DOWN unreachable sources", async () => {
   const upstream = await startFakeUpstream();
   try {
@@ -712,7 +742,7 @@ test("gateway lists and calls a stdio upstream", async () => {
   }
 });
 
-test("a media-style scope shares its owner's process but exposes only its own tools", async () => {
+test("a media-style scope shares its owner's process but exposes only its own tools", async (t) => {
   const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-mcp-shared-"));
   const starts = path.join(dir, "starts.txt");
@@ -734,7 +764,13 @@ test("a media-style scope shares its owner's process but exposes only its own to
   registerMountScopes(sources.map((source) => source.scope));
   setGatewayMcpSources(sources);
   try {
-    const mediaTools = await listGatewayToolsForScope("local.media", { forceRefresh: true });
+    const listings = t.mock.method(Client.prototype, "listTools");
+    const [health, mediaTools] = await Promise.all([
+      probeAllGatewayMcpHealth(),
+      listGatewayToolsForScope("local.media"),
+    ]);
+    assert.equal(listings.mock.callCount(), 1);
+    assert.deepEqual(health.map(row => row.tools), [["remember_stdio"], ["recall_stdio"]]);
     assert.deepEqual(mediaTools.map((tool) => tool.name), ["recall_stdio"]);
     await callGatewayTool("local.owner", "remember_stdio", { text: "same-process" });
     const result = await callGatewayTool("local.media", "recall_stdio", {});
@@ -744,6 +780,14 @@ test("a media-style scope shares its owner's process but exposes only its own to
       () => callGatewayTool("local.media", "remember_stdio", { text: "forbidden" }),
       /not exported/,
     );
+    const restarted = await restartGatewayMcpSessions({ scopes: "local.media" });
+    assert.equal(restarted.ok, true);
+    assert.deepEqual(restarted.health.map(row => row.scope), ["local.media"]);
+    assert.equal(fs.readFileSync(starts, "utf8").trim().split(/\r?\n/).length, 2);
+    assert.deepEqual((await listGatewayToolsForScope("local.owner")).map(tool => tool.name), ["remember_stdio"]);
+    await restartGatewayMcpSessions({ scopes: ["local.media", "local.owner"] });
+    assert.equal(fs.readFileSync(starts, "utf8").trim().split(/\r?\n/).length, 3);
+    assert.equal(listings.mock.callCount(), 3);
   } finally {
     await closeAllGatewaySessions();
     setGatewayMcpSources([]);

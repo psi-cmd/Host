@@ -41,12 +41,30 @@ test("a running gateway accepts a locally issued token for a nested Host flow", 
   const origin = `http://127.0.0.1:${port}`;
   const url = origin + "/mcp?scope=host";
   const config = path.join(inner, "gateway_mcp.json");
-  fs.writeFileSync(config, JSON.stringify({ sources: [] }));
+  // Hold a separate upstream's handshake open throughout the first Host call.
+  const stalled = net.createServer();
+  const sockets = new Set();
+  stalled.on("connection", socket => {
+    sockets.add(socket);
+    socket.on("error", () => {});
+    socket.on("close", () => sockets.delete(socket));
+  });
+  stalled.listen(0, "127.0.0.1");
+  await once(stalled, "listening");
+  t.after(() => {
+    stalled.close();
+    for (const socket of sockets) socket.destroy();
+  });
+  fs.writeFileSync(config, JSON.stringify({ sources: [{
+    id: "stalled", scope: "stalled",
+    upstream: { url: `http://127.0.0.1:${stalled.address().port}/mcp` },
+  }] }));
   const env = {
     ...process.env, HOST: "127.0.0.1", PORT: String(port), HOST_HOME: inner,
     HOST_SECRETS_FILE: path.join(inner, "secrets.env"), MCP_GATEWAY_MCP_FILE: config,
     HOST_LINK_HTTP_PORT: String(linkPort),
     MCP_REQUIRE_AUTH: "true", MCP_AUTH_PASSCODE: "test-only", MCP_PUBLIC_ORIGIN: origin,
+    MCP_GATEWAY_MCP_HEALTH_TIMEOUT_MS: "30000",
     MCP_OAUTH_STORE_FILE: path.join(inner, "oauth.json"),
     MCP_HTTP_LOG_ENABLED: "false", MCP_HTTP_LOG_CONSOLE: "false",
   };
@@ -93,6 +111,9 @@ test("a running gateway accepts a locally issued token for a nested Host flow", 
   const first = await runtime.runHostEdit('return await host.remote.readme("host-inner");');
   const remoteId = /Host flow id:\s*([a-zA-Z0-9_-]+)/.exec(first.value)?.[1];
   assert.ok(remoteId);
+  assert.ok(sockets.size > 0, "Host answered while another upstream was still warming up");
+  assert.match(stdout, /gateway MCP health \[host\] UP/);
+  assert.doesNotMatch(stdout, /gateway MCP health \[stalled\]/);
   const file = JSON.stringify(path.join(inner, "nested.txt"));
   const write = await runtime.runHostEdit(`! host-inner host_apply remote
 host.ns.message = "nested";

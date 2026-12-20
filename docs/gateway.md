@@ -96,6 +96,10 @@ Pi Web 0.16.0 is built for the origin root: its scripts, API calls and public as
 
 HTTP upstreams must be loopback. Stdio upstreams accept Cursor-style `command`, `args`, `env`, and `cwd`; `${ENV_VAR}` interpolation uses the gateway environment. Client bearer tokens never pass through to an upstream. HTTP credentials use `upstreamAuth` (`none`, `bearer`, or `header`); stdio sources do not use it.
 
+The HTTP listener starts before catalog warmup. A successful `/healthz` response means
+the gateway is listening. Each upstream warms up independently and logs its result
+as it finishes. Requests that need a pending catalog join the existing connection and listing.
+
 Gateway-owned stdio sources may opt into supervision with
 `"ensure": { "restart": true, "disconnectHint": "..." }`. Unexpected child exits and
 catalog request timeouts before the first successful listing evict the session, close its transport, and start one replacement.
@@ -124,6 +128,10 @@ them, they must match the owner's), and it exposes only its own `export` selecti
 how the upstream starts. It can instead declare `upstreamMeta`, an object the gateway attaches
 unchanged as `_meta` on every `tools/call` it forwards for that mount. The gateway does not
 interpret it; the upstream uses it to tell which mount a call came through.
+
+A health check probes each selected upstream once and reports the exported tool names
+for each selected mount. Restarting any sharing mount restarts the owner's session
+once for the whole group. All mounts in that group lose the old process state.
 
 ### Host realms
 

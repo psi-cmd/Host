@@ -104,10 +104,6 @@ if (gatewayMcpConfig.sources.length === 0) {
   console.log(
     `gateway MCP mounts: ${gatewayMcpConfig.sources.map((source) => `${source.scope}→${describeUpstream(source.upstream)}`).join(", ")}`,
   );
-  const health = await probeAllGatewayMcpHealth();
-  for (const row of health) {
-    console.log(formatGatewayMcpHealthLog(row));
-  }
 }
 
 function sendCors(req, res, next) {
@@ -490,6 +486,10 @@ const httpServer = app.listen({ port, host, ipv6Only: false }, () => {
   console.log(`Public MCP URL: ${mcpUrl.href}`);
   console.log(`OAuth ${authEnabled ? `enabled with issuer ${issuerUrl.href}` : "disabled"}`);
   console.log(`HTTP access log: ${MCP_HTTP_LOG_FILE}`);
+  // Calls can join an in-flight connection and listing as soon as we listen.
+  void probeAllGatewayMcpHealth({
+    onResult: row => console.log(formatGatewayMcpHealthLog(row)),
+  }).catch(error => console.error("Gateway MCP warmup failed", error));
 });
 httpForwarder.attach(httpServer);
 // Saving gateway_mcp.json applies it; an invalid file keeps the active mounts.

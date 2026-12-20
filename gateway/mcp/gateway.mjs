@@ -302,7 +302,7 @@ async function reloadGatewayMcpConfigUnlocked({ probe = true, filePath } = {}) {
   // unchanged and closes one that changed or was removed.
   setGatewayMcpSources(config.sources);
   const cold = config.sources.filter(source => mounts.get(source.scope).routes === null);
-  const health = probe === false ? [] : await Promise.all(cold.map(source => probeGatewayMcpSourceHealth(source)));
+  const health = probe === false ? [] : await probeSources(cold);
   return {
     ok: health.every((row) => row.ok),
     missing: Boolean(config.missing),
@@ -331,14 +331,12 @@ export function reloadGatewayMcpConfig(opts = {}) {
   return run;
 }
 
-/**
- * Kill and respawn currently configured mounts without re-reading the file.
- * Used by tests and by reload after the catalog is already updated.
- */
+/** Restart each selected upstream once. Report the mounts the caller selected. */
 export async function restartGatewayMcpSessions({ scopes, probe = true } = {}) {
   const selected = selectSourcesForReload(configuredSources, scopes);
-  await Promise.all(selected.map((source) => closeSession(source.scope)));
-  const health = probe === false ? [] : await Promise.all(selected.map((source) => probeGatewayMcpSourceHealth(source)));
+  const owners = new Set(selected.map(source => owningSource(source).scope));
+  await Promise.all([...owners].map(closeSession));
+  const health = probe === false ? [] : await probeSources(selected);
   return {
     ok: health.every((row) => row.ok),
     reloaded: selected.map(summarizeReloadSource),
@@ -362,45 +360,59 @@ function exportedToolNames(source, upstreamTools) {
     .map((tool) => northboundToolName(source, tool.name));
 }
 
-/** Probe one gateway MCP source: reachable or not, plus the tool names it exports. Never throws. */
-export async function probeGatewayMcpSourceHealth(source, { timeoutMs } = {}) {
+async function probeOwner(owner, timeoutMs) {
   const started = Date.now();
-  const waitMs =
-    timeoutMs ?? (source?.upstream?.type === "stdio" ? 30_000 : DEFAULT_HEALTH_TIMEOUT_MS);
-  const target = describeUpstream(source?.upstream);
+  const waitMs = timeoutMs ?? (owner.upstream?.type === "stdio" ? 30_000 : DEFAULT_HEALTH_TIMEOUT_MS);
+  const url = describeUpstream(owner.upstream);
+  let session;
   try {
     const tools = await withTimeout(
       (async () => {
-        const session = await ensureSession(source);
+        await ensureSession(owner, current => { session = current; });
+        if (session.closed) throw new Error("Upstream closed during connection");
         return refreshUpstreamTools(session);
       })(),
       waitMs,
       `health probe timed out after ${waitMs}ms`,
     );
-    return {
-      ok: true,
-      scope: source.scope,
-      id: source.id,
-      url: target,
-      ms: Date.now() - started,
-      tools: exportedToolNames(source, tools),
-    };
+    if (session.closed) throw new Error("Upstream closed during catalog refresh");
+    return { ok: true, url, ms: Date.now() - started, tools };
   } catch (error) {
-    if (sessionsByScope.get(source.scope)?.tools === null) await closeSession(source.scope);
-    return {
-      ok: false,
-      scope: source.scope,
-      id: source.id,
-      url: target,
-      ms: Date.now() - started,
-      tools: [],
-      error: describeError(error),
-    };
+    // A reload may have replaced this session while the probe was pending.
+    if (session?.tools === null && !session.closed) await retireSession(session);
+    return { ok: false, url, ms: Date.now() - started, tools: [], error: describeError(error) };
   }
 }
 
-export async function probeAllGatewayMcpHealth({ timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS } = {}) {
-  return Promise.all(configuredSources.map((source) => probeGatewayMcpSourceHealth(source, { timeoutMs })));
+function probeSources(sources, { timeoutMs, onResult } = {}) {
+  const pending = new Map();
+  return Promise.all(sources.map(async source => {
+    const { scope, id } = source;
+    let row;
+    try {
+      const owner = owningSource(source);
+      if (!pending.has(owner.scope)) pending.set(owner.scope, probeOwner(owner, timeoutMs));
+      const result = await pending.get(owner.scope);
+      const mount = mounts.get(scope);
+      const tools = result.ok && mount?.source === source && mount.routes
+        ? [...mount.routes.keys()]
+        : exportedToolNames(source, result.tools);
+      row = { ...result, scope, id, tools };
+    } catch (error) {
+      row = { ok: false, scope, id, url: describeUpstream(source.upstream), ms: 0, tools: [], error: describeError(error) };
+    }
+    onResult?.(row);
+    return row;
+  }));
+}
+
+export async function probeGatewayMcpSourceHealth(source, options) {
+  const [row] = await probeSources([source], options);
+  return row;
+}
+
+export function probeAllGatewayMcpHealth({ timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS, onResult } = {}) {
+  return probeSources(configuredSources, { timeoutMs, onResult });
 }
 
 export function formatGatewayMcpHealthLog(result) {
@@ -464,7 +476,7 @@ function createUpstreamTransport(source) {
   });
 }
 
-async function ensureSession(source) {
+async function ensureSession(source, onSession) {
   source = owningSource(source);
   while (closingSessionsByScope.has(source.scope)) {
     await withTimeout(
@@ -480,6 +492,7 @@ async function ensureSession(source) {
   }
   const existing = sessionsByScope.get(source.scope);
   if (existing?.client && !existing.closed) {
+    onSession?.(existing);
     if (existing.connectPromise) await existing.connectPromise;
     return existing;
   }
@@ -510,6 +523,7 @@ async function ensureSession(source) {
     if (shouldRestart) scheduleEnsuredRestart(session.source);
   };
   sessionsByScope.set(source.scope, session);
+  onSession?.(session);
 
   session.connectPromise = (async () => {
     await client.connect(transport);
