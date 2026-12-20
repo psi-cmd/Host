@@ -1,0 +1,12 @@
+node_modules/
+secrets.env
+# Deployment configs; start from the *.example.json files.
+gateway_mcp.json
+host_mcp.json
+# Runtime data, logs and caches.
+.cache/
+data/
+.scratch/
+*.tmp
+# Log folder the NVIDIA driver creates in the working directory.
+NVIDIA Corporation/
