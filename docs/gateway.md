@@ -169,6 +169,11 @@ replaces the default. See [HostLink bootstrap endpoints](hostlink.md#bootstrap-e
 <details>
 <summary>Optional example — forward Pi Web from WSL, including its absolute asset paths</summary>
 
+**To sign in, open `/login?next=/pi-web` on your gateway origin.**
+Opening `/pi-web` while signed out can land you on the gateway health page
+after login. If that happens, reopen the original `/pi-web` URL, including any
+session query. The browser should already be signed in.
+
 This optional setup runs Pi Web inside WSL and uses Windows localhost forwarding
 to reach it at `http://127.0.0.1:30141`. Start Pi Web separately and configure
 `PI_WEB_PASSWORD` before exposing it. Replace `example.org` with your public host.
@@ -202,9 +207,10 @@ into `gateway_mcp.json`. Keep your existing sources and other forwards.
 }
 ```
 
-Open `/login?next=/pi-web` to sign in. The gateway still serves its health page
-at `/`. Links or PWA launches that target `/` will land there. Full isolation
-under `/pi-web` requires base-path support in the app.
+The gateway strips `/pi-web` before Pi Web decides where to return after login.
+For example, Pi Web sees `/pi-web?session=abc` as `/?session=abc`. To return
+directly to that session, use `/login?next=%2Fpi-web%3Fsession%3Dabc`.
+Links and PWA launches that target `/` still open the gateway health page.
 
 </details>
 
