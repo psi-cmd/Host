@@ -7,9 +7,10 @@ or launch `node host/mcp.mjs` directly.
 
 ## What a flow remembers
 
-In the [first flow](../README.md#try-your-first-flow), the second call can
-read `host.ns.answer` because the agent supplied the same flow ID both times.
-A variable declared with `const` inside the first edit would be gone.
+An agent can save the [shells it discovered](../README.md#try-your-first-flow)
+with `host.ns.profiles = host.profiles.list()`. A later edit in the same flow
+can read that snapshot from `host.ns.profiles`. A variable declared with
+`const` inside the first edit would be gone.
 
 | Where a value lives | After the edit finishes | After the Host process restarts |
 | --- | --- | --- |

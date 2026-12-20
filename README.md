@@ -90,14 +90,14 @@ node --run start
 2. Add a Streamable HTTP MCP server to your client at
    `http://127.0.0.1:10820/mcp?scope=host`. Supply the token as a bearer token.
    See [local client configuration](docs/operations.md#local-token) for a Codex example.
-3. Check that the client lists `README_FIRST` and `host_apply`. Ask your agent to try this:
+3. Send this request to your agent.
 
-> Start a Host flow with README_FIRST. In one host_apply, run
-> `host.ns.answer = 42;`. In a second host_apply with the same flow ID,
-> run `return host.ns.answer;` and tell me the result.
+> Use Host to find out which shells are available on this machine.
+> If any are missing, tell me what I'd need to install to use them.
 
-The second call should return `42`. This exercises the connection and the
-flow's memory without requiring a browser, shell profile or external account.
+The agent should report the shells Host detected, such as Git Bash on
+Windows or Bash on Linux, and flag any unavailable profiles. You can use
+Host with the shells you already have.
 
 - **Remote clients** need a reachable HTTPS endpoint. Follow
   [remote deployment](docs/operations.md#remote-access) before publishing one.
