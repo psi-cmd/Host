@@ -5,7 +5,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import test from "node:test";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { missingRequirement } from "../testing/requirements.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-remote-test-"));
@@ -61,7 +61,7 @@ async function startMockRemote({ oauth = false } = {}) {
     if (req.method !== "POST") { res.writeHead(405).end(); return; }
     if (req.headers.authorization !== "Bearer test-token") { res.writeHead(401).end("Unauthorized"); return; }
     const mcp = createJsShellMcpServer();
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.once("close", () => { void transport.close(); void mcp.close(); });
     try {
       await mcp.connect(transport);

@@ -6,8 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createJsShellMcpServer } from "../host/mcp.mjs";
 import { HOST_ICON_FILE, HOST_ICON_PATH, hostIcons } from "../shared/host-brand.mjs";
 

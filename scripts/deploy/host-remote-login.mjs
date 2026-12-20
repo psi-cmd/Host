@@ -2,9 +2,7 @@
 import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import http from "node:http";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { auth, Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { readRemoteHosts, removeRemoteHost, saveRemoteHost } from "../../host/profiles/remote.mjs";
 
 const usage = `Usage:

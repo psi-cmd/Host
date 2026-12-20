@@ -3,9 +3,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { hostIcons } from "../shared/host-brand.mjs";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { renderHostManual } from "./docs.mjs";
 import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated/loader.mjs";
@@ -272,14 +272,14 @@ export function createJsShellMcpServer() {
       title: "README_FIRST",
       description:
         "Bootstrap/orient one Host flow. Omit id to allocate a flow id and receive the Host startup guide. Read host.doc(topic) for detailed contracts. Call once before the first normal Host use of that flow, then reuse the same id directly for later Host calls; do not call README_FIRST merely between tool-result continuations or host_apply calls. Call it again only when Host or an explicit handoff/subtask contract requires re-orientation.",
-      inputSchema: {
+      inputSchema: z.object({
         id: z
           .string()
           .min(1)
           .max(64)
           .optional()
           .describe("Existing Host flow id to resume README orientation. Omit to allocate a new flow id."),
-      },
+      }),
       annotations: {
         readOnlyHint: true,
         openWorldHint: false,
@@ -287,7 +287,7 @@ export function createJsShellMcpServer() {
         idempotentHint: false,
       },
     },
-    (args, extra) => handleReadmeFirstTool(args, { meta: extra?._meta }),
+    (args, ctx) => handleReadmeFirstTool(args, { meta: ctx?.mcpReq?._meta }),
   );
   server.registerTool(
     HOST_APPLY_TOOL_NAME,
@@ -295,7 +295,7 @@ export function createJsShellMcpServer() {
       title: "Host apply",
       description:
         "JavaScript host-console edit with access to the 'host' global and bounded String.prototype.seek(patterns, { maxChars? }) context projection. Before the first normal use of a Host flow, call README_FIRST once for the startup guide; do not repeat it between host_apply calls. Use host.doc(topic) for detailed contracts. First-column bang cells support run, console, write, patch, and remote readme/host_apply; same-depth exclamation marks delimit literal payloads. Example: 'return host.profiles.list();'",
-      inputSchema: {
+      inputSchema: z.object({
         edit: z
           .string()
           .min(1)
@@ -316,9 +316,9 @@ export function createJsShellMcpServer() {
           .describe(
             "Agent namespace id. Omit to allocate. Always returned. Pass the same id on later calls so this agent does not share another agent's host.ns. host.run({ on }, line) is one-shot; persistent shells are host.open({ on }) hung on host.ns, or host.ns.console.run({ on }, line) then run(line).",
           ),
-      },
+      }),
     },
-    (args, extra) => handleHostApplyTool(args, { meta: extra?._meta }),
+    (args, ctx) => handleHostApplyTool(args, { meta: ctx?.mcpReq?._meta }),
   );
   return server;
 }
@@ -340,8 +340,7 @@ export function installHostMcpProcessGuards() {
 
 async function startStdio() {
   installHostMcpProcessGuards();
-  const server = createJsShellMcpServer();
-  const transport = new StdioServerTransport();
+  let stdio = null;
   let attachServer = null;
   let linkServer = null;
   let startupPhase = "host-attach-startup";
@@ -356,7 +355,11 @@ async function startStdio() {
       `[mcp:js-shell] host link ready on 127.0.0.1:${linkServer.port} (pid ${linkServer.pid})\n`,
     );
     startupPhase = "stdio-mcp-startup";
-    await server.connect(transport);
+    // Serves a 2025-era initialize and a 2026-07-28 discover alike; the
+    // factory builds the instance the connection is pinned to.
+    stdio = serveStdio(() => createJsShellMcpServer(), {
+      onerror: (error) => logHostMcpUnhandled("stdio-mcp", error),
+    });
     // Capability startup hooks (e.g. durable mail-wake listeners), then each
     // persisted Self's provider callback. Do not block MCP startup.
     void (async () => {
@@ -367,7 +370,7 @@ async function startStdio() {
     logHostMcpUnhandled(startupPhase, error);
     await attachServer?.close().catch(() => {});
     await linkServer?.close().catch(() => {});
-    await server.close().catch(() => {});
+    await stdio?.close().catch(() => {});
     throw error;
   }
   let shuttingDown = false;
@@ -379,7 +382,7 @@ async function startStdio() {
     await closeAllHostSessions("stdio mcp shutdown").catch(() => {});
     await closeAllHostMcpClients().catch(() => {});
     try {
-      await server.close();
+      await stdio?.close();
     } catch {
       // ignore
     }

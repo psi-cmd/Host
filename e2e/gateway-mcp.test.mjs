@@ -235,7 +235,7 @@ test("source tool request timeout is explicit, bounded, and defaults to SDK beha
 test("slow tool timeout preserves shared upstream state; configured longer wait succeeds without replay", async () => {
   const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const owner = {
-    id: "bounded-owner", scope: "local.bounded-owner", requestTimeoutMs: 40,
+    id: "bounded-owner", scope: "local.bounded-owner", requestTimeoutMs: 300,
     ensure: { restart: true, disconnectHint: "STATE LOST" },
     upstream: { type: "stdio", command: process.execPath, args: [fixture], env: { FAKE_STDIO_SHARED_STATE: "true" } },
     upstreamAuth: { type: "none" }, export: { allowTools: ["*"], toolOverrides: {} },
@@ -248,16 +248,16 @@ test("slow tool timeout preserves shared upstream state; configured longer wait 
   try {
     await listGatewayToolsForScope(owner.scope);
     const before = await state();
-    await assert.rejects(callGatewayTool(shared.scope, "slow_remember_stdio", { text: "late", delay: 120 }), error => {
+    await assert.rejects(callGatewayTool(shared.scope, "slow_remember_stdio", { text: "late", delay: 900 }), error => {
       assert.equal(error.code, SdkErrorCode.RequestTimeout);
       assert.doesNotMatch(error.message, /STATE LOST/);
-      assert.equal(error.data.timeout, 40, "shared mount uses owner timeout");
+      assert.equal(error.data.timeout, 300, "shared mount uses owner timeout");
       return true;
     });
     const during = await state();
     assert.deepEqual(during, { remembered: "late", mutations: 1, pid: before.pid });
-    setGatewayMcpSources([{ ...owner, requestTimeoutMs: 1000 }, shared]);
-    const completed = JSON.parse((await callGatewayTool(shared.scope, "slow_remember_stdio", { text: "finished", delay: 150 })).content[0].text);
+    setGatewayMcpSources([{ ...owner, requestTimeoutMs: 5000 }, shared]);
+    const completed = JSON.parse((await callGatewayTool(shared.scope, "slow_remember_stdio", { text: "finished", delay: 1000 })).content[0].text);
     assert.deepEqual(completed, { remembered: "finished", mutations: 2, pid: before.pid });
     assert.deepEqual(await state(), completed, "late completion does not re-execute prior mutation");
   } finally {

@@ -3,9 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { z } from "zod";
 import {
   claudeChannelIdForSession,
@@ -15,6 +14,9 @@ import {
   sendClaudeChannelWake,
 } from "./channel-registry.mjs";
 import { createClaudeChannelMcpServer, startClaudeChannelWakeServer } from "./channel-server.mjs";
+
+const CHANNEL_NOTIFICATION = "notifications/claude/channel";
+const CHANNEL_PARAMS = z.object({ content: z.string(), meta: z.record(z.string(), z.string()).optional() });
 
 test("Claude channel MCP advertises the channel capability and pairing instructions", async () => {
   const channelId = "cc_channel_TEST123";
@@ -85,17 +87,11 @@ test("stdio Channel sends its one-time pairing event after MCP initialization", 
   let pairing = null;
   let resolvePairing;
   const pairingPromise = new Promise((resolve) => { resolvePairing = resolve; });
-  client.setNotificationHandler(
-    z.object({
-      method: z.literal("notifications/claude/channel"),
-      params: z.object({ content: z.string(), meta: z.record(z.string()).optional() }),
-    }),
-    (notification) => {
-      if (!notification.params.content.includes("Pair Claude active receiver")) return;
-      pairing = notification;
-      resolvePairing();
-    },
-  );
+  client.setNotificationHandler(CHANNEL_NOTIFICATION, { params: CHANNEL_PARAMS }, (params) => {
+    if (!params.content.includes("Pair Claude active receiver")) return;
+    pairing = { params };
+    resolvePairing();
+  });
   try {
     await client.connect(transport);
     await Promise.race([
@@ -136,13 +132,9 @@ test("resuming the same Claude session reuses its Channel id without sending pai
       stderr: "pipe",
     });
     const notifications = [];
-    client.setNotificationHandler(
-      z.object({
-        method: z.literal("notifications/claude/channel"),
-        params: z.object({ content: z.string(), meta: z.record(z.string()).optional() }),
-      }),
-      (notification) => { notifications.push(notification); },
-    );
+    client.setNotificationHandler(CHANNEL_NOTIFICATION, { params: CHANNEL_PARAMS }, (params) => {
+      notifications.push({ params });
+    });
     try {
       await client.connect(transport);
       await new Promise((resolve) => setTimeout(resolve, 150));

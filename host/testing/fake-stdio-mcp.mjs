@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import net from "node:net";
+// A stdio upstream on the v1 SDK (a devDependency): the gateway has to keep
+// serving upstreams that have not moved to v2.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
