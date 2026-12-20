@@ -1,27 +1,36 @@
-# Host setup
+# Repair a missing Host dependency
 
-Start with [installation](../../README.md#installation) and [service configuration](../operations.md). Run `npm install` at the package root with Node.js 22. The checkout supplies its JavaScript dependencies. External applications, native builds, login sessions and remote targets depend on which features you use.
+For an agent troubleshooting a specific feature. Start with the error code or
+the missing requirement. Open only the matching guide. For initial installation
+see the [README](../../README.md#installation). If the service itself is down,
+start with [Operations](../operations.md#verification).
 
-The main tested environment is Windows 10/11. Run installation and verification as the account that runs Host. A service may have a different home directory, environment or desktop from your terminal. Restart it after changing its environment. Keep credentials in the operator's ignored `secrets.env` and session data under its ignored `.cache/`. With `HOST_HOME` set, those locations belong to [the operator root](../architecture.md#package-root-and-operator-root).
+## Find the failing component
 
-## Choose the features you need
-
-| Feature | Extra setup | Check in a Host edit |
+| Error or symptom | Guide | First check |
 | --- | --- | --- |
-| [Local and remote profiles](profiles.md) | Git Bash, PowerShell 7, WSL, SSH or a connected target | `return host.profiles.list()` |
-| [Browser launch](browser.md) | Installed Chrome or a Camoufox download | `host.ns.web = await host.browser.launch({ engine: "camoufox", reuseExistingMode: true })` |
-| [CDP](cdp.md) | Chrome or Edge started with remote debugging | `return await host.cdp.list()` |
-| [GUI and desktop](gui.md) | Windows, Bun and worker dependencies | `return await host.gui.status()` |
-| [OCR](native.md#ocr) | Windows OCR language support and a compiled addon | `return await host.ocr(imagePath)` |
-| [Image cropping](native.md#image-cropping) | Native `sharp` binding from the npm install | `await host.observe.image(imagePath, { crop: [0, 0, 0.5, 0.5] })` |
-| [Audio conversion](native.md#audio-conversion) | FFmpeg for conversions and channel selection | `await host.observe.audio(clip, { format: "wav" })` |
-| [Frida](native.md#frida) | Working native binding from the npm install | `return (await host.frida.list()).length` |
-| [Elevated capabilities](capabilities.md) | See the per-capability guide for applications, CLI tools and account setup | `return host.elevated.list()` |
+| `PROFILE_UNAVAILABLE` or a missing target | [Profiles](profiles.md) | Inspect `available`, `reason` and `hint` in `host.profiles.list()`. |
+| `HOST_BROWSER_UNAVAILABLE` | [Browser](browser.md) | Identify the requested engine or a missing input dependency. |
+| `HOST_CDP_UNAVAILABLE` | [CDP](cdp.md) | Check the running browser's debugging endpoint and port. |
+| `HOST_GUI_UNAVAILABLE` | [GUI and desktop](gui.md) | Check the Windows session, Bun and worker dependencies. |
+| `HOST_OCR_UNAVAILABLE` | [OCR](native.md#ocr) | Distinguish the native addon from the requested Windows language pack. |
+| `HOST_SHARP_UNAVAILABLE` | [Image cropping](native.md#image-cropping) | Check whether Node can load the platform binding. |
+| `HOST_FFMPEG_UNAVAILABLE` | [Audio conversion](native.md#audio-conversion) | Check FFmpeg on the service account's PATH. |
+| `HOST_FRIDA_UNAVAILABLE` | [Frida](native.md#frida) | Check the native binding for the running Node version. |
+| `HOST_CAPABILITY_UNAVAILABLE` or a missing login | [Capabilities](capabilities.md) | Read `host.elevated.doc(name)` and the error's `details.missing`. |
 
-Use a local image path and a short audio clip for the media checks. The browser check opens a persistent profile. Browser launch, CDP and desktop automation are independent. You can skip all three for local shell work.
+## Apply the smallest repair
 
-## Diagnose a missing component
+1. Identify the account, machine and installation running the failing component.
+   A service can have a different home directory, PATH or desktop from your terminal.
+   Run package commands from the package root unless the guide names a subdirectory.
+2. Follow the requirement's `hint` or `doc`. An `optionalMissing` item only matters
+   if the requested operation needs it. Keep secrets in the operator's ignored
+   `secrets.env` and sessions under its [operator root](../architecture.md#package-root-and-operator-root).
+   Leave interactive sign-in and consent to the account owner.
+3. Reload the affected capability or restart the service if its environment
+   changed. A Host restart discards live flow state. Use the guide's check for
+   the failing feature. Package availability alone cannot establish that an
+   external account is signed in or a remote target is reachable.
 
-- If the server cannot start, check the Node version, finish the root npm install and check [gateway settings](../operations.md) first.
-- For a missing shell, inspect the profile's `available`, `reason` and `hint` fields. WSL profiles appear only for installed distributions.
-- For a capability, inspect `host.elevated.doc(name)`. A failed required check blocks loading with `HOST_CAPABILITY_UNAVAILABLE`. An `optionalMissing` entry identifies a feature you can skip. Check the relevant operation too. A package check cannot confirm that an application will open, a login still works or a remote service is reachable.
+For API usage after recovery, return to `host.doc(topic)` or `host.elevated.doc(name)`.

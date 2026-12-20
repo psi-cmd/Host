@@ -15,18 +15,10 @@ Host can also run independently over stdio.
 
 ## Connect a client
 
-Follow [Operations](operations.md#secrets-and-startup) to configure the service
-and run `node --run start`. Connect a Streamable HTTP client to
-`http://127.0.0.1:10820/mcp?scope=host` using the default port.
-
-On the same machine, run `npm run host:token -- local` and use the result as
-`Authorization: Bearer <token>`. The [local token](operations.md#local-token)
-grants access to **all** mounts. For narrower access use a
-[scoped client token](operations.md#client-tokens) or [OAuth](operations.md#oauth).
-Remote clients use the public HTTPS origin.
-
-Ask the client to list tools. With the default Host mount you should see
-`README_FIRST` and `host_apply`.
+Start with the [first flow](../README.md#try-your-first-flow) for a local Host
+or choose a [connection method](operations.md#choose-how-clients-connect) for
+your deployment. The examples below use paths relative to your gateway origin.
+Keep the same client and credential while changing the selected scopes.
 
 ## Add a second server
 

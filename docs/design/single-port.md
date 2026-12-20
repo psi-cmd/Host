@@ -1,8 +1,10 @@
 # One gateway port, local trust by file permission
 
-Status: implemented (2026-12-19).
+Design decision implemented on 2026-12-19. The three listeners below describe
+the previous deployment. For current ports and credentials, follow
+[Operations](../operations.md#local-token).
 
-## Problem
+## Previous deployment
 
 A deployment opens three TCP ports:
 
@@ -14,7 +16,7 @@ A deployment opens three TCP ports:
 
 Two of them trust a caller because of where the connection comes from. That cannot be decided on one port: a tunnel or reverse proxy on the same machine (cloudflared, nginx, Caddy) delivers internet requests from 127.0.0.1, and telling them apart by `X-Forwarded-For` depends on every proxy being configured to add it. The `/v1/gateway-mcp/reload` endpoint was exposed this way. Address trust also admits every other user of a shared machine.
 
-## Proposal
+## Decision
 
 The gateway keeps one listener. Nothing is trusted for its address. A local client is trusted because it can read a file that only the account running Host can read.
 
@@ -40,7 +42,7 @@ The gateway keeps one listener. Nothing is trusted for its address. A local clie
 - The gateway gives the Host child `HOST_GATEWAY_URL` and `HOST_LOCAL_TOKEN_FILE`, because a stdio child does not inherit the gateway's environment.
 - Later, if wanted: the sidecar can listen on a named pipe or Unix socket with an owner-only ACL instead of a TCP port.
 
-## Migration
+## Implementation history
 
 No compatibility period:
 
@@ -49,7 +51,7 @@ No compatibility period:
 3. Operator: replace `host_local` in Codex's config with the 10820 URL and the token; restart the service.
 4. Docs: `security.md` states that local trust is the ability to read `data/local-token`; `gateway.md` and `operations.md` lose the loopback listener.
 
-## Open points
+## Client constraints
 
 - Codex reads a bearer token from an environment variable (`bearer_token_env_var`); other clients may need it written into their configuration.
 - Some local clients may not be able to send headers at all. They would need a client token in the URL, which this proposal does not offer.

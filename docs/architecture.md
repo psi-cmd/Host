@@ -1,8 +1,15 @@
 # Architecture
 
-Use the layer table to choose where code belongs and which dependencies it
-can use. The [Host console](host-console.md), [gateway](gateway.md) and
-[HostLink](hostlink.md) guides describe each subsystem in detail.
+Start here when changing Host. For an HTTP tool call, the client reaches
+`server.mjs`, the [gateway](gateway.md) checks the mount and forwards the call
+to its MCP server. For the default `host` mount that server is `host/mcp.mjs`.
+The [Host console](host-console.md) runs the edit in a flow and can reach
+local profiles, [HostLink targets](hostlink.md) and elevated capabilities.
+A direct stdio client starts at `host/mcp.mjs` and skips the gateway.
+
+For implementation details, see the [error model](design/error-model.md),
+[HostLink wire protocol](design/hostlink-2.md) and
+[single-port design decision](design/single-port.md).
 
 ## Layers
 

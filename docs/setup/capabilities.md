@@ -1,6 +1,10 @@
 # Elevated capability setup
 
-Run `npm install` at the Host package root first. Check a capability with `return host.elevated.doc("mail")`, substituting its name. Repair any required entries in `missing`, then retry `await host.elevated.load(name)`. The checks below cover dependencies beyond that first load.
+For `HOST_CAPABILITY_UNAVAILABLE`, inspect `return host.elevated.doc("mail")`
+with the affected name substituted. Follow the `hint` and `doc` in each required
+`missing` entry. Check `optionalMissing` only for the operation that failed.
+After repair, load the capability again and use the new handle. The sections
+below cover application setup, credentials and checks beyond package loading.
 
 ## audio-analysis
 

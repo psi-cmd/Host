@@ -1,59 +1,56 @@
 # Operations
 
+For a first local connection, follow [Installation](../README.md#installation).
+Use this guide to run a shared service, grant access and diagnose failures.
+Read [Security](security.md) before exposing the service.
+
 ## Secrets and startup
 
-Copy `secrets.env.example` to ignored `secrets.env`. The HTTP server and Host MCP load the same file; an already-set environment variable wins.
+A default local service needs no deployment files. To customize it, copy
+`secrets.env.example` to `secrets.env` in the operator root if you do not
+already have one. Use `Copy-Item secrets.env.example secrets.env` in PowerShell
+or `cp secrets.env.example secrets.env` in Bash. Existing environment variables
+take precedence for both the gateway and Host.
 
-Deployment files (`secrets.env`, `gateway_mcp.json`, `host_mcp.json`, `data/`, `.cache/`, the default `host-elevated/` capability directory) live in the operator root, which is this checkout unless `HOST_HOME` points elsewhere. `HOST_ELEVATED_PATH` adds further read-only capability directories (separated by `;` on Windows, `:` elsewhere). See "Package root and operator root" in [architecture.md](architecture.md).
+The [operator root](architecture.md#package-root-and-operator-root) defaults to
+the checkout. Set `HOST_HOME` to keep deployment files and [runtime state](#runtime-state)
+elsewhere. Run management commands as the service account with the same settings.
 
-`gateway_mcp.json` and `host_mcp.json` are optional. Without them the gateway mounts Host at scope `host` and forwards `/host-link` to its sidecar on port 8792 (`HOST_LINK_HTTP_PORT` changes the port). `gateway_mcp.example.json` adds two scopes sharing one notes server. `host_mcp.example.json` shows the MCP servers Host code can call. A test keeps both examples valid.
+| Optional file | What it changes |
+| --- | --- |
+| [`gateway_mcp.json`](gateway.md) | Adds mounts for MCP clients and routes for web services. By default the gateway mounts Host and forwards `/host-link` to its sidecar on port 8792 (`HOST_LINK_HTTP_PORT`). |
+| [`host_mcp.json`](../README.md#mcp-registration) | Adds MCP servers that Host code can call. |
+
+Run `node --run start` or `npm start` from the installed package directory.
+Both launch `node server.mjs`. From another directory use `npm --prefix <path-to-Host> start`.
+Output goes to the terminal or your service manager.
+
+## Choose how clients connect
+
+| Client | Credential | Scope |
+| --- | --- | --- |
+| Trusted software running as the Host account | [Local token](#local-token) | Every mount |
+| Client with interactive sign-in | [OAuth](#oauth) | Granted scopes |
+| Unattended client | [Client token](#client-tokens) | One mount per token |
+
+## Local token
+
+At first startup the gateway creates `data/local-token` (`HOST_LOCAL_TOKEN_FILE`
+overrides the path). On Windows keep the operator root under the service
+account's user profile. The gateway warns if the file may be accessible to others.
+
+For a client that accepts a bearer token directly, use `node --run host:token -- local`.
+For Codex, set the variable in the terminal that will launch the client.
 
 ```powershell
-npm install
-Copy-Item secrets.env.example secrets.env
-node --run start
+$env:HOST_LOCAL_TOKEN = (node --run host:token -- local)
 ```
 
 ```bash
-npm install
-node --run start
+export HOST_LOCAL_TOKEN="$(node --run host:token -- local)"
 ```
 
-The server defaults to port `10820`. `node --run start` (Node.js 22+) and `npm start` execute the same `node server.mjs` command. Output goes to the terminal; redirect stdout/stderr or use your service manager if file logs or background execution are desired. Set the deployment's public origin with `MCP_PUBLIC_ORIGIN` (usually in `secrets.env`); MCP, OAuth, and HostLink public URLs are derived from that one origin.
-
-The gateway listens on `HOST=127.0.0.1` by default, so only this machine can reach it. A local tunnel or reverse proxy (cloudflared, nginx, Caddy) can forward to that address unchanged. Set `HOST=::` (IPv6 and IPv4) or `HOST=0.0.0.0` (IPv4 only) to accept other machines directly. The gateway refuses to start when it could be reached from another machine without a passcode: when `HOST` is not a loopback address or `MCP_PUBLIC_ORIGIN` names another host, `MCP_AUTH_PASSCODE` must be set and authentication must stay on. All entry points respect explicit `HOST` and `PORT` settings. Run `node --run start` from the package directory (or one of its subdirectories); from another directory, use `node <path-to-Host>/server.mjs` or `npm --prefix <path-to-Host> start`.
-
-## OAuth
-
-OAuth is enabled by default; [security.md](security.md) lists what Host guards and what the deployer owns. Discovery, dynamic registration, authorization, token, and revocation routes are served by the gateway. `/authorize` displays a passcode form; the passcode belongs in `secrets.env`, not in the public issuer URL. It is the one secret on the public endpoint that a person could guess, so make it long and random, for example `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`. Wrong passcodes are limited to 5 per client address in 15 minutes; successful sign-ins do not count.
-
-### Token lifetimes
-
-An OAuth access token expires after `MCP_ACCESS_TOKEN_TTL` (default `1h`) and comes with a refresh token. The client trades the refresh token for a new pair before the access token runs out; each trade replaces the refresh token, so a copy used after the client's own use is refused. A refresh token lapses only when it goes unused for `MCP_REFRESH_TOKEN_IDLE` (default `30d`), so a client in regular use never asks for the passcode again. Durations are written as `30m`, `1h` or `30d`; `never` (or `0`) turns either limit off, and access tokens that never expire are issued without a refresh token. Tokens issued before this setting existed keep working until they are revoked or the OAuth store is cleared.
-
-A program that can only send a fixed `Authorization: Bearer` header should use a client token or the local token rather than a copied OAuth access token, which expires.
-
-### Client tokens
-
-For a client that cannot open a browser, issue one token per client on the **receiving gateway**. Use the same operator account, `HOST_HOME`, `MCP_PUBLIC_ORIGIN`, and OAuth store settings as the running service. Keep authentication enabled and set a strong `MCP_AUTH_PASSCODE` before exposing the gateway. Issuing a token leaves web OAuth available. An empty passcode allows OAuth authorization without a password, which is why the gateway does not start with one unless it is reachable only from this machine.
-
-```sh
-node --run host:token -- issue --name build-worker --scope host --ttl 7d
-node --run host:token -- issue --name always-on --scope host --ttl never
-node --run host:token -- list
-node --run host:token -- revoke <id>
-```
-
-### Local token
-
-Clients on the Host machine (coding agents, `npm run host:approve`, the Blender and Houdini add-ons, Host's own consoles) authenticate with the local token in `data/local-token` (`HOST_LOCAL_TOKEN_FILE` moves it). The gateway creates it at first start with permissions for this account only; on Windows that relies on the operator root being inside your user profile, and the gateway warns when it is not. The token does not expire. Print it, or replace it and refuse the old one:
-
-```sh
-node --run host:token -- local
-node --run host:token -- local --rotate
-```
-
-Codex can read it from an environment variable:
+Add this entry to the client's TOML configuration and start it from that terminal.
 
 ```toml
 [mcp_servers.host]
@@ -63,13 +60,65 @@ bearer_token_env_var = "HOST_LOCAL_TOKEN"
 
 The gateway gives the Host it mounts `HOST_GATEWAY_URL` and `HOST_LOCAL_TOKEN_FILE`, so local add-ons reach the gateway with the token. A Host source defined in `gateway_mcp.json` without them falls back to `PORT` and `HOST`, then `http://127.0.0.1:10820`.
 
-`issue` prints the secret once to stdout. Capture it in the client's secret store. Send it as `Authorization: Bearer <token>` on requests to `https://your-host.example/mcp?scope=host`. Use HTTPS outside loopback and keep secrets out of URLs, command arguments and logs. See [remote Host setup](setup/profiles.md#remote-execution) to connect another Host.
+The local token does not expire. Rotate it with `node --run host:token -- local --rotate`
+and update clients using the old value. The gateway picks up the change without a restart.
+
+## Remote access
+
+1. Set a long random `MCP_AUTH_PASSCODE` and the public HTTPS origin, such as
+   `MCP_PUBLIC_ORIGIN=https://host.example.org`, in `secrets.env`. Keep authentication
+   enabled. The public origin supplies the MCP, OAuth and HostLink URLs.
+2. Terminate HTTPS at a tunnel or [reverse proxy](#reverse-proxies). The default
+   listener is `127.0.0.1:10820`. Keep it for a proxy on this machine.
+   For direct network listeners, `HOST=::` accepts IPv6 and IPv4 and
+   `HOST=0.0.0.0` accepts IPv4. A nonlocal listener or public origin requires a passcode.
+3. Start the gateway and connect the client to `https://host.example.org/mcp?scope=host`.
+   Complete OAuth or supply a client token. Check the [tool list](#verification).
+
+## OAuth
+
+OAuth is enabled by default. The gateway handles discovery, client registration,
+authorization and revocation. Save the passcode in `secrets.env` and enter it
+on the gateway's authorization page. Keep it out of URLs. Generate a random
+value locally with `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`.
+The gateway limits incorrect guesses to five per client address in 15 minutes.
+Successful sign-ins do not count.
+
+### Token lifetimes
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `MCP_ACCESS_TOKEN_TTL` | `1h` | How long one access token works |
+| `MCP_REFRESH_TOKEN_IDLE` | `30d` | How long a refresh token can go unused before sign-in is required |
+
+Each refresh replaces the pair of tokens. Specify a duration such as `30m`,
+`1h` or `30d`. Use `never` or `0` to disable the corresponding limit.
+Nonexpiring access tokens have no refresh token. Tokens predating these
+settings remain valid until revoked or the OAuth store is cleared.
+
+A program that can only send a fixed `Authorization: Bearer` header should use a client token or the local token rather than a copied OAuth access token, which expires.
+
+## Client tokens
+
+Issue one token per client on the **receiving gateway**. Use the service
+account and the same `HOST_HOME`, `MCP_PUBLIC_ORIGIN` and OAuth store settings.
+Issuing a token leaves browser sign-in available. Keep the passcode configured
+for [remote access](#remote-access).
+
+```sh
+node --run host:token -- issue --name build-worker --scope host --ttl 7d
+node --run host:token -- issue --name always-on --scope host --ttl never
+node --run host:token -- list
+node --run host:token -- revoke <id>
+```
+
+`issue` prints the secret once to stdout. Capture it in the client's secret store. Send it as `Authorization: Bearer <token>` on requests to `https://your-host.example/mcp?scope=host`. Use HTTPS outside loopback and keep secrets out of URLs, command arguments and logs. See [remote Host setup](#connect-to-a-remote-host) to connect another Host.
 
 Each token grants access to one configured mount (default `host`) at the configured MCP URL. **The Host mount allows code execution as the Host account.** Duration defaults to 30 days. Use positive whole minutes, hours or days (`30m`, `12h`, `7d`) up to 365 days. Tokens have no refresh token. To rotate, issue a replacement, update the client, then revoke the old ID.
 
 `list` shows IDs and grant metadata including expiry. The gateway stores a digest and metadata in `<MCP_OAUTH_STORE_FILE>.tokens/` (default `data/oauth-store.json.tokens/`). Restrict write access to the operator. Issuance and revocation take effect on the next request without a restart. Revocation does not stop work already running.
 
-### Reverse proxies
+## Reverse proxies
 
 The gateway sees the address that connected to it. When it sits behind a reverse proxy, every request comes from the proxy, so name the proxy in `MCP_TRUST_PROXY` and the client address is taken from `X-Forwarded-For` instead (this is Express's `trust proxy`). The value is a comma-separated list:
 
@@ -81,7 +130,7 @@ Leave it empty when clients connect directly. Never list addresses you do not co
 
 The gateway does not ban addresses itself. To block scanners or repeated failures, use the proxy's own firewall (for example Cloudflare's WAF rules) or a log-based tool such as fail2ban or CrowdSec reading the access log.
 
-OAuth clients and access tokens persist at `data/oauth-store.json` by default. Authorization codes remain short-lived and in memory. `MCP_PUBLIC_ORIGIN` is the canonical public URL setting. The older `MCP_SERVER_URL`, `MCP_PUBLIC_URL`, and `MCP_OAUTH_ISSUER_URL` variables are accepted only as compatibility fallbacks and are reduced to their origin before any public URL is derived.
+## Local debugging
 
 For local unauthenticated debugging only (the gateway refuses this unless `HOST` is loopback and `MCP_PUBLIC_ORIGIN` is unset or local):
 
@@ -90,19 +139,53 @@ $env:MCP_REQUIRE_AUTH = "false"
 npm start
 ```
 
-Remote MCP clients such as ChatGPT connectors require a reachable HTTPS endpoint. Point `MCP_PUBLIC_ORIGIN` at a tunnel or real domain before starting the server.
+## Pair a HostLink target
+
+Use this when a machine can connect to the gateway and you want to run
+commands on it. The following steps use the default pairing mode.
+
+1. On the target, download `/host-link/connect.sh` from your trusted HTTPS
+   gateway origin. On Windows use `/host-link/connect.ps1` or `/host-link/connect.cmd`.
+2. On that target, run `sh connect.sh lab-pc`, `./connect.ps1 lab-pc` or
+   `connect.cmd lab-pc`. Keep the process running and note the pairing code.
+3. On the Host machine, run `npm run host:approve` to see pending connections.
+   Check the profile and approve the code shown on your target with
+   `npm run host:approve -- <code>`.
+4. Ask your agent to run `return host.profiles.list()` in a Host edit.
+   Look for `lab-pc`. If it is missing, check the connecting terminal and
+   [authentication mode](hostlink.md#authentication).
+
+Use `npm run host:approve -- --forget lab-pc` to remove the saved device key.
+See [HostLink](hostlink.md#bootstrap-endpoints) for interactive runtimes.
+
+## Connect to a remote Host
+
+When the other machine already runs a Host service, register its MCP endpoint
+on the calling machine. Each service manages its own flows.
+
+```sh
+node --run host:remote -- add host-example --url "https://remote.example/mcp?scope=host"
+node --run host:remote -- list
+```
+
+Complete the OAuth prompt. For unattended use, issue a [client token](#client-tokens)
+on the receiving gateway and supply it on the calling machine in `HOST_REMOTE_TOKEN`
+or pipe it into the add command with `--token -`. The CLI checks the remote
+endpoint before saving credentials in `.cache/host-remote/hosts.json`
+(`HOST_REMOTE_FILE` overrides the path). Protect this file. Removing a profile
+deletes its local credential. Revoke the token separately on the issuing gateway.
 
 ## Runtime state
 
 - `data/oauth-store.json` — persistent OAuth clients and tokens.
 - `data/mcp-http.log.jsonl` — MCP HTTP access summaries without authorization values.
-- `.cache/host-apply/history.jsonl` — Host apply history (rotated into `history-<UTC>.jsonl` archives at `HOST_APPLY_LOG_MAX_BYTES`, default 64 MiB).
+- `.cache/host-apply/history.jsonl` — [Host apply history](host-console.md#protocol-history), including source code and result previews. Restrict access to the log and its archives.
 - `.cache/host-mail/history.jsonl` — persistent Host receive-mail history.
 - `.cache/host-elevated/<name>/` — ignored project capability runtime data.
-- `.cache/browser-profiles/<engine>/<name>/` — `host.browser` profiles (cookies, logins); `main` is the default. See [docs/setup/browser.md](setup/browser.md).
-- `secrets.env` — ignored credentials and local tokens.
+- `.cache/browser-profiles/<engine>/<name>/` — `host.browser` profiles (cookies, logins); `main` is the default. See [browser profile locations](setup/browser.md#browser-profiles).
+- `secrets.env` — deployment settings and credentials. The [local token](#local-token) has its own file.
 
-Gateway data (`data/oauth-store.json`, `data/mcp-http.log.jsonl`) is anchored to the operator root too; the paths are set in `gateway/config.mjs`.
+Authorization codes are short-lived and stay in memory. The gateway uses `MCP_PUBLIC_ORIGIN` for public URLs. Older deployments can supply `MCP_SERVER_URL`, `MCP_PUBLIC_URL` or `MCP_OAUTH_ISSUER_URL` as fallbacks. Only their origin is used.
 
 Logins and other state in `.cache/` are lost when the operator root is deleted: re-cloning the checkout, or `git clean -fdX`, which removes ignored files. For a long-lived deployment, set `HOST_HOME` to a stable folder outside the checkout (for example `%LOCALAPPDATA%\Host`) and move `secrets.env`, the MCP configuration files, `data/` and `.cache/` there. Do not keep the operator root in a OneDrive-synced folder: browser profiles are large, change constantly and are locked while a browser runs.
 
@@ -118,8 +201,9 @@ The gateway passes the W3C trace context to Host in each request's `_meta`, so o
 
 ## Verification
 
-```text
-npm test
-```
-
-For startup checks, import the modules without opening listeners, start `host/mcp.mjs` as stdio, and run the CDP REPL with `--help` or its documented interactive entry. Keep disposable captures under `.scratch/` and remove them when finished.
+| Symptom | Check |
+| --- | --- |
+| No HTTP response | Open `http://127.0.0.1:10820/healthz` on the service machine. Check the listener and startup log. |
+| HTTP works but tools are missing | Look for `gateway MCP health [host] UP` in the log. The listener starts before catalog warmup. Confirm the client selected `scope=host`. |
+| The client lists tools but a call fails | Try the [first flow](../README.md#try-your-first-flow). Check the [apply history](host-console.md#protocol-history) for the flow ID. |
+| Only one feature fails | Give the error and the [dependency repair guide](setup/README.md) to the agent working on that machine. |

@@ -12,6 +12,4 @@ These case studies follow actual Host workflows. They preserve the sequence of a
 | [Recovering an unbootable Windows workstation](windows-boot-recovery.md) | Rescue and recovery environments as profiles, an SSH profile, snapshot rollback with a dry run, offline registry edits and crash-dump analysis |
 | [Improving Host's GUI capability from execution history](capability-evolution-gui.md) | Historical usage analysis, defect reproduction, API and documentation improvements |
 
-Coming soon: a case study with StrataRE.
-
 [Back to Host](../../README.md)

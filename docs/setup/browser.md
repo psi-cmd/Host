@@ -5,7 +5,7 @@ Applies to:
 - `host.browser.launch({ engine: "camoufox" })`
 - `host.browser.launch({ engine: "chrome" })`
 
-`host.browser` is optional. Missing browser prerequisites must not prevent the base Host runtime from starting.
+For `HOST_BROWSER_UNAVAILABLE`, check the engine named in the error. If the failure came from an input action on an open page, skip to [Humanized input](#humanized-input). For an existing browser with a debugging port, use [CDP](cdp.md).
 
 ## Chrome engine
 
@@ -27,7 +27,7 @@ Required browser payload:
 - A fetched Camoufox browser installation. The JavaScript package alone is not sufficient.
 - By default Host expects it under the Camoufox cache rooted at `~/.cache/camoufox`; `CAMOUFOX_INSTALL_DIR` may override the install directory.
 - Download it with `npm run browser:camoufox`, which runs `camoufox-js`'s fetch into the directory Host checks. Running `npx camoufox-js fetch` directly installs into a different per-user cache directory unless `CAMOUFOX_INSTALL_DIR` is set. Host does not fetch the browser automatically.
-- Until it is installed, `host.browser.launch({ engine: "camoufox" })` fails with `HOST_BROWSER_UNAVAILABLE`, and the `doi-article` and `scholar-lab` capabilities are listed with `ready: false`.
+- Until it is installed, `host.browser.launch({ engine: "camoufox" })` fails with `HOST_BROWSER_UNAVAILABLE`, and capabilities that require the browser may report a missing dependency. Check `host.elevated.doc(name)`.
 
 ## Browser profiles
 
@@ -42,9 +42,12 @@ Earlier versions kept the default profiles in `~/.cache/camoufox-profiles/main` 
 
 A Chrome or Edge started by hand for `host.cdp` uses whatever `--user-data-dir` it was started with (see [cdp.md](cdp.md)); Host never creates or moves that profile.
 
-## Runtime behavior
+## Check the repair
 
-Once the relevant prerequisites are present, `host.browser.launch({ engine: "camoufox" })` should become usable without changing the Host API. Installing or fetching Camoufox is deliberately not a Host startup action.
+Retry the requested launch with the same engine and profile. If it succeeds,
+continue with the returned browser context. Keep it on `host.ns` if a later
+edit needs it. See the [automation manual](../../skills/host/automation.md)
+for profile reuse and cleanup.
 
 ## Humanized input
 

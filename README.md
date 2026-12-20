@@ -49,9 +49,13 @@ Host supports local commands, persistent consoles, file operations and authentic
 | Linux | Native Bash, named for the distribution, e.g. `ubuntu-bash` or `debian-bash` | Ubuntu 26.04 and Debian 12 under WSL 2 |
 | macOS | Native Bash (`macos-bash`) | macOS 15.8 on Apple silicon with system Bash 3.2 |
 
-**Windows only** — [desktop automation](docs/setup/gui.md) (`host.gui` and `host.desktop`), [local OCR](docs/setup/native.md#ocr) and UAC elevation. Browser automation is separate. [Optional capabilities](docs/setup/capabilities.md) have their own platform and dependency requirements.
+Windows also supports desktop automation, local OCR and UAC elevation. Browser
+automation is available separately. Each [capability](#elevated-capabilities)
+can have its own platform and application requirements.
 
-Run `host.profiles.list()` to see the [execution profiles](docs/setup/profiles.md) on a particular Host. A Windows Host running commands in Ubuntu uses `wsl-ubuntu`. A Host running inside Ubuntu uses `ubuntu-bash`.
+An execution profile names a target. For example, a Windows Host running
+commands in Ubuntu uses `wsl-ubuntu`. A Host running inside Ubuntu uses
+`ubuntu-bash`. See [Profiles](#profiles) for how agents select one.
 
 ## Installation
 
@@ -63,29 +67,44 @@ cd Host
 npm install
 ```
 
-See [Optional component setup](docs/setup/README.md) for execution profiles, native tools, application integrations and account sign-in.
-
-The Camoufox browser behind `host.browser` and the `doi-article` and `scholar-lab` capabilities is downloaded separately, once:
-
-```bash
-npm run browser:camoufox
-```
-
 ### Shared Host service (recommended)
 
-Run one long-lived Host service and connect agents to it over MCP, whether they run locally or remotely. This lets them share installed capabilities, connected execution targets, mail, tasks, and centralized history, while keeping their flow namespaces separate.
+Run one service for your MCP clients. Agents can share installed capabilities
+and connected machines while keeping their own working state in separate flows.
 
-Copy `secrets.env.example` to `secrets.env` with `Copy-Item secrets.env.example secrets.env` in PowerShell or `cp secrets.env.example secrets.env` in Bash. Configure it before starting Host.
+> **Trust model** — Host runs code with the permissions of its execution
+> environments. Only connect clients you trust with those machines and
+> accounts. Read [Security](docs/security.md) before granting access.
+
+For a first run on this machine, keep the default loopback address.
+From the repository root, run the following command and leave it running.
 
 ```sh
 node --run start
 ```
 
-Set `MCP_AUTH_PASSCODE` and `MCP_PUBLIC_ORIGIN`. The server listens on 127.0.0.1 port 10820 by default; set `HOST=::` to accept other machines directly, and it will not start reachable from elsewhere without a passcode and the MCP endpoint is `/mcp`. Host is mounted at scope `host` without further configuration; `gateway_mcp.json` and `host_mcp.json` are only needed to add mounts or MCP servers. Remote clients such as ChatGPT require a reachable HTTPS endpoint. See [Operations](docs/operations.md).
+### Try your first flow
 
-A direct stdio server (`node host/mcp.mjs`) is also available for development or isolated use, but launching one independent Host process per agent is not the recommended shared-service topology.
+1. In a second terminal in the same directory, run `node --run host:token -- local`.
+   Keep the printed token private. It grants access to every mount.
+2. Add a Streamable HTTP MCP server to your client at
+   `http://127.0.0.1:10820/mcp?scope=host`. Supply the token as a bearer token.
+   See [local client configuration](docs/operations.md#local-token) for a Codex example.
+3. Check that the client lists `README_FIRST` and `host_apply`. Ask your agent to try this:
 
-> **Trust model:** Host is not a security sandbox. Code runs with the permissions of its execution environments. Only connect agents and clients you trust with those machines and accounts.
+> Start a Host flow with README_FIRST. In one host_apply, run
+> `host.ns.answer = 42;`. In a second host_apply with the same flow ID,
+> run `return host.ns.answer;` and tell me the result.
+
+The second call should return `42`. This exercises the connection and the
+flow's memory without requiring a browser, shell profile or external account.
+
+- **Remote clients** need a reachable HTTPS endpoint. Follow
+  [remote deployment](docs/operations.md#remote-access) before publishing one.
+- **Direct stdio** is available for isolated use. Configure the client to run
+  `node host/mcp.mjs` from this directory. Each launch starts its own Host.
+- **Optional features** can be added as needed. If a dependency is missing,
+  point the agent at the [setup guides](docs/setup/README.md) for that feature.
 
 ## Features
 
@@ -250,9 +269,9 @@ Potential uses include browser JavaScript, scientific application sessions such 
 
 Mathematica is one working example. The [Wolfram Language connector](docs/hostlink.md#wolfram-language) uses HTTPS long polling to receive code and return results from a running kernel. For other languages with networking libraries, ask an agent to explore how to adapt this approach to your runtime.
 
-Authenticated remote Hosts accept complete applies and maintain their own flow contexts. Connect with [interactive OAuth or a client token](docs/setup/profiles.md#remote-execution).
-
-See [Profiles and Host Link](skills/host/profiles.md).
+To connect a machine back to this service, follow [Pair a HostLink target](docs/operations.md#pair-a-hostlink-target).
+If the other machine already runs Host, you can instead [connect to a remote Host](docs/operations.md#connect-to-a-remote-host)
+and run complete applies in its own flows.
 
 ### Mail & Tasks
 
@@ -349,11 +368,15 @@ Coming soon: a case study with StrataRE.
 
 ## Documentation
 
-- [Runtime manual](skills/host/README.md) — distributed through `README_FIRST()`.
-- [Execution profiles](skills/host/profiles.md)
-- [Architecture](docs/architecture.md)
-- [Gateway](docs/gateway.md) and [Operations](docs/operations.md)
-- [Subsystem reference](skills/host/)
+| Reader | Start here |
+| --- | --- |
+| Exploring Host | [Why Host?](docs/advantages.md) explains the trade-offs. [Examples](docs/examples/README.md) follow real agent workflows. |
+| Running a service | [Operations](docs/operations.md) covers access, connections and logs. [Security](docs/security.md) describes the trust boundary. |
+| Connecting MCP servers | [Gateway](docs/gateway.md) explains mounts, scopes and forwarding. |
+| Understanding a session | [Host console](docs/host-console.md) explains flow state, restarts and execution history. |
+| An agent using Host | `README_FIRST()` supplies the [runtime manual](skills/host/README.md). Use `host.doc(topic)` or `host.elevated.doc(name)` for API details. |
+| An agent fixing a missing dependency | [Setup](docs/setup/README.md) maps the error or missing feature to the relevant repair steps. |
+| Contributing code | [Architecture](docs/architecture.md) maps the layers and links to implementation and protocol references. |
 
 ## Development
 

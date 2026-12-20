@@ -1,30 +1,58 @@
 # Host console
 
-The Host console is an independent stdio MCP implemented in `host/`, commonly mounted as the `host` scope through `gateway_mcp.json`.
+A client calls two MCP tools. `README_FIRST` gives the agent a flow ID and
+the manual for the running installation. `host_apply` runs JavaScript in that
+flow. A client can reach the same interface through the [gateway](gateway.md)
+or launch `node host/mcp.mjs` directly.
 
-## Documentation ownership
+## What a flow remembers
 
-[Startup instructions](../skills/host/README.md) contain flow setup, the complete basics (running commands, consoles, files, results), behavior-critical rules, the topic index generated from `host/docs.mjs`, and the generated capability catalog. `README_FIRST()` exposes these rules and indexes directly; `host.doc()` also lists the core topics. `host.doc(topic)` synchronously reads one topic; unknown names fail with `HOST_DOC_TOPIC_UNKNOWN` and the available names. There is no filesystem-path input.
+In the [first flow](../README.md#try-your-first-flow), the second call can
+read `host.ns.answer` because the agent supplied the same flow ID both times.
+A variable declared with `const` inside the first edit would be gone.
 
-- [Runtime](../skills/host/runtime.md): reserved namespace keys, failure details, seek options.
-- [Profiles](../skills/host/profiles.md): `host.doc("profiles")` returns this document: admin/UAC consoles, adapters and SSH, remote Hosts, HostLink, and profile helpers.
-- [Bang grammar](../skills/host/bang.md), [files](../skills/host/files.md), [messaging/Self](../skills/host/messaging.md), and [tasks](../skills/host/tasks.md).
-- [Observations](../skills/host/observe.md), [browser/desktop](../skills/host/automation.md), and [Frida](../skills/host/frida.md).
-- [Nested MCP](../skills/host/mcp.md), [capability authoring](../skills/host/elevated.md), and [operator REPL](../skills/host/attach.md).
-- Domain contracts stay under `host-elevated/<name>/doc.md`, exposed through `host.elevated.doc(name)`; `host.elevated.list()` provides discovery.
+| Where a value lives | After the edit finishes | After the Host process restarts |
+| --- | --- | --- |
+| Local JavaScript variable | Gone | Gone |
+| `host.ns` property, such as a retained browser handle | Available to later edits in that flow | Gone |
+| Workspace selected with `host.workspace.set(...)` | Relative paths keep using it in that flow | Set it again |
+| File written to disk | Remains on disk | Available if the same storage is present |
 
-Keep rules in README when omitting them could change tool selection, success/failure interpretation, retry behavior, ownership, or lifecycle before an agent decides to open a topic. Examples include nonzero command status with no transport error, commands surviving an apply deadline, task timeout not releasing a claim, and Frida endpoint selection avoiding duplicate injection. Summarize these decision rules directly; a document link alone is insufficient. Do not optimize startup length by hiding them.
-
-Keep full parameter tables, grammar, implementation mechanisms, and extended examples in the owning topic. README directs agents to read that topic before first subsystem use when it is not already in context, without repeated reads on every apply. Keep core topic names/purposes and the generated capability catalog visible so agents can choose without an extra discovery call. Do not copy contracts into this operator overview. Capability `usageLine` remains a discovery hint; domain-specific recovery and authoring details belong in the capability's full document.
-
-State each rule once. A topic document adds detail to what the README manual says and does not restate it; the topic index lives only in `host/docs.mjs` and is rendered into the manual through `{{host_doc_index}}`.
+Two agents can work through the same process with separate flow IDs. They can
+still change the same files and applications. Treat the ability to call Host
+as [access to the service account](security.md).
 
 ## Flow bootstrap
 
-Normally start with `README_FIRST()`, then reuse its flow id. Explicit repeat calls compare the receipt with the effective startup manual hash: unchanged calls return pinned invariants, changed manuals return startup text once again. Id-less `host_apply` remains a low-level/test path without a receipt.
+How does an agent know which APIs are available? Host renders the
+[startup manual](../skills/host/README.md) with the available profiles,
+topic index and capability catalog. An agent can ask for a topic with
+`host.doc("files")` or a capability's documentation with `host.elevated.doc("mail")`.
 
-The default startup manual expands `{{elevated_catalog}}` into the current capability names and usage hints. This catalog is part of the effective manual/hash: a catalog change causes the next explicit README call to return the full updated startup text. Reading a topic neither changes nor invalidates the startup receipt.
+Host records a receipt containing the hash of the manual sent to a flow.
+Repeating `README_FIRST` with the same ID returns the essential rules under
+“Pinned invariants” when the hash matches. A change to the rendered manual,
+including its catalog, causes the next call to return the full text.
+Reading a topic leaves the receipt unchanged. A direct `host_apply` without
+an ID can start a flow with no receipt.
 
 ## Protocol history
 
-Host protocol history defaults to project-local `.cache/host-apply/history.jsonl`. It records both `README_FIRST` receipts (full/pinned plus effective manual hash) and `host_apply` rows with `readmeReceipt: current|stale|missing`, allowing behavior to be compared against the exact manual cohort. Failed apply rows also carry the same bounded plaintext `traceback` returned to the caller: it records actual Host operation progress (`ok`, `ERROR`, or `in_flight`) and stable bang referents while replacing long string arguments with `<string N chars>`. The `apis` array remains a static source index and must not be used to attribute the apply failure to one of those APIs. Set `HOST_APPLY_LOG_ENABLED=false` to disable or `HOST_APPLY_LOG_FILE` to relocate it. When the live file would exceed `HOST_APPLY_LOG_MAX_BYTES` (default 64 MiB; `0` disables rotation) it is renamed to a timestamped `history-<UTC>.jsonl` archive beside it and a new live file starts; archives are never deleted automatically, so a full audit reads the archives in name order followed by the live file.
+To investigate a failed edit, find its flow ID in
+`.cache/host-apply/history.jsonl` under the [operator root](operations.md#runtime-state).
+The log can contain source code and result previews. Treat it as sensitive.
+
+1. Find the failed `host_apply` record. Its `traceback` follows the operations
+   Host observed. A file write marked `ok` before a later `ERROR` may already
+   have changed the file. An `in_flight` operation had no observed outcome yet.
+2. Use `apis` to find edits that mention an API. It is a static index of the
+   source. The traceback shows which calls actually ran and abbreviates long
+   string arguments as `<string N chars>`.
+3. Check `readmeReceipt` to see whether the flow received the current manual
+   (`current`), a different version (`stale`), or none (`missing`). Match its
+   hash against the `README_FIRST` entries to compare versions.
+
+Set `HOST_APPLY_LOG_ENABLED=false` to disable logging or `HOST_APPLY_LOG_FILE`
+to relocate it. The file rotates at `HOST_APPLY_LOG_MAX_BYTES` (64 MiB by
+default, `0` disables rotation). Host retains archives. For a complete history,
+read `history-<UTC>.jsonl` files in name order, then the live file.

@@ -1,5 +1,9 @@
 # Native and media components
 
+Jump to [`HOST_OCR_UNAVAILABLE`](#ocr),
+[`HOST_SHARP_UNAVAILABLE`](#image-cropping), [`HOST_FFMPEG_UNAVAILABLE`](#audio-conversion)
+or [`HOST_FRIDA_UNAVAILABLE`](#frida).
+
 ## OCR
 
 Host's pixel-coordinate OCR API currently targets Windows. Install Rust with Cargo and a Windows MSVC build environment (Visual Studio Build Tools with C++ and the Windows SDK). Check `cargo --version`, then run `npm run ocr:build` from the Host package root. The build installs `native/system-ocr/system-ocr.node`. See the [addon notes](../../native/system-ocr/README.md) for platform limitations.
