@@ -55,7 +55,7 @@ The bootstrap scripts derive their HostLink URLs inside Host from the incoming r
 
 The gateway has no builtin tools or builtin OAuth scopes; every scope is a mount scope from `gateway_mcp.json` or the built-in Host mount.
 
-No `scope` query means no tools are exposed. Repeated and comma-separated values are accepted. Tool descriptors retain action-specific security metadata, and calls are checked independently of catalog exposure.
+The `scope` query selects the mounts visible to a request. Repeated and comma-separated values are accepted. With no selected scopes the gateway uses the token's scopes. A request with neither sees no tools. The gateway checks the resolved mount's grant before forwarding each call.
 
 ## Local clients
 
@@ -164,12 +164,14 @@ under its own scope:
 A realm shapes what an agent is told and where it starts. It is not a security boundary: Host
 code runs in `node:vm`, and shell profiles can leave the workspace. Use it for trusted agents.
 
-The gateway watches `gateway_mcp.json` and applies it when it is saved, created or deleted; there is no reload request. Mounts whose definition changed are restarted and the others keep running. An invalid file leaves the active mounts intact and is reported in the gateway log. To restart Host after changing its own code, call `host.restart()` from Host (see the runtime topic); the gateway starts it again.
+The gateway watches `gateway_mcp.json` and applies it when saved, created or deleted. Changes to an upstream connection or its credentials replace that session. Export edits reuse the catalog and rebuild only the affected mount's routes. Reload probes mounts that still lack a catalog. An invalid file leaves the active mounts intact and is reported in the gateway log. To restart Host after changing its own code, call `host.restart()` from Host (see the runtime topic).
 
 ## Export controls
 
 - `allowTools` selects the upstream tools a mount exposes (default `["*"]`).
 - `toolOverrides` can change the northbound name, title, description, annotations, argument names, or displayed schema while calls are mapped back to the upstream contract.
+
+`tools/list` requires all visible catalogs and rejects duplicate public names. `tools/call` looks up only the requested name. A failure or duplicate elsewhere leaves that call available if the other mounts can be ruled out. The gateway loads missing candidate catalogs concurrently, once per upstream. A wildcard mount that could export the name must respond before the gateway can rule out a conflict.
 
 ## Retired tools
 

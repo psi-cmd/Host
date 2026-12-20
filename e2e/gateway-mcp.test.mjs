@@ -17,8 +17,10 @@ import {
   toolAllowedByExport,
 } from "../gateway/mcp/config.mjs";
 import { normalizeScopeList, registerMountScopes } from "../gateway/config.mjs";
+import { missingToolScopeForMcpBody } from "../gateway/tools-server.mjs";
 import {
   callGatewayTool,
+  callGatewayToolInScopes,
   closeAllGatewaySessions,
   formatGatewayMcpHealthLog,
   getInstructionsForExposedScopes,
@@ -428,6 +430,130 @@ test("gateway lists, filters, overrides, and calls upstream tools", async () => 
     registerMountScopes([]);
     await upstream.close();
   }
+});
+
+test("calls use cached mount routes, skip unrelated outages and honor changed exports", async (t) => {
+  const upstream = await startFakeUpstream();
+  t.after(async () => {
+    await closeAllGatewaySessions();
+    setGatewayMcpSources([]);
+    await upstream.close();
+  });
+  const owner = {
+    id: "owner", scope: "owner", shareUpstreamWith: "", upstream: { type: "http", url: upstream.url },
+    export: { allowTools: ["echo_text"] },
+  };
+  const alias = {
+    id: "alias", scope: "alias", shareUpstreamWith: owner.scope,
+    export: {
+      allowTools: ["echo_text"],
+      toolOverrides: { echo_text: { name: "say", argMap: { message: "text" } } },
+    },
+  };
+  const down = {
+    id: "down", scope: "down", upstream: { type: "http", url: "http://127.0.0.1:1/mcp" },
+    export: { allowTools: ["unrelated"] },
+  };
+  const listTools = Client.prototype.listTools;
+  let projections = 0;
+  const listings = t.mock.method(Client.prototype, "listTools", async function (...args) {
+    const result = await listTools.apply(this, args);
+    for (const tool of result.tools) {
+      const description = tool.description;
+      Object.defineProperty(tool, "description", { get() { projections++; return description; } });
+    }
+    return result;
+  });
+  const exposedScopes = ["down", "owner", "alias"];
+  const body = { method: "tools/call", params: { name: "say" } };
+  const call = (name, scopes = exposedScopes) => callGatewayToolInScopes(name, { message: "ok" }, {
+    exposedScopes: scopes,
+    requireScope(scope) { assert.equal(scope, "alias"); },
+  });
+  setGatewayMcpSources([owner, alias, down]);
+  assert.equal(missingToolScopeForMcpBody(body, [], []), "");
+  assert.equal(missingToolScopeForMcpBody(body, ["owner"], exposedScopes), "alias");
+  assert.equal((await call("say")).content[0].text, "ok");
+  const afterCold = projections;
+  assert.ok(afterCold > 0);
+  assert.equal((await call("say")).content[0].text, "ok");
+  assert.equal(projections, afterCold, "warm call never projects tool descriptions");
+  assert.equal(listings.mock.callCount(), 1);
+  assert.equal(missingToolScopeForMcpBody(body, ["alias"], exposedScopes), "");
+  await assert.rejects(call("hidden_tool"), /not found/);
+  await assert.rejects(listGatewayTools({ exposedScopes }), /Failed to connect/);
+
+  const renamed = { ...alias, export: { ...alias.export, toolOverrides: {
+    echo_text: { name: "speak", argMap: { message: "text" } },
+  } } };
+  setGatewayMcpSources([owner, renamed, down]);
+  assert.equal(projections, afterCold + 1, "only the changed mount was projected");
+  await assert.rejects(call("say"), /not found/);
+  assert.equal((await call("speak")).content[0].text, "ok");
+  assert.equal(listings.mock.callCount(), 1);
+
+  setGatewayMcpSources([owner, renamed, { ...down, export: { allowTools: ["*"] } }]);
+  await assert.rejects(call("speak"), /Failed to connect/, "an unknown wildcard could also export speak");
+});
+
+test("cold candidates load concurrently and the resolved route still requires its own grant", async (t) => {
+  const upstream = await startFakeUpstream();
+  const both = Promise.withResolvers();
+  const timer = setTimeout(() => both.reject(new Error("catalog requests serialized")), 5000);
+  t.after(async () => {
+    clearTimeout(timer);
+    await closeAllGatewaySessions();
+    setGatewayMcpSources([]);
+    await upstream.close();
+  });
+  const sources = ["a", "b"].map(scope => ({
+    id: scope, scope, upstream: { type: "http", url: upstream.url },
+    export: { allowTools: ["*"] },
+  }));
+  setGatewayMcpSources(sources);
+  const exposedScopes = ["a", "b"];
+  const body = { method: "tools/call", params: { name: "hidden_tool" } };
+  assert.equal(missingToolScopeForMcpBody(body, ["a"], exposedScopes), "");
+  let entered = 0;
+  t.mock.method(Client.prototype, "listTools", async function () {
+    if (++entered === 2) both.resolve();
+    await both.promise;
+    return { tools: this === clients.get("a") ? [] : [{ name: "hidden_tool" }] };
+  });
+  const clients = new Map();
+  const connect = Client.prototype.connect;
+  t.mock.method(Client.prototype, "connect", function (...args) {
+    clients.set(exposedScopes[clients.size], this);
+    return connect.apply(this, args);
+  });
+  const calls = t.mock.method(Client.prototype, "request");
+  const result = await callGatewayToolInScopes("hidden_tool", {}, {
+    exposedScopes,
+    requireScope(scope) { if (scope !== "a") throw new Error("missing grant for " + scope); },
+  });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /missing grant for b/);
+  assert.ok(!calls.mock.calls.some(call => call.arguments[0].method === "tools/call"));
+  assert.equal(missingToolScopeForMcpBody(body, ["a"], exposedScopes), "b");
+});
+
+test("only a conflict on the requested name blocks a call, including collisions within one mount", async (t) => {
+  const upstream = await startFakeUpstream();
+  t.after(async () => {
+    await closeAllGatewaySessions();
+    setGatewayMcpSources([]);
+    await upstream.close();
+  });
+  const owner = { id: "a", scope: "a", upstream: { type: "http", url: upstream.url }, export: { allowTools: ["*"] } };
+  const shared = { id: "b", scope: "b", shareUpstreamWith: "a", export: { allowTools: ["echo_text"] } };
+  setGatewayMcpSources([owner, shared]);
+  const options = { exposedScopes: ["a", "b"] };
+  await assert.rejects(callGatewayToolInScopes("echo_text", {}, options), /conflict/);
+  assert.equal((await callGatewayToolInScopes("hidden_tool", {}, options)).content[0].text, "hidden");
+  await assert.rejects(listGatewayTools(options), /conflict/);
+  setGatewayMcpSources([{ ...owner, export: { toolOverrides: { echo_text: { name: "hidden_tool" } } } }]);
+  await assert.rejects(callGatewayToolInScopes("hidden_tool", {}, options), /conflict/);
+  await assert.rejects(listGatewayTools(options), /conflict/);
 });
 
 test("toolOverrides name and argMap remap list and call", async () => {

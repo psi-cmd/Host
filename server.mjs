@@ -44,7 +44,7 @@ import { createHttpForwarder } from "./gateway/http-forward.mjs";
 import { resolvePublicOrigin } from "./shared/public-origin.mjs";
 import { HOST_DISPLAY_NAME, HOST_ICON_FILE, HOST_ICON_PATH } from "./shared/host-brand.mjs";
 import { missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
-import { createMcpEndpoint } from "./gateway/mcp-endpoint.mjs";
+import { createMcpEndpoint, exposedScopesFor } from "./gateway/mcp-endpoint.mjs";
 import { startTelemetry } from "./shared/telemetry.mjs";
 import {
   describeUpstream,
@@ -167,7 +167,7 @@ function requireMcpToolScope(req, res, next) {
   }
 
   const grantedScopes = Array.isArray(req.auth?.scopes) ? req.auth.scopes : [];
-  const missingScope = missingToolScopeForMcpBody(req.body, grantedScopes, scopesFromQuery(req));
+  const missingScope = missingToolScopeForMcpBody(req.body, grantedScopes, exposedScopesFor(req.query, req.auth));
   if (missingScope) {
     sendInsufficientScope(req, res, missingScope);
     return;

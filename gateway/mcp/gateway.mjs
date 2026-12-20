@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Client, SdkErrorCode, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
@@ -37,10 +38,25 @@ const closingSessionsByScope = new Map();
 /** scope -> pending restart timer for stdio mounts configured with ensure.restart */
 const ensureRestartTimers = new Map();
 
-/** toolName -> mount scopes that currently advertise it (from the last successful list) */
-const toolScopeIndex = new Map();
-
+// A mount owns the ordered routes visible under its scope. Shared mounts
+// project the same upstream catalog with their own names and metadata.
+const mounts = new Map();
+let mountsByOwner = new Map();
 let configuredSources = [];
+
+function createMount(source) {
+  const allowed = source.export?.allowTools ?? ["*"];
+  const wildcard = allowed.includes("*");
+  const names = wildcard
+    ? new Set(Object.keys(source.export?.toolOverrides ?? {}).filter(name => northboundToolName(source, name) !== name))
+    : new Set(allowed.map(name => northboundToolName(source, name)));
+  return { source, allowed: wildcard ? null : new Set(allowed), names, routes: null };
+}
+
+function couldExport(mount, name) {
+  // For a wildcard, only the original names hidden by renames are excluded.
+  return mount.allowed ? mount.names.has(name) : !mount.names.has(name);
+}
 
 function owningSource(source) {
   if (!source?.shareUpstreamWith) return source;
@@ -51,19 +67,24 @@ function owningSource(source) {
   return owner;
 }
 
-function rebuildToolScopeIndex() {
-  toolScopeIndex.clear();
-  for (const source of configuredSources) {
-    const session = sessionsByScope.get(owningSource(source).scope);
-    if (!session) continue;
-    for (const tool of session.tools ?? []) {
-      const north = northboundToolName(source, tool.name);
-      if (toolAllowedByExport(source.export, tool.name)) {
-        const scopes = toolScopeIndex.get(north) ?? new Set();
-        scopes.add(source.scope);
-        toolScopeIndex.set(north, scopes);
-      }
+function projectRoutes({ source, allowed }, tools) {
+  const routes = new Map();
+  for (const tool of tools) {
+    if (allowed && !allowed.has(tool.name)) continue;
+    const descriptor = applyToolOverrides(tool, source);
+    const existing = routes.get(descriptor.name);
+    if (existing) {
+      existing.conflict = true;
+      continue;
     }
+    routes.set(descriptor.name, { descriptor, upstreamName: tool.name });
+  }
+  return routes;
+}
+
+function updateOwnerRoutes(ownerScope, tools) {
+  for (const mount of mountsByOwner.get(ownerScope) ?? []) {
+    mount.routes = tools === null ? null : projectRoutes(mount, tools);
   }
 }
 
@@ -89,6 +110,7 @@ function upstreamFingerprint(source) {
     cwd: upstream.cwd || "",
     env: upstream.env ?? {},
     url: upstream.url || "",
+    auth: source.upstreamAuth,
   });
 }
 
@@ -100,18 +122,31 @@ export function setGatewayMcpSources(sources = []) {
   }
   for (const [scope, session] of sessionsByScope) {
     const next = byScope.get(scope);
-    if (!next || upstreamFingerprint(next) !== upstreamFingerprint(session.source)) {
+    if (!next || next.shareUpstreamWith || upstreamFingerprint(next) !== upstreamFingerprint(session.source)) {
       void closeSession(scope);
       continue;
     }
     session.source = next;
   }
+  for (const scope of mounts.keys()) {
+    if (!byScope.has(scope)) mounts.delete(scope);
+  }
   for (const source of configuredSources) {
+    const previous = mounts.get(source.scope);
+    if (!previous || previous.source.shareUpstreamWith !== source.shareUpstreamWith ||
+        !isDeepStrictEqual(previous.source.export, source.export)) {
+      const mount = createMount(source);
+      const tools = sessionsByScope.get(source.shareUpstreamWith || source.scope)?.tools;
+      if (tools) mount.routes = projectRoutes(mount, tools);
+      mounts.set(source.scope, mount);
+    } else {
+      previous.source = source;
+    }
     if (!source.shareUpstreamWith && source.ensure?.restart && !sessionsByScope.has(source.scope)) {
       scheduleEnsuredRestart(source, { delayMs: 0 });
     }
   }
-  rebuildToolScopeIndex();
+  mountsByOwner = Map.groupBy(mounts.values(), ({ source }) => source.shareUpstreamWith || source.scope);
 }
 
 export function getGatewayMcpSources() {
@@ -119,28 +154,32 @@ export function getGatewayMcpSources() {
 }
 
 export function getSourceByScope(scope) {
-  return configuredSources.find((source) => source.scope === scope) ?? null;
+  return mounts.get(scope)?.source ?? null;
 }
 
 export function getGatewayToolRequiredScope(toolName) {
-  const scopes = toolScopeIndex.get(toolName);
-  if (!scopes || scopes.size === 0) return "";
-  return [...scopes][0];
+  return configuredSources.find(source => mounts.get(source.scope).routes?.has(toolName))?.scope ?? "";
 }
 
-export function gatewayToolRequiresScope(toolName, grantedScopes = []) {
-  const scopes = toolScopeIndex.get(toolName);
-  if (!scopes || scopes.size === 0) return "";
-  const granted = new Set(grantedScopes);
-  if ([...scopes].some((scope) => granted.has(scope))) return "";
-  return [...scopes][0];
+// Before fetching any cold catalogs, reject only when all possible routes
+// require a missing grant. Dispatch checks the selected route again.
+export function gatewayToolRequiresScope(toolName, grantedScopes = [], exposedScopes = mounts.keys()) {
+  let missing = "";
+  for (const scope of exposedScopes) {
+    const mount = mounts.get(scope);
+    if (!mount || !couldExport(mount, toolName)) continue;
+    if (mount.routes && !mount.routes.has(toolName)) continue;
+    if (grantedScopes.includes(scope)) return "";
+    missing ||= scope;
+  }
+  return missing;
 }
 
 function evictSession(session) {
   session.closed = true;
   if (sessionsByScope.get(session.source.scope) !== session) return false;
   sessionsByScope.delete(session.source.scope);
-  rebuildToolScopeIndex();
+  updateOwnerRoutes(session.source.scope, null);
   return true;
 }
 
@@ -262,7 +301,8 @@ async function reloadGatewayMcpConfigUnlocked({ probe = true, filePath } = {}) {
   // setGatewayMcpSources keeps a running upstream whose definition is
   // unchanged and closes one that changed or was removed.
   setGatewayMcpSources(config.sources);
-  const health = probe === false ? [] : await Promise.all(config.sources.map((source) => probeGatewayMcpSourceHealth(source)));
+  const cold = config.sources.filter(source => mounts.get(source.scope).routes === null);
+  const health = probe === false ? [] : await Promise.all(cold.map(source => probeGatewayMcpSourceHealth(source)));
   return {
     ok: health.every((row) => row.ok),
     missing: Boolean(config.missing),
@@ -432,6 +472,11 @@ async function ensureSession(source) {
       10_000,
       `Previous gateway MCP upstream for ${source.scope} did not exit after shutdown`,
     );
+    const current = getSourceByScope(source.scope);
+    if (!current || current.shareUpstreamWith || upstreamFingerprint(current) !== upstreamFingerprint(source)) {
+      throw new Error(`Gateway upstream for ${source.scope} changed during shutdown`);
+    }
+    source = current;
   }
   const existing = sessionsByScope.get(source.scope);
   if (existing?.client && !existing.closed) {
@@ -512,8 +557,11 @@ function applyToolOverrides(tool, source) {
 function refreshUpstreamTools(session) {
   session.toolsRefreshPromise ??= session.client.listTools()
     .then((listed) => {
-      session.tools = Array.isArray(listed?.tools) ? listed.tools : [];
-      rebuildToolScopeIndex();
+      const tools = Array.isArray(listed?.tools) ? listed.tools : [];
+      if (!session.closed && !isDeepStrictEqual(session.tools, tools)) {
+        session.tools = tools;
+        updateOwnerRoutes(session.source.scope, tools);
+      }
       return session.tools;
     })
     .catch((error) => {
@@ -568,25 +616,58 @@ async function callUpstreamTool(session, request) {
   }
 }
 
-/** The tools a mount scope exports to MCP clients. */
-export async function listGatewayToolsForScope(scope, { forceRefresh = false } = {}) {
-  const source = getSourceByScope(scope);
-  if (!source) return [];
-
+async function loadCatalog(source, forceRefresh) {
   const session = await ensureSession(source);
-  if (session.tools === null || forceRefresh) {
-    try {
-      await refreshUpstreamTools(session);
-    } catch (error) {
-      if (session.tools === null || session.closed || !isRequestTimeout(error)) throw error;
-    }
-  } else if (!session.toolsRefreshPromise && Date.now() >= session.toolsRefreshAfter) {
-    void refreshUpstreamTools(session).catch(() => {});
+  if (session.tools !== null && !forceRefresh) return;
+  try {
+    await refreshUpstreamTools(session);
+  } catch (error) {
+    if (session.tools === null || session.closed || !isRequestTimeout(error)) throw error;
   }
+}
 
-  return session.tools
-    .filter((tool) => toolAllowedByExport(source.export, tool.name))
-    .map((tool) => applyToolOverrides(tool, source));
+// Only cold candidates block a call. A warm catalog stays usable during
+// its single background refresh. Group shared mounts by connection owner.
+function pendingCatalogs(scopes, name, forceRefresh = false) {
+  let pending;
+  for (const scope of scopes) {
+    const mount = mounts.get(scope);
+    if (!mount || (name !== undefined && !couldExport(mount, name))) continue;
+    const owner = owningSource(mount.source);
+    const session = sessionsByScope.get(owner.scope);
+    if (mount.routes === null || forceRefresh) {
+      pending ??= new Map();
+      if (!pending.has(owner.scope)) pending.set(owner.scope, loadCatalog(owner, forceRefresh));
+    } else if (!session.toolsRefreshPromise && Date.now() >= session.toolsRefreshAfter) {
+      void refreshUpstreamTools(session).catch(() => {});
+    }
+  }
+  return pending ? Promise.all(pending.values()) : null;
+}
+
+function availableRoutes(mount) {
+  if (!mount.routes) throw new Error(`Gateway catalog unavailable for ${mount.source.scope}`);
+  return mount.routes;
+}
+
+function checkConflict(route, source, previousScope) {
+  if (route.conflict) {
+    throw new Error(`Tool name conflict: "${route.descriptor.name}" exported twice by ${source.scope}.`);
+  }
+  if (previousScope !== undefined) {
+    throw new Error(`Tool name conflict: "${route.descriptor.name}" exported by both ${previousScope} and ${source.scope}.`);
+  }
+}
+
+export async function listGatewayToolsForScope(scope, { forceRefresh = false } = {}) {
+  const pending = pendingCatalogs([scope], undefined, forceRefresh);
+  if (pending) await pending;
+  const mount = mounts.get(scope);
+  if (!mount) return [];
+  return Array.from(availableRoutes(mount).values(), route => {
+    checkConflict(route, mount.source);
+    return route.descriptor;
+  });
 }
 
 export async function callGatewayTool(scope, name, args = {}) {
@@ -626,21 +707,16 @@ export function getInstructionsForExposedScopes(exposedScopes = []) {
 export async function listGatewayTools({ exposedScopes = [], enabledAuth = authEnabled } = {}) {
   const tools = [];
   const scopeByTool = new Map();
-  for (const scope of [...exposedScopes].filter((entry) => getSourceByScope(entry))) {
-    const source = getSourceByScope(scope);
-    let listed;
-    try {
-      listed = await listGatewayToolsForScope(scope);
-    } catch (error) {
-      console.error(`gateway MCP listTools failed for ${source.id} (${scope}):`, error);
-      throw error;
-    }
-    for (const tool of listed) {
-      if (scopeByTool.has(tool.name)) {
-        throw new Error(
-          `Tool name conflict: "${tool.name}" is exported by both ${scopeByTool.get(tool.name)} and gateway MCP source "${source.id}" (scope ${scope}).`,
-        );
-      }
+  const scopes = [...exposedScopes];
+  const pending = pendingCatalogs(scopes);
+  if (pending) await pending;
+  for (const scope of scopes) {
+    const mount = mounts.get(scope);
+    if (!mount) continue;
+    const { source } = mount;
+    for (const route of availableRoutes(mount).values()) {
+      const tool = route.descriptor;
+      checkConflict(route, source, scopeByTool.get(tool.name));
       scopeByTool.set(tool.name, scope);
       tools.push({
         name: tool.name,
@@ -666,13 +742,24 @@ export async function listGatewayTools({ exposedScopes = [], enabledAuth = authE
  * returned as an error result, as an MCP tool reports one.
  */
 export async function callGatewayToolInScopes(name, args, { exposedScopes = [], requireScope = () => {} } = {}) {
-  const { scopeByTool } = await listGatewayTools({ exposedScopes, enabledAuth: false });
-  const scope = scopeByTool.get(name);
-  if (!scope) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${name} not found`);
-  const source = getSourceByScope(scope);
+  const pending = pendingCatalogs(exposedScopes, name);
+  if (pending) await pending;
+  let selected;
+  let source;
+  for (const scope of exposedScopes) {
+    const mount = mounts.get(scope);
+    if (!mount || !couldExport(mount, name)) continue;
+    const route = availableRoutes(mount).get(name);
+    if (!route) continue;
+    checkConflict(route, mount.source, source?.scope);
+    source = mount.source;
+    selected = route;
+  }
+  if (!selected) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${name} not found`);
   try {
-    requireScope(scope);
-    return await callGatewayTool(scope, name, args ?? {});
+    requireScope(source.scope);
+    const session = sessionsByScope.get(owningSource(source).scope);
+    return await callUpstreamTool(session, upstreamToolRequest(source, selected.upstreamName, args));
   } catch (error) {
     console.error(`gateway MCP tools/call failed for ${source?.id}.${name}:`, error);
     return {
