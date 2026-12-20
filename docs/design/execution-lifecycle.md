@@ -1,7 +1,8 @@
 # Host execution lifecycle
 
 Internal design proposal. No runtime changes yet. The waiting model below is
-decided. API names, limits, and scheduling policies are proposals for review.
+decided, as is the per-flow status bar until collection. API names, limits,
+and scheduling policies are proposals for review.
 Publish the user guide and runtime contracts with the implementation.
 
 ## Decision
@@ -116,8 +117,51 @@ Return the original outcome as data, including the target's ID and any error,
 distinct from failure of the inspecting apply. Reuse the existing MCP media
 projection for retrieved observations. Never re-run effects, claim old mail
 or duplicate history on retrieval. Bound active counts, retained bytes and
-completed age per flow and process. Evict terminal payloads first. Report
-expired or truncated results explicitly. Reject excess work before starting it.
+completed age per flow and process. Evict collected payloads first. Report
+truncation explicitly. Reject excess work before starting it.
+
+## Background status bar
+
+Every `host_apply` reply for an identified flow, including errors and running
+receipts, shows a compact line when that flow has outstanding background work.
+Render it in the client-visible text alongside the result, outside user
+`value`, logs and media. Omit it entirely when empty. No polling is required.
+
+Example across successive replies, with E21 finishing first and E17 failing later.
+
+```text
+Background  E17 running 38s · E21 running 4s
+Background  E17 running 53s · E21 succeeded 9s (unclaimed)
+Background  E17 failed 1m02s (unclaimed) · E21 succeeded 9s (unclaimed)
+Background  E17 failed 1m02s (unclaimed)
+```
+
+The fourth reply collected E21. After E17's error is collected the line
+disappears. Show stable execution IDs in admission order. Measure elapsed
+time from execution start, including the foreground wait. Freeze duration
+at settlement. Show cancellation requested until the actual outcome is known.
+
+- Enter the index when the original waiter yields or disconnects. Include
+  the newly yielded execution once, even on its first receipt. Ordinary
+  foreground completions and the inspection itself do not create reminders.
+- Keep lifecycle state and collection separate. Success, failure and
+  cancellation all remain visible until collected. Viewing the bar, listing,
+  inspecting a trace, requesting cancellation or waiting without a terminal
+  result never clears a reminder.
+- Proposed collection rule: an explicit `result(id)` or `wait(id, ...)`
+  returning a terminal outcome stages collection. Commit it when the
+  retrieving edit succeeds and Host builds its final reply. A failed edit
+  or a running receipt leaves the reminder intact. This is a Host-side
+  acknowledgement, with no guarantee of transport delivery. Repeat reads
+  remain possible during normal retention. Concurrent collections are idempotent.
+- Take one snapshot after applying collections, immediately before formatting
+  the reply. Keep the bar out of stored outcomes so replay cannot display
+  stale status. Maintain a flow-local index updated on transitions. Never
+  scan history, query providers or copy result bodies to render it.
+- Reserve a bounded result slot on admission. Within a live flow, unclaimed
+  outcomes and reminders do not age out. Bound the number of slots so every
+  ID fits and reserve inspection capacity to drain a full flow. Explicit
+  flow close and process loss still end the in-memory guarantee.
 
 ## Shared state
 
@@ -210,7 +254,11 @@ evidence. Gateway correlation is unnecessary for this lookup.
    failed upgrades, retained handles, independent keys, inbox waits and close.
 3. Switch MCP waiting and inspection together. Test with controlled promises
    across the deadline, disconnects, late errors, cancellation races, resource
-   cleanup, eviction and result/media retrieval. Verify one external write,
+   cleanup, eviction and result/media retrieval. Check the status bar on
+   successful and failed replies, simultaneous completions, flow isolation,
+   frozen durations, non-consuming inspections, failed retrieval edits,
+   repeated collection, full capacity and removal of the final reminder.
+   Verify one external write,
    one terminal record and no duplicate inbox delivery through stdio and Gateway.
 4. Migrate capability-specific timing workarounds. Verify Mail continues
    without polling, a later failure retains the operation ID, and undo still
