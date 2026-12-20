@@ -76,7 +76,7 @@ A console exposes its profile metadata, accumulated `output`, `lastResult`, and 
 
 ## Read and edit files
 
-Set `host.workspace.set({on,cwd})` before using relative paths; built-in execution profiles inherit it unless given their own cwd. Realm workspaces are pinned and expose only `get()`.
+Set `host.workspace.set({on,cwd})` before using relative paths; built-in execution profiles inherit it unless given their own cwd.
 
 {{#host_shell}}~~~js
 host.workspace.set({ on: "{{host_shell}}", cwd: "{{host_workspace}}" });

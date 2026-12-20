@@ -19,13 +19,11 @@ Keep full parameter tables, grammar, implementation mechanisms, and extended exa
 
 State each rule once. A topic document adds detail to what the README manual says and does not restate it; the topic index lives only in `host/docs.mjs` and is rendered into the manual through `{{host_doc_index}}`.
 
-## Flow bootstrap and realms
+## Flow bootstrap
 
 Normally start with `README_FIRST()`, then reuse its flow id. Explicit repeat calls compare the receipt with the effective startup manual hash: unchanged calls return pinned invariants, changed manuals return startup text once again. Id-less `host_apply` remains a low-level/test path without a receipt.
 
-The default startup manual expands `{{elevated_catalog}}` into the current capability names and usage hints. This catalog is part of the effective manual/hash: a catalog change causes the next explicit README call to return the full updated startup text. Realm manuals may use the same token or filtered variants. Reading a topic neither changes nor invalidates the startup receipt.
-
-A [realm mount](gateway.md#host-realms) supplies its own README and pins its workspace at every apply; its `host.workspace` exposes only `get()`. Core topic documents describe the general Host API, subject to those realm constraints.
+The default startup manual expands `{{elevated_catalog}}` into the current capability names and usage hints. This catalog is part of the effective manual/hash: a catalog change causes the next explicit README call to return the full updated startup text. Reading a topic neither changes nor invalidates the startup receipt.
 
 ## Protocol history
 

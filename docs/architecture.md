@@ -64,7 +64,7 @@ capabilities.
 files from the same process-local snapshot of built-in profiles and component
 files. Use `{{host_profiles}}` for the list, `{{host_doc_index}}` for the
 topic index and non-nested blocks such as `{{#host_shell}}…{{/host_shell}}`
-for examples using `{{host_shell}}`. Realm manuals opt in with the same tokens.
+for examples using `{{host_shell}}`.
 Restart Host after changing installed components. These checks do not launch
 workers or load native bindings. The elevated catalog caches checks for
 required dependencies by installation and declaration. Live profiles stay

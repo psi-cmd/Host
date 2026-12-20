@@ -98,7 +98,7 @@ test("README_FIRST returns full text once per flow per effective manual hash", (
   assert.equal(otherFlow.full, true);
 });
 
-test("catalog changes update default startup and opted-in realm manuals and receipts", (t) => {
+test("catalog changes update the startup manual and receipts", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "host-doc-catalog-"));
   const previous = process.env.HOST_ELEVATED_DIR;
   process.env.HOST_ELEVATED_DIR = root;
@@ -111,27 +111,19 @@ test("catalog changes update default startup and opted-in realm manuals and rece
   const metaFile = path.join(root, "fixture", "meta.json");
   const writeMeta = (usageLine) => fs.writeFileSync(metaFile, JSON.stringify({ name: "fixture", usageLine }));
   writeMeta("catalog version one");
-  const realmFile = path.join(root, "realm.md");
-  fs.writeFileSync(realmFile, README_FIXTURE + "\n{{elevated_catalog:fixture}}\n");
-  const realm = { readme: realmFile };
   const startup = resolveReadmeFirst({ manualText: buildHostReadmeFirstManual() });
-  const realmStartup = resolveReadmeFirst({ manualText: buildHostReadmeFirstManual(realm) });
   assert.match(startup.text, /catalog version one/);
-  assert.match(realmStartup.text, /catalog version one/);
   assert.equal(resolveReadmeFirst({ id: startup.id, manualText: buildHostReadmeFirstManual() }).full, false);
   writeMeta("catalog version two");
   const changedStartup = resolveReadmeFirst({ id: startup.id, manualText: buildHostReadmeFirstManual() });
   assert.equal(changedStartup.full, true);
   assert.match(changedStartup.text, /catalog version two/);
   assert.doesNotMatch(changedStartup.text, /catalog version one/);
-  const changedRealm = resolveReadmeFirst({ id: realmStartup.id, manualText: buildHostReadmeFirstManual(realm) });
-  assert.equal(changedRealm.full, true);
-  assert.match(changedRealm.text, /catalog version two/);
   fs.writeFileSync(metaFile, JSON.stringify({
     name: "fixture", usageLine: "unusable example",
     requires: [{ kind: "platform", name: "other-os" }, { kind: "profile", name: "temporary" }],
   }));
-  const unavailable = buildHostReadmeFirstManual(realm);
+  const unavailable = buildHostReadmeFirstManual();
   assert.match(unavailable, /unavailable \(missing platform other-os\)/);
   assert.doesNotMatch(unavailable, /unusable example|temporary/);
 });

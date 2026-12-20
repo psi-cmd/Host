@@ -15,10 +15,11 @@ test("gateway_mcp.example.json is a valid gateway config on top of the built-in 
     defaults: hostGatewayMount({ env: {} }),
   });
   assert.deepEqual(errors, []);
-  assert.deepEqual(config.sources.map((source) => source.scope), ["host", "host.project", "notes"]);
+  assert.deepEqual(config.sources.map((source) => source.scope), ["host", "notes", "notes.write"]);
   assert.deepEqual(config.httpForwards.map((forward) => forward.path), ["/host-link"]);
-  const [host, project] = config.sources;
-  assert.deepEqual(project.upstream, host.upstream, "the realm shares the Host process");
+  const [, notes, writer] = config.sources;
+  assert.equal(writer.shareUpstreamWith, notes.scope);
+  assert.deepEqual(writer.upstream, notes.upstream);
 });
 
 test("host_mcp.example.json is a valid Host MCP config", () => {

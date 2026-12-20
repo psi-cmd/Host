@@ -812,12 +812,12 @@ test("a media-style scope shares its owner's process but exposes only its own to
 test("a sharing scope forwards its upstreamMeta as tools/call _meta", async () => {
   const fixture = fileURLToPath(new URL("../host/testing/fake-stdio-mcp.mjs", import.meta.url));
   const upstream = { command: process.execPath, args: [fixture], env: { FAKE_STDIO_SHARED_STATE: "true" } };
-  const realm = { "host/realm": { name: "lab", workspace: { on: "windows-bash", cwd: "C:/lab" } } };
+  const metadata = { "example/project": { name: "lab" } };
   const { sources } = parseGatewayMcpConfig({ sources: [
     { id: "owner", scope: "local.owner", upstream, export: { allowTools: ["meta_stdio"] } },
     {
       id: "lab", scope: "local.lab", shareUpstreamWith: "local.owner", upstream,
-      upstreamMeta: realm, export: { allowTools: ["meta_stdio"] },
+      upstreamMeta: metadata, export: { allowTools: ["meta_stdio"] },
     },
   ] });
   assert.equal(sources[0].upstreamMeta, null);
@@ -825,9 +825,9 @@ test("a sharing scope forwards its upstreamMeta as tools/call _meta", async () =
   setGatewayMcpSources(sources);
   try {
     const owner = await callInScope("local.owner", "meta_stdio", {});
-    assert.equal(JSON.parse(owner.content[0].text)?.["host/realm"], undefined);
+    assert.equal(JSON.parse(owner.content[0].text)?.["example/project"], undefined);
     const lab = await callInScope("local.lab", "meta_stdio", {});
-    assert.deepEqual(JSON.parse(lab.content[0].text)["host/realm"], realm["host/realm"]);
+    assert.deepEqual(JSON.parse(lab.content[0].text)["example/project"], metadata["example/project"]);
   } finally {
     await closeAllGatewaySessions();
     setGatewayMcpSources([]);

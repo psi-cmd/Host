@@ -1,26 +1,32 @@
 {
   "sources": [
     {
-      "id": "host-project",
-      "title": "Project Host",
-      "scope": "host.project",
-      "shareUpstreamWith": "host",
-      "upstreamMeta": {
-        "host/realm": {
-          "name": "project",
-          "README_FIRST": "skills/host/README.md",
-          "workspace": { "on": "windows-bash", "cwd": "C:/src/project" }
-        }
+      "id": "notes-search",
+      "title": "Notes search",
+      "scope": "notes",
+      "upstream": {
+        "url": "http://127.0.0.1:9000/mcp"
       },
       "export": {
-        "serverInstructions": "Host pinned to one project workspace. Start a flow with README_FIRST() once, then reuse its flow id."
+        "allowTools": [
+          "search_notes"
+        ]
       }
     },
     {
-      "id": "notes",
-      "title": "Notes",
-      "scope": "notes",
-      "upstream": { "url": "http://127.0.0.1:9000/mcp" }
+      "id": "notes-writer",
+      "scope": "notes.write",
+      "shareUpstreamWith": "notes",
+      "export": {
+        "allowTools": [
+          "save_note"
+        ],
+        "toolOverrides": {
+          "save_note": {
+            "name": "save_draft"
+          }
+        }
+      }
     }
   ]
 }

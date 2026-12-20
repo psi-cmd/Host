@@ -33,7 +33,6 @@ import { createHostDesktopApi } from "./automation/desktop.mjs";
 import { createHostMcpApi } from "./ns-mcp.mjs";
 import { createHostFsApi, cwdForProfile } from "./fs.mjs";
 import { prepareObservedAudio } from "./observe-audio.mjs";
-import { readFlowRealm } from "./realm.mjs";
 import {
   cropObservedImage,
   decodeObservedAudio,
@@ -816,19 +815,13 @@ function namespaceConsoleHandle(flowId) {
   };
 }
 
-// A realm pins its workspace; it offers no way to move it.
-function workspaceApiFor(flowId) {
-  const workspace = hostFs(flowId).workspace;
-  return readFlowRealm(flowId) ? { get: () => workspace.get() } : workspace;
-}
-
 function createNamespaceApi(flowId) {
   const slot = ensureNamespace(flowId);
   return new Proxy(slot.bag, {
     get(target, prop, receiver) {
       if (prop === "console") return namespaceConsoleHandle(flowId);
       if (prop === "mcp") return createHostMcpApi(slot.mcpReadmeDigests);
-      if (prop === "workspace") return workspaceApiFor(flowId);
+      if (prop === "workspace") return hostFs(flowId).workspace;
       return Reflect.get(target, prop, receiver);
     },
     set(target, prop, value) {
@@ -846,7 +839,7 @@ function createNamespaceApi(flowId) {
     getOwnPropertyDescriptor(target, prop) {
       if (prop === "console") return { configurable: true, enumerable: true, value: namespaceConsoleHandle(flowId) };
       if (prop === "mcp") return { configurable: true, enumerable: true, value: createHostMcpApi(slot.mcpReadmeDigests) };
-      if (prop === "workspace") return { configurable: true, enumerable: true, value: workspaceApiFor(flowId) };
+      if (prop === "workspace") return { configurable: true, enumerable: true, value: hostFs(flowId).workspace };
       return Reflect.getOwnPropertyDescriptor(target, prop);
     },
   });
@@ -1131,7 +1124,7 @@ export function createHostApi(
     },
     ns: createNamespaceApi(flowId),
     get workspace() {
-      return workspaceApiFor(flowId);
+      return hostFs(flowId).workspace;
     },
     read(...args) {
       const remote = remoteFilesFor(args[0], "read");
@@ -1849,14 +1842,6 @@ export async function runHostEdit(edit, { timeoutMs, id } = {}) {
       trace.syntax(`bang[${error.bangIndex ?? "?"}]@L${error.headerLine ?? "?"} syntax`, error);
     }
     failWithSession(sessionId, error, trace.renderFailure(error));
-  }
-  const realm = readFlowRealm(sessionId);
-  if (realm) {
-    try {
-      hostFs(sessionId).workspace.set({ on: realm.workspace.on, cwd: realm.workspace.cwd });
-    } catch (error) {
-      failWithSession(sessionId, error);
-    }
   }
   const deadlineMs = normalizeEditTimeoutMs(timeoutMs);
   const logs = [];

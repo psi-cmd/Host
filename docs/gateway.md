@@ -103,11 +103,11 @@ credentials, timeout and restart policy. Omit `upstream` and `upstreamAuth` from
 a sharing mount. If supplied, they must match the owner's settings.
 
 A mount can attach `upstreamMeta` to forwarded calls as MCP `_meta`. The upstream
-decides how to interpret it. [Host realms](#host-realms) use this feature.
+decides how to interpret it.
 
 ## `gateway_mcp.json`
 
-The [example file](../gateway_mcp.example.json) combines a Host realm with a
+The [example file](../gateway_mcp.example.json) defines the two mounts for the
 notes server. Set `MCP_GATEWAY_MCP_FILE` to use a different configuration path.
 
 | Field | Meaning |
@@ -213,47 +213,6 @@ directly to that session, use `/login?next=%2Fpi-web%3Fsession%3Dabc`.
 Links and PWA launches that target `/` still open the gateway health page.
 
 </details>
-
-## Host integration
-
-### Host realms
-
-Host reads `upstreamMeta["host/realm"]` to serve a narrowed view of the same Host process
-under its own scope:
-
-```json
-{
-  "id": "host-project",
-  "scope": "host.project",
-  "shareUpstreamWith": "host",
-  "upstreamMeta": {
-    "host/realm": {
-      "name": "project",
-      "README_FIRST": "skills/host/README.md",
-      "workspace": { "on": "windows-bash", "cwd": "C:/src/project" }
-    }
-  },
-  "export": { "allowTools": ["README_FIRST", "host_apply"] }
-}
-```
-
-- `README_FIRST` (relative to the Host repository root) replaces the Host manual. It may use
-  `{{elevated_catalog}}` for the whole catalog or `{{elevated_catalog:gitnexus,mail}}` for
-  only the named capabilities. This trims the manual only; `host.elevated` still loads any
-  capability. Without a `## Pinned invariants` section, a repeated `README_FIRST` returns the
-  whole manual instead of the pinned section.
-- `workspace` is pinned at the start of every apply. In a realm flow `host.workspace` has only
-  `get()`.
-- A realm call without `id` allocates a flow of that realm; with an `id` it adopts that flow into
-  the realm, so its next `README_FIRST` returns the realm manual in full. Set `"strict": true` to
-  accept only flows created in the realm (others fail with `HOST_REALM_FLOW_MISMATCH`). The
-  binding is stored in `.cache/host-realms.json` and belongs to the flow, so the flow keeps its
-  realm even when it is later reached through the full `host` scope.
-- A realm and `host` both name their tools `README_FIRST`/`host_apply`; one connector request
-  should mount only one of them, or rename one through `toolOverrides`.
-
-A realm shapes what an agent is told and where it starts. It is not a security boundary: Host
-code runs in `node:vm`, and shell profiles can leave the workspace. Use it for trusted agents.
 
 ## Implementation notes
 

@@ -28,7 +28,6 @@ import {
 import { getReadmeReceipt, setReadmeReceipt } from "./readme-receipts.mjs";
 import { errorCodeOf, GENERIC_ERROR_CODE } from "./errors.mjs";
 import { setHostRestartHandler } from "./restart.mjs";
-import { bindFlowRealm, parseHostRealm, readFlowRealm, resolveCallRealm } from "./realm.mjs";
 
 export const HOST_APPLY_TOOL_NAME = "host_apply";
 export const README_FIRST_TOOL_NAME = "README_FIRST";
@@ -91,19 +90,17 @@ export function bangHintForFailure(source, error) {
   return BANG_ESCAPING_HINT;
 }
 
-function extractPinnedInvariants(manualText, { required = true } = {}) {
+function extractPinnedInvariants(manualText) {
   const text = String(manualText ?? "");
   const start = text.indexOf(README_PINNED_HEADING);
   if (start < 0) {
-    if (!required) return null;
     throw new Error(`Host skill is missing ${README_PINNED_HEADING}.`);
   }
   const next = text.indexOf("\n## ", start + README_PINNED_HEADING.length);
   return text.slice(start, next < 0 ? text.length : next).trim();
 }
 
-// Realm manuals may omit the pinned section; a repeat then returns the whole manual.
-export function resolveReadmeFirst({ id, manualText, requirePinned = true } = {}) {
+export function resolveReadmeFirst({ id, manualText } = {}) {
   const manual = String(manualText ?? "");
   if (!manual.trim()) throw new Error("Host README manual must be non-empty.");
   const requestedId = normalizeFlowId(id);
@@ -111,9 +108,8 @@ export function resolveReadmeFirst({ id, manualText, requirePinned = true } = {}
   const hash = crypto.createHash("sha256").update(manual).digest("hex");
   const full = !requestedId || getReadmeReceipt(flowId) !== hash;
   if (full) setReadmeReceipt(flowId, hash);
-  const pinned = full ? null : extractPinnedInvariants(manual, { required: requirePinned });
-  const body = pinned ?? manual.trim();
-  const status = full ? "full" : pinned ? "unchanged; pinned invariants only" : "unchanged; full manual";
+  const body = full ? manual.trim() : extractPinnedInvariants(manual);
+  const status = full ? "full" : "unchanged; pinned invariants only";
   return {
     id: flowId,
     full,
@@ -123,7 +119,7 @@ export function resolveReadmeFirst({ id, manualText, requirePinned = true } = {}
 }
 
 function readmeTelemetry(flowId) {
-  const manual = buildHostReadmeFirstManual(readFlowRealm(flowId));
+  const manual = buildHostReadmeFirstManual();
   const effectiveManualSha256 = crypto.createHash("sha256").update(manual).digest("hex");
   const receiptManualSha256 = flowId ? getReadmeReceipt(flowId) : null;
   const readmeReceipt = !receiptManualSha256
@@ -134,62 +130,19 @@ function readmeTelemetry(flowId) {
   return { readmeReceipt, effectiveManualSha256, receiptManualSha256 };
 }
 
-export function buildHostReadmeFirstManual(realm = null) {
-  const manual = renderHostManual(fs.readFileSync(realm?.readme || HOST_SKILL_PATH, "utf8"));
+export function buildHostReadmeFirstManual() {
+  const manual = renderHostManual(fs.readFileSync(HOST_SKILL_PATH, "utf8"));
   return manual.includes("{{elevated_catalog")
     ? applyElevatedCatalogToSkill(manual, listElevatedCapabilities({ check: "manual" }))
     : manual;
 }
 
-function realmErrorResult(id, error) {
-  return {
-    isError: true,
-    content: [
-      {
-        type: "text",
-        text: JSON.stringify(
-          {
-            id: id || null,
-            error: error instanceof Error ? error.message : String(error),
-            code: errorCodeOf(error) ?? GENERIC_ERROR_CODE,
-            ...(safeDetails(error?.details) ? { details: safeDetails(error.details) } : {}),
-          },
-          null,
-          2,
-        ),
-      },
-    ],
-  };
-}
-
-// A realm call (tools/call _meta "host/realm") gets a flow of that realm,
-// allocating one when id is omitted. Other calls keep their flow's realm.
-function flowForCall(id, meta) {
-  const requested = parseHostRealm(meta);
-  const realm = resolveCallRealm(normalizeFlowId(id), requested);
-  if (!requested) return { id, realm };
-  const flowId = normalizeFlowId(id) || allocateFlowId();
-  bindFlowRealm(flowId, requested);
-  return { id: flowId, realm };
-}
-
-export async function handleReadmeFirstTool({ id } = {}, { meta } = {}) {
-  let flow;
-  try {
-    flow = flowForCall(id, meta);
-  } catch (error) {
-    return realmErrorResult(id, error);
-  }
-  const result = resolveReadmeFirst({
-    id: flow.id,
-    manualText: buildHostReadmeFirstManual(flow.realm),
-    requirePinned: !flow.realm,
-  });
+export async function handleReadmeFirstTool({ id } = {}) {
+  const result = resolveReadmeFirst({ id, manualText: buildHostReadmeFirstManual() });
   void logHostReadme({
     id: result.id,
     full: result.full,
     effectiveManualSha256: result.effectiveManualSha256,
-    ...(flow.realm ? { realm: flow.realm.name } : {}),
   });
   return { content: [{ type: "text", text: result.text }] };
 }
@@ -205,14 +158,9 @@ function safeDetails(details) {
   }
 }
 
-export async function handleHostApplyTool({ edit, timeout, id }, { meta } = {}) {
+export async function handleHostApplyTool({ edit, timeout, id }) {
   const started = Date.now();
   const idAllocated = id == null || String(id).trim() === "";
-  try {
-    ({ id } = flowForCall(id, meta));
-  } catch (error) {
-    return realmErrorResult(id, error);
-  }
   try {
     const result = await runHostEdit(edit, { timeoutMs: timeout, id });
     const readme = readmeTelemetry(result.id);
@@ -288,7 +236,7 @@ export function createJsShellMcpServer() {
         idempotentHint: false,
       },
     },
-    (args, ctx) => handleReadmeFirstTool(args, { meta: ctx?.mcpReq?._meta }),
+    handleReadmeFirstTool,
   );
   server.registerTool(
     HOST_APPLY_TOOL_NAME,
@@ -319,7 +267,7 @@ export function createJsShellMcpServer() {
           ),
       }),
     },
-    (args, ctx) => handleHostApplyTool(args, { meta: ctx?.mcpReq?._meta }),
+    handleHostApplyTool,
   );
   return server;
 }
