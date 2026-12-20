@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { hostIcons } from "../shared/host-brand.mjs";
+import { mcpTelemetryOptions, startTelemetry } from "../shared/telemetry.mjs";
 import { z } from "zod";
 import { renderHostManual } from "./docs.mjs";
 import { applyElevatedCatalogToSkill, listElevatedCapabilities } from "./elevated/loader.mjs";
@@ -265,7 +266,7 @@ export async function handleHostApplyTool({ edit, timeout, id }, { meta } = {}) 
 }
 
 export function createJsShellMcpServer() {
-  const server = new McpServer({ name: "js-shell", version: "0.1.0", icons: hostIcons() });
+  const server = new McpServer({ name: "js-shell", version: "0.1.0", icons: hostIcons() }, mcpTelemetryOptions());
   server.registerTool(
     README_FIRST_TOOL_NAME,
     {
@@ -355,6 +356,7 @@ async function startStdio() {
       `[mcp:js-shell] host link ready on 127.0.0.1:${linkServer.port} (pid ${linkServer.pid})\n`,
     );
     startupPhase = "stdio-mcp-startup";
+    await startTelemetry({ serviceName: "host" });
     // Serves a 2025-era initialize and a 2026-07-28 discover alike; the
     // factory builds the instance the connection is pinned to.
     stdio = serveStdio(() => createJsShellMcpServer(), {

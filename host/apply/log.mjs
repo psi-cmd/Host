@@ -3,6 +3,7 @@ import path from "node:path";
 import { listBangApis } from "../bang.mjs";
 import { hostCachePath } from "../cache-paths.mjs";
 import { openLog } from "../store.mjs";
+import { currentTraceId } from "../../shared/telemetry.mjs";
 
 export const DEFAULT_HOST_APPLY_LOG_FILE = hostCachePath("host-apply", "history.jsonl");
 export const DEFAULT_HOST_APPLY_LOG_VALUE_CHARS = 8_000;
@@ -181,7 +182,11 @@ function appendLogEntry(entry) {
 
 export function logHostApply(fields = {}) {
   if (!hostApplyLogEnabled()) return Promise.resolve();
-  return appendLogEntry(buildHostApplyEntry(fields));
+  const entry = buildHostApplyEntry(fields);
+  // With tracing on, the MCP request's trace id ties this record to its spans.
+  const traceId = currentTraceId();
+  if (traceId) entry.traceId = traceId;
+  return appendLogEntry(entry);
 }
 
 export function logHostReadme(fields = {}) {

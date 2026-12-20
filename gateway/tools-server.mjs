@@ -1,5 +1,6 @@
 import { Server } from "@modelcontextprotocol/server";
 import { hostIcons } from "../shared/host-brand.mjs";
+import { mcpTelemetryOptions } from "../shared/telemetry.mjs";
 import {
   APP_NAME,
   APP_VERSION,
@@ -91,7 +92,7 @@ export function createToolsServer({
   const instructions = getInstructionsForExposedScopes(exposedList);
   const server = new Server(
     { name: APP_NAME, version: APP_VERSION, icons: hostIcons(publicOrigin) },
-    { capabilities: { tools: {} }, ...(instructions ? { instructions } : {}) },
+    { capabilities: { tools: {} }, ...(instructions ? { instructions } : {}), ...mcpTelemetryOptions() },
   );
   server.setRequestHandler("tools/list", async () => {
     const { tools } = await listGatewayTools({ exposedScopes: exposedList, enabledAuth });

@@ -45,6 +45,7 @@ import { resolvePublicOrigin } from "./shared/public-origin.mjs";
 import { HOST_DISPLAY_NAME, HOST_ICON_FILE, HOST_ICON_PATH } from "./shared/host-brand.mjs";
 import { missingToolScopeForMcpBody } from "./gateway/tools-server.mjs";
 import { createMcpEndpoint } from "./gateway/mcp-endpoint.mjs";
+import { startTelemetry } from "./shared/telemetry.mjs";
 import {
   describeUpstream,
   loadOptionalGatewayMcpConfigFile,
@@ -341,6 +342,7 @@ async function authMiddleware(req, res, next) {
   }
 }
 
+await startTelemetry({ serviceName: "host-gateway" });
 const publicOrigin = resolvePublicOrigin({ fallbackOrigin: `http://localhost:${port}/` });
 const mcpUrl = new URL(MCP_PATH, publicOrigin);
 const issuerUrl = new URL(publicOrigin);

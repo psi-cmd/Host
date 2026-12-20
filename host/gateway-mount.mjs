@@ -75,6 +75,7 @@ export function hostGatewayMount({ env = process.env, nodePath = process.execPat
             HOST_GATEWAY_URL: localGatewayOrigin(env),
             HOST_LOCAL_TOKEN_FILE: localTokenFile(env),
             ...(env.HOST_BASH_EXE ? { HOST_BASH_EXE: env.HOST_BASH_EXE } : {}),
+            ...(env.HOST_OTEL_TRACES_FILE ? { HOST_OTEL_TRACES_FILE: env.HOST_OTEL_TRACES_FILE } : {}),
           },
         },
         export: {

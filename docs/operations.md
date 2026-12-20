@@ -106,6 +106,12 @@ Gateway data (`data/oauth-store.json`, `data/mcp-http.log.jsonl`) is anchored to
 
 Logins and other state in `.cache/` are lost when the operator root is deleted: re-cloning the checkout, or `git clean -fdX`, which removes ignored files. For a long-lived deployment, set `HOST_HOME` to a stable folder outside the checkout (for example `%LOCALAPPDATA%\Host`) and move `secrets.env`, the MCP configuration files, `data/` and `.cache/` there. Do not keep the operator root in a OneDrive-synced folder: browser profiles are large, change constantly and are locked while a browser runs.
 
+## Tracing
+
+Tracing is off by default. Set `HOST_OTEL_TRACES_FILE` in `secrets.env` to a file path, relative to the operator root or absolute (for example `data/otel-traces.jsonl`), and restart the gateway to turn it on; the gateway passes the setting to its Host. Only then is the OpenTelemetry SDK loaded. Every MCP request that the gateway or Host sends or answers is then written to that file as one JSON object per line: service (`host-gateway` or `host`), span name such as `tools/call host_apply`, kind, trace and span ids, start, duration in milliseconds, status and the MCP SDK's attributes. Tool arguments and results are not recorded.
+
+The gateway passes the W3C trace context to Host in each request's `_meta`, so one call through the gateway shows up as a gateway server span, a gateway client span and a Host server span with the same trace id, and each `host_apply` record in the apply history carries that `traceId`. Only trace context crosses to upstreams, never W3C baggage. The file grows without rotation: turn tracing off, or remove the file, when the investigation is over.
+
 ## Host defaults
 
 `MCP_WSL_USER`, `MCP_WSL_COMMAND_TIMEOUT_MS`, `MCP_WSL_MAX_COMMAND_TIMEOUT_MS`, and `MCP_WSL_MAX_OUTPUT_CHARS` (read by `host/defaults.mjs`) still set the Host console's default WSL user, command deadline, deadline ceiling, and output cap. The gateway no longer runs its own shell or PTY sessions.

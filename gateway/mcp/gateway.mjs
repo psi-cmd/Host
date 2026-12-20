@@ -19,6 +19,7 @@ import {
   toolAllowedByExport,
 } from "./config.mjs";
 import { resolveStdioCommand } from "../../shared/mcp-config-common.mjs";
+import { mcpTelemetryOptions } from "../../shared/telemetry.mjs";
 
 const EMPTY_OBJECT_JSON_SCHEMA = { type: "object", properties: {} };
 const TOOL_CATALOG_REFRESH_MS = 30_000;
@@ -439,7 +440,10 @@ async function ensureSession(source) {
   }
 
   const transport = createUpstreamTransport(source);
-  const client = new Client({ name: `${APP_NAME}-gateway`, version: APP_VERSION }, { capabilities: {} });
+  const client = new Client(
+    { name: `${APP_NAME}-gateway`, version: APP_VERSION },
+    { capabilities: {}, ...mcpTelemetryOptions() },
+  );
   let resolveProcessClosed;
   const processClosed = new Promise((resolve) => { resolveProcessClosed = resolve; });
   const session = {
