@@ -331,7 +331,7 @@ Reference integrations demonstrate the same runtime across different domains.
 | --- | --- |
 | StrataRE | Details to come. |
 
-Other integrations developed against Host include Houdini, REAPER and VST instruments. Availability depends on the deployment; inspect `host.elevated.list()` for the actual catalog.
+The catalog is not fixed. An agent can add a capability when a user needs one, as described below, so an installation may hold more than this list; `host.elevated.list()` shows what it actually has.
 
 ### Build your own capability
 
